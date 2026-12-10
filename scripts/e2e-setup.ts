@@ -17,7 +17,18 @@ async function main() {
   }
 
   const name = `e2e-host-${Date.now()}`;
-  const token = await createEnrollmentToken(user!.id, name, "end-to-end test");
+  const membership = await prisma.teamMember.findFirst({
+    where: { userId: user!.id },
+    orderBy: { joinedAt: "asc" },
+    select: { teamId: true },
+  });
+  if (!membership) throw new Error("e2e user belongs to no team");
+  const token = await createEnrollmentToken(
+    user!.id,
+    membership.teamId,
+    name,
+    "end-to-end test",
+  );
 
   console.log(JSON.stringify({ userId: user!.id, ...token }));
   await prisma.$disconnect();
