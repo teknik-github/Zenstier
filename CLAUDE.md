@@ -1,1 +1,90 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
 @AGENTS.md
+
+Zenstier is a remote command execution platform: a Next.js 16 dashboard, a separate Node MQTT ingest worker, a Mosquitto broker, and a Go agent on each managed Linux host. README.md has the full design rationale and INSTALL.md covers deployment. Read them before changing security-sensitive behaviour.
+
+## Commands
+
+Package manager is **pnpm**. Infra (Postgres :5480, Redis :6385, Mosquitto :8883) runs in Docker.
+
+```bash
+./scripts/bootstrap.sh       # idempotent: .env with secrets, certs, containers, migrations, broker roles
+pnpm infra:up / infra:down   # docker compose
+pnpm dev                     # next dev on :3020 + worker (tsx watch), via concurrently
+pnpm dev:web                 # dashboard only (no live updates without the worker)
+pnpm worker:dev              # worker only
+pnpm build && pnpm start:all # production: next start + worker
+pnpm lint                    # eslint (flat config, next core-web-vitals + typescript)
+pnpm exec tsc --noEmit       # typecheck (no script defined)
+
+pnpm db:migrate              # prisma migrate dev (config in prisma7.config.ts)
+pnpm db:generate             # client is generated to src/generated/prisma (gitignored)
+pnpm user:create             # create an account (public sign-up is closed by default)
+
+pnpm agent:build             # Go agent, cross-compiled in a golang container -> agent/dist/
+make -C agent test           # Go tests (also vet, tidy), all run in Docker; no host Go needed
+```
+
+**Tests.** There is no JS test runner. Verification is done by scripts that run against the live stack (infra up, `.env` present):
+
+```bash
+pnpm dynsec:verify     # broker ACL isolation + live revocation
+pnpm rbac:verify       # privilege escalation + team isolation
+pnpm ssrf:verify       # webhook URL guard
+pnpm dynsec:reconcile  # broker/DB drift (--fix removes orphaned credentials)
+node --experimental-strip-types src/server/modules/auth/totp.test.mjs   # RFC 6238 vectors
+```
+
+Run `dynsec:verify` and `rbac:verify` after touching `infra/mosquitto/`, `server/infrastructure/mqtt/`, or the permission model. `e2e:*` scripts exercise dispatch, broadcast and revocation end to end. `./scripts/spawn-test-device.sh <name> [owner-email]` enrolls a Docker container as a throwaway device.
+
+Scripts that import server code use `tsx --conditions=react-server --tsconfig tsconfig.worker.json`. The `react-server` condition is required because server modules import `server-only`. Copy that invocation for any new script that touches `src/server`.
+
+## Architecture
+
+### Data flow
+
+1. A browser calls a Server Action (`src/app/_actions/*`). The action calls `requirePermission(...)`, validates with zod, and delegates to a service in `src/server/modules/*`.
+2. Command dispatch (`commands/command.service.ts`) inserts the `Command` rows **before** publishing to MQTT, because a fast agent can return a result before the insert finishes. It publishes via `infrastructure/mqtt/publisher.ts`, either one message per device or one broadcast-group message.
+3. The agent executes and publishes `result` and `status` messages.
+4. The **worker** (`src/server/worker/`) is the only process that writes inbound facts to Postgres. It republishes them to Redis pub/sub (`infrastructure/events/bus.ts`).
+5. `/api/events` (SSE) subscribes to Redis for the team's devices and streams `SseEvent`s to the browser.
+
+The worker runs as a separate process with a fixed MQTT client id (`zenstier-worker`), so starting a second worker evicts the first. It also runs the timers for the stale-device/command reaper, metric retention roll-up, cron schedules and alert evaluation. Do not move MQTT subscription into Next.js, because each server instance would write duplicate rows and HMR would leak connections.
+
+Messages can arrive out of order. A late `accepted/running` must never overwrite a terminal status. The worker enforces this with conditional `updateMany`, and the browser reducer enforces it again. Presence is fenced by `session_id`.
+
+### Wire protocol
+
+The MQTT contract is defined twice: `src/lib/protocol.ts` (zod) and `agent/internal/protocol` (Go). The two must change together, and `PROTOCOL_VERSION` must be bumped. Broadcast command ids are `uuidv5("{batchId}:{deviceId}")`, pinned by golden tests on both sides (`agent/internal/protocol/uuid_test.go`).
+
+### Server layout
+
+- `src/server/config/env.ts` validates env with zod. Add new env vars here and to `.env.example`.
+- `src/server/infrastructure/`: Prisma singleton (Prisma 7 with the `@prisma/adapter-pg` driver adapter; import the client from `@/generated/prisma/...`), MQTT publisher and dynsec admin client, Redis bus, rate limiter, logger, `net/safe-fetch.ts`.
+- `src/server/modules/<domain>/` holds services, schemas and repositories for auth, devices, commands, teams, tokens, schedules, alerts and ai.
+
+### Auth, tenancy, RBAC
+
+- `src/proxy.ts` (Next 16's replacement for middleware) only does an optimistic cookie redirect and sets CSP/HSTS. **Every Server Action and Route Handler must check auth itself**: `requirePermission()` / `getTeamContext()` in `modules/teams/context.ts`, or `requirePermissionPage()` in pages. Server Actions are reachable by direct POST.
+- All data is team-owned. Every query must be scoped by `ctx.team.id`, and ids from the client (e.g. SSE `?devices=`) must be re-resolved against the team.
+- Permissions are slugs in `modules/teams/permissions.ts`. Role rank is the authority rule: a member may only act on roles and members ranked below them, and `team.service.ts` enforces this. Adding a permission does not grant it to existing seeded roles, so ship an additive SQL migration as `prisma/migrations/*_grant_ai_use_to_system_roles` does.
+- The login brute-force limit lives in the Auth.js `authorize()` callback in `src/auth.ts` and fails closed when Redis is down.
+
+### Broker security (Mosquitto Dynamic Security)
+
+Each device has its own credential. ACLs use `%u` substitution, so a device can only read its own `command` topic and write its own `result`/`status` topics. There are two backend identities: `zenstier-server` (data plane, cannot mint credentials) and `zenstier-provisioner` (control plane, cannot read results). See `infrastructure/mqtt/roles.ts` and `dynsec.ts`. Revocation goes through `deleteClient`, which also kills the live session. Broadcast groups get their own dynsec role and group with receive-only access, and the worker re-pushes `update_groups` every time a device comes online.
+
+### AI console
+
+The AI console (`modules/ai/`, `/api/ai/chat`) talks to any OpenAI-compatible endpoint and can only propose commands. It must never gain an execution path. Device output is wrapped as untrusted data in `prompts.ts`. Message order is chosen to maximise prompt-cache hits: static system prompt, then roster, then append-only conversation, then live context last. Keep that ordering.
+
+### Conventions
+
+- `next.config.ts` sets `compress: false` because SSE requires it. `mqtt`, `ioredis` and `bcryptjs` are `serverExternalPackages`. The React Compiler is enabled.
+- UI uses shadcn/ui primitives in `src/components/ui/` (Base UI, Tailwind v4).
+- Outbound HTTP to user-supplied URLs (webhooks, Telegram) must go through `net/safe-fetch.ts`, which blocks SSRF.
+- Cron schedules are evaluated in UTC, and missed windows are not replayed.
+- Shell scripts share LAN IP detection through `scripts/lib/lan-ip.sh`, so that the broker cert SAN, `AGENT_MQTT_HOST` and test devices all agree on one address.
