@@ -1,13 +1,20 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { getToken } from "next-auth/jwt";
 
 /**
- * Optimistic route protection plus security headers.
+ * Route redirection plus security headers.
  *
- * The auth check here only looks for a session cookie so the proxy stays cheap
- * and never touches the database. It is NOT an authorisation boundary: every
- * Server Action, Route Handler and page performs its own permission check,
- * because Server Actions are reachable by direct POST regardless of what
- * matches here.
+ * The session check verifies the JWT rather than merely noting that a cookie
+ * exists. Presence alone is not enough: `requireUser()` validates the token and
+ * redirects to /login when it fails, while this proxy sends anyone holding a
+ * cookie from /login to /dashboard — so a stale or tampered cookie bounces
+ * between the two forever and the browser gives up with ERR_TOO_MANY_REDIRECTS,
+ * with no way out but clearing site data by hand.
+ *
+ * Verifying costs a JWE decrypt and no database round trip, so the proxy stays
+ * cheap. It is still NOT an authorisation boundary: every Server Action, Route
+ * Handler and page performs its own permission check, because Server Actions
+ * are reachable by direct POST regardless of what matches here.
  */
 const SESSION_COOKIES = [
   "authjs.session-token",
@@ -42,10 +49,9 @@ function buildCsp(nonce: string, isDev: boolean, isSecure: boolean): string {
   ].join("; ");
 }
 
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  const hasSession = SESSION_COOKIES.some((name) => request.cookies.has(name));
   const isPublic = PUBLIC_PATHS.some((p) => pathname.startsWith(p));
 
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
@@ -56,6 +62,39 @@ export function proxy(request: NextRequest) {
     request.headers.get("x-forwarded-proto") === "https" ||
     request.nextUrl.protocol === "https:";
   const csp = buildCsp(nonce, isDev, isSecure);
+
+  // Every session cookie the browser sent, chunks included: Auth.js splits a
+  // large JWT into `<name>.0`, `<name>.1`, … and getToken reassembles them.
+  const sentCookies = request.cookies
+    .getAll()
+    .map((c) => c.name)
+    .filter((name) =>
+      SESSION_COOKIES.some((base) => name === base || name.startsWith(`${base}.`)),
+    );
+
+  // Verify whichever cookie is actually present instead of predicting its
+  // name from `isSecure`. Auth.js picks the `__Secure-` name from its own view
+  // of the origin (AUTH_URL or the forwarded protocol), and the name doubles as
+  // the JWE salt. Behind a TLS proxy that omits X-Forwarded-Proto the two
+  // disagree, a valid session fails to decrypt, and every login bounces
+  // straight back to /login.
+  let hasSession = false;
+  for (const base of SESSION_COOKIES) {
+    if (!sentCookies.some((n) => n === base || n.startsWith(`${base}.`))) continue;
+    // A malformed cookie makes decryption throw rather than return null.
+    const token = await getToken({
+      req: request,
+      secret: process.env.AUTH_SECRET,
+      secureCookie: base.startsWith("__Secure-"),
+    }).catch(() => null);
+    if (token) {
+      hasSession = true;
+      break;
+    }
+  }
+  // Expired, tampered with, or signed by a previous AUTH_SECRET. Clearing it
+  // is what stops the browser resending it on every subsequent request.
+  const staleCookies = hasSession ? [] : sentCookies;
 
   const applySecurityHeaders = (response: NextResponse) => {
     response.headers.set("Content-Security-Policy", csp);
@@ -73,6 +112,19 @@ export function proxy(request: NextRequest) {
         "Strict-Transport-Security",
         "max-age=63072000; includeSubDomains; preload",
       );
+    }
+    for (const name of staleCookies) {
+      // Must match the attributes Auth.js set, or the browser treats this as a
+      // different cookie: path "/" (without it the default path is the
+      // request's directory), and Secure for `__Secure-` names, which
+      // browsers refuse to set or overwrite otherwise.
+      response.cookies.set(name, "", {
+        path: "/",
+        maxAge: 0,
+        httpOnly: true,
+        sameSite: "lax",
+        secure: name.startsWith("__Secure-"),
+      });
     }
     return response;
   };
