@@ -48,7 +48,8 @@ bold "==> Environment"
 gen() { openssl rand -base64 "${1:-24}" | tr -d '/+=\n' | cut -c1-"${2:-32}"; }
 
 # Prefer a routable address so agents on other machines can reach the broker.
-LAN_IP="${ZENSTIER_LAN_IP:-$(ip -4 -o addr show scope global 2>/dev/null | awk 'NR==1{split($4,a,"/"); print a[1]}')}"
+source "${REPO_ROOT}/scripts/lib/lan-ip.sh"
+LAN_IP="${ZENSTIER_LAN_IP:-$(detect_lan_ip)}"
 LAN_IP="${LAN_IP:-localhost}"
 
 if [ -f .env ] && [ "$RESET_ENV" = "0" ]; then

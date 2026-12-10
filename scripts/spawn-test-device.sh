@@ -11,7 +11,8 @@ NAME="${1:?usage: spawn-test-device.sh <device-name> [owner-email]}"
 OWNER="${2:-${ZENSTIER_OWNER_EMAIL:-}}"
 CONTAINER="zenstier-dev-${NAME}"
 
-LAN_IP="${ZENSTIER_LAN_IP:-$(ip -4 -o addr show scope global | awk 'NR==1{split($4,a,"/"); print a[1]}')}"
+source "${REPO_ROOT}/scripts/lib/lan-ip.sh"
+LAN_IP="${ZENSTIER_LAN_IP:-$(detect_lan_ip)}"
 SERVER="http://${LAN_IP}:3020"
 
 cd "$REPO_ROOT"
