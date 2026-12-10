@@ -14,6 +14,32 @@ import {
 
 const log = logger.child({ module: "worker" });
 
+/** A sighting older than this is no longer evidence the device is up. */
+export const STALE_AFTER_MS = 180_000;
+
+/**
+ * When the agent says it saw itself, not when we happened to read the message.
+ *
+ * Retained status messages replay the last known state to every subscriber, so
+ * a device whose agent died while the broker was also down — no LWT ever fired
+ * — arrives at worker startup as a days-old `online`. Stamping `lastSeenAt`
+ * with the receive time launders that into a fresh sighting and keeps a dead
+ * device ONLINE until the reaper's staleness window elapses all over again.
+ *
+ * Only `online` payloads carry a meaningful `ts`: a will is composed at connect
+ * time, so its `ts` is when the agent started, not when it died.
+ *
+ * Clamped to now, so a skewed agent clock cannot push `lastSeenAt` into the
+ * future and make the device immortal against the reaper.
+ */
+function observedAt(payload: StatusPayload): Date {
+  const now = Date.now();
+  if (!payload.ts) return new Date(now);
+  const parsed = Date.parse(payload.ts);
+  if (!Number.isFinite(parsed)) return new Date(now);
+  return new Date(Math.min(parsed, now));
+}
+
 /**
  * Presence is fenced by session id.
  *
@@ -44,13 +70,24 @@ export async function handleStatus(deviceId: string, raw: Buffer) {
   }
 
   const sessionId = payload.session_id ?? null;
+  let recorded: DeviceStatus;
+  let seenAt = new Date();
 
   if (payload.state === "online") {
+    seenAt = observedAt(payload);
+    const fresh = Date.now() - seenAt.getTime() < STALE_AFTER_MS;
+    if (!fresh) {
+      log.info("retained online is stale, recording offline", {
+        deviceId,
+        observedAt: seenAt.toISOString(),
+      });
+    }
+    recorded = fresh ? DeviceStatus.ONLINE : DeviceStatus.OFFLINE;
     await prisma.device.update({
       where: { deviceId },
       data: {
-        status: DeviceStatus.ONLINE,
-        lastSeenAt: new Date(),
+        status: recorded,
+        lastSeenAt: seenAt,
         currentSessionId: sessionId,
         hostname: payload.os?.hostname ?? undefined,
         osName: payload.os?.distro ?? undefined,
@@ -73,18 +110,25 @@ export async function handleStatus(deviceId: string, raw: Buffer) {
       });
       return;
     }
+    recorded = DeviceStatus.OFFLINE;
     await prisma.device.update({
       where: { deviceId },
-      data: { status: DeviceStatus.OFFLINE, lastSeenAt: new Date() },
+      data: { status: DeviceStatus.OFFLINE, lastSeenAt: seenAt },
     });
   }
 
   await publish(deviceChannel(deviceId), {
     type: "device.status",
     deviceId,
-    status: payload.state === "online" ? "ONLINE" : "OFFLINE",
-    lastSeenAt: new Date().toISOString(),
+    status: recorded === DeviceStatus.ONLINE ? "ONLINE" : "OFFLINE",
+    lastSeenAt: seenAt.toISOString(),
   });
+
+  // Only a fresh `online` is a live agent. A stale retained one stops here:
+  // there is no session to push groups to, and its metrics describe a moment
+  // long past — stored under a fresh timestamp they would show up as the
+  // device's current load.
+  if (recorded !== DeviceStatus.ONLINE) return;
 
   // Re-assert broadcast group membership on every connect.
   //
@@ -92,14 +136,15 @@ export async function handleStatus(deviceId: string, raw: Buffer) {
   // it modifies), so an update_groups published at that moment is lost — the
   // session is clean, nothing queues. Pushing on connect makes the agent's
   // subscriptions converge on the database no matter how it got out of step.
-  if (payload.state === "online") {
-    await pushGroups(deviceId, device.groupId ? [device.groupId] : []);
-  }
+  await pushGroups(deviceId, device.groupId ? [device.groupId] : []);
 
   // Heartbeats carry a resource sample; persist and fan it out.
-  if (payload.state === "online" && payload.metrics) {
+  if (payload.metrics) {
     const m = payload.metrics;
-    const recordedAt = new Date();
+    // When the sample was taken, matching lastSeenAt. At most STALE_AFTER_MS
+    // in the past; retention upserts buckets, so a sample landing in an
+    // already-rolled hour is folded in on the next run.
+    const recordedAt = seenAt;
     await prisma.deviceMetric.create({
       data: {
         deviceId: device.id,

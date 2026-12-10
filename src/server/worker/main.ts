@@ -23,14 +23,13 @@ import { prisma } from "@/server/infrastructure/db/prisma";
 import { DeviceStatus, CommandStatus } from "@/generated/prisma/enums";
 import { deviceIdFromTopic, topics } from "@/lib/protocol";
 import { publish, deviceChannel } from "@/server/infrastructure/events/bus";
-import { handleResult, handleStatus } from "./handlers";
+import { handleResult, handleStatus, STALE_AFTER_MS } from "./handlers";
 
 const log = logger.child({ module: "worker" });
 
 const SYS_UPTIME = "$SYS/broker/uptime";
 /** Suppression window after a broker restart, ~3x keepalive + slack. */
 const GRACE_WINDOW_MS = 120_000;
-const STALE_AFTER_MS = 180_000;
 const REAPER_INTERVAL_MS = 15_000;
 /** Roll-up and prune. Hourly is enough: buckets only close once an hour. */
 const RETENTION_INTERVAL_MS = 60 * 60_000;
