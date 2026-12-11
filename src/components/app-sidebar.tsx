@@ -33,6 +33,7 @@ import {
   ClockIcon,
   BellIcon,
   CodeIcon,
+  FileCodeIcon,
 } from "lucide-react"
 
 const navMain = [
@@ -59,6 +60,12 @@ const navMain = [
     url: "/dashboard/alerts",
     icon: <BellIcon />,
     permission: "device:read",
+  },
+  {
+    title: "Scripts",
+    url: "/dashboard/scripts",
+    icon: <FileCodeIcon />,
+    permission: "command:read",
   },
   {
     title: "Schedules",

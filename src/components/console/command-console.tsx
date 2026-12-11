@@ -5,6 +5,8 @@ import * as React from "react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { runCommandAction } from "@/app/_actions/commands"
+import { runScriptAction } from "@/app/_actions/scripts"
+import { parseKeyValues, tokenizeArgs } from "@/lib/scripts"
 import { useEventStream } from "@/components/realtime/event-stream"
 import type { DeviceRow } from "@/components/devices/device-manager"
 import { ChevronDownIcon, CheckIcon, TrashIcon } from "lucide-react"
@@ -34,6 +36,9 @@ const HELP = [
   "  use group <name>  broadcast to a group (one publish, many devices)",
   "  use none          clear the selection",
   "  groups            list broadcast groups",
+  "  scripts           list saved scripts",
+  "  run <script> [key=value …]",
+  "                    run a saved script; quote values with spaces",
   "",
   "  Up / Down         browse command history",
   "  Ctrl+L            clear the scrollback",
@@ -46,14 +51,22 @@ export interface ConsoleGroup {
   deviceCount: number
 }
 
+export interface ConsoleScript {
+  name: string
+  version: number
+  parameters: { name: string; required: boolean }[]
+}
+
 export function CommandConsole({
   devices,
   groups,
   canExecute,
+  scripts = [],
 }: {
   devices: DeviceRow[]
   groups: ConsoleGroup[]
   canExecute: boolean
+  scripts?: ConsoleScript[]
 }) {
   const { status: liveStatus, runs } = useEventStream()
   // null means the operator has not chosen yet, so a lone online device can be
@@ -135,7 +148,41 @@ export function CommandConsole({
 
     // Built-in console commands never reach a device.
     const [verb, ...args] = command.split(/\s+/)
+    // Set by `run`: the saved script to dispatch instead of the raw line.
+    let scriptRun: { name: string; parameters: Record<string, string> } | null = null
     switch (verb) {
+      case "scripts":
+        note([
+          `$ ${command}`,
+          scripts.length
+            ? scripts
+                .map(
+                  (s) =>
+                    `  ${s.name}  v${s.version}` +
+                    (s.parameters.length
+                      ? `  ${s.parameters.map((p) => (p.required ? `${p.name}=…` : `[${p.name}=…]`)).join(" ")}`
+                      : ""),
+                )
+                .join("\n")
+            : "  no saved scripts",
+          "",
+        ])
+        return
+      case "run": {
+        const words = tokenizeArgs(command)
+        const name = words.ok ? words.words[1] : undefined
+        const values = words.ok ? parseKeyValues(words.words.slice(2)) : words
+        if (!name || !values.ok) {
+          note([
+            `$ ${command}`,
+            `  ${!values.ok ? values.error : "usage: run <script> [key=value …]"}`,
+            "",
+          ])
+          return
+        }
+        scriptRun = { name, parameters: values.values }
+        break
+      }
       case "help":
         note([`$ ${command}`, ...HELP, ""])
         return
@@ -230,12 +277,19 @@ export function CommandConsole({
     }
 
     setBusy(true)
-    const result = await runCommandAction(
-      command,
-      selected,
-      60_000,
-      broadcast ? { groupId: broadcast.id, broadcast: true } : {},
-    )
+    const result = scriptRun
+      ? await runScriptAction(scriptRun.name, {
+          parameters: scriptRun.parameters,
+          deviceIds: selected,
+          groupId: broadcast?.id ?? null,
+          broadcast: Boolean(broadcast),
+        })
+      : await runCommandAction(
+          command,
+          selected,
+          60_000,
+          broadcast ? { groupId: broadcast.id, broadcast: true } : {},
+        )
     setBusy(false)
     // Re-assert focus: a re-render during dispatch can drop the caret.
     requestAnimationFrame(() => inputRef.current?.focus())

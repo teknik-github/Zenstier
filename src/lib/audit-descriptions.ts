@@ -81,7 +81,29 @@ const ACTION_LABELS: Record<string, string> = {
   AGENT_UPDATE_REQUESTED: "Agent update",
   TERMINAL_OPENED: "Terminal opened",
   TERMINAL_CLOSED: "Terminal closed",
+  SCRIPT_CREATED: "Script created",
+  SCRIPT_UPDATED: "Script updated",
+  SCRIPT_ARCHIVED: "Script archived",
+  SCRIPT_RESTORED: "Script restored",
 };
+
+/** "script deploy v3 (env=prod)" for a dispatch that ran a saved script. */
+function scriptRun(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null;
+  const s = value as Record<string, unknown>;
+  const name = str(s.name);
+  if (!name) return null;
+  const version = typeof s.version === "number" ? ` v${s.version}` : "";
+  const params =
+    s.parameters && typeof s.parameters === "object"
+      ? Object.entries(s.parameters as Record<string, unknown>)
+          .filter(([, v]) => typeof v === "string" && v !== "")
+          .map(([k, v]) => `${k}=${v}`)
+          .join(" ")
+      : "";
+  const args = params.length > 60 ? `${params.slice(0, 60)}…` : params;
+  return `script ${name}${version}${args ? ` (${args})` : ""}`;
+}
 
 export function auditLabel(action: string): string {
   return ACTION_LABELS[action] ?? action.toLowerCase().replace(/_/g, " ");
@@ -115,6 +137,13 @@ export function auditDetail(entry: AuditEntryLike): string {
     case "COMMAND_DISPATCHED": {
       const command = str(m.command);
       const targets = Array.isArray(m.deviceIds) ? m.deviceIds.length : 0;
+      const script = scriptRun(m.script);
+      if (script) {
+        const via = m.via === "api" ? " · via API" : "";
+        return targets
+          ? `${script} · ${targets} device${targets === 1 ? "" : "s"}${via}`
+          : `${script}${via}`;
+      }
       if (command) {
         const shortened =
           command.length > 60 ? `${command.slice(0, 60)}…` : command;
@@ -220,6 +249,19 @@ export function auditDetail(entry: AuditEntryLike): string {
       const prompt = str(m.prompt);
       if (!prompt) return "a question";
       return prompt.length > 70 ? `${prompt.slice(0, 70)}…` : prompt;
+    }
+
+    case "SCRIPT_CREATED":
+    case "SCRIPT_ARCHIVED":
+    case "SCRIPT_RESTORED":
+      return str(m.name) ?? "a script";
+
+    case "SCRIPT_UPDATED": {
+      const name = str(m.name) ?? "a script";
+      const renamed = str(m.previousName) ? ` (was ${str(m.previousName)})` : "";
+      const version =
+        m.newVersion === true && typeof m.version === "number" ? ` → v${m.version}` : "";
+      return `${name}${renamed}${version}`;
     }
 
     case "TEAM_INVITE_REVOKED":

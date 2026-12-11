@@ -106,6 +106,15 @@ enum AuditAction {
   AGENT_UPDATE_REQUESTED
   TERMINAL_OPENED
   TERMINAL_CLOSED
+  SCRIPT_CREATED
+  SCRIPT_UPDATED
+  SCRIPT_ARCHIVED
+  SCRIPT_RESTORED
+}
+
+enum ScriptInterpreter {
+  SH
+  BASH
 }
 
 enum TransferDirection {
@@ -164,6 +173,8 @@ model User {
   apiTokens    ApiToken[]
   transfers    FileTransfer[]
   terminals    TerminalSession[]
+  scriptsMade  Script[]          @relation("ScriptCreatedBy")
+  scriptEdits  ScriptVersion[]   @relation("ScriptVersionAuthor")
 
   @@map("users")
 }
@@ -249,6 +260,7 @@ model Team {
   apiTokens    ApiToken[]
   transfers    FileTransfer[]
   terminals    TerminalSession[]
+  scripts      Script[]
 
   @@map("teams")
 }
@@ -730,6 +742,56 @@ model DeviceMetricHourly {
   @@unique([deviceId, bucket])
   @@index([bucket])
   @@map("device_metrics_hourly")
+}
+
+/// A saved, parameterised script (runbook).
+///
+/// The body lives in immutable versions: editing adds a version, and a run
+/// names the exact version it executed. The creator and authors are nullable
+/// so a deleted account does not take the team's runbooks with it.
+model Script {
+  id            String    @id @default(cuid())
+  teamId        String    @map("team_id")
+  createdById   String?   @map("created_by_id")
+  /// Unique per team; restricted to [A-Za-z0-9._-] so it can be typed in the
+  /// console and used in API paths.
+  name          String
+  description   String?
+  /// Number of the newest version. Also the optimistic-concurrency token for
+  /// edits.
+  latestVersion Int       @default(1) @map("latest_version")
+  /// Archived scripts are hidden from the run pickers and cannot be run.
+  archivedAt    DateTime? @map("archived_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  team      Team            @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  createdBy User?           @relation("ScriptCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  versions  ScriptVersion[]
+
+  @@unique([teamId, name])
+  @@index([teamId])
+  @@map("scripts")
+}
+
+/// One immutable revision of a script. Never updated after insert.
+model ScriptVersion {
+  id          String            @id @default(cuid())
+  scriptId    String            @map("script_id")
+  version     Int
+  body        String
+  interpreter ScriptInterpreter @default(SH)
+  /// Parameter definitions; validated by scriptParamsSchema in
+  /// src/lib/scripts.ts on write and again on every run.
+  parameters  Json              @default("[]")
+  authorId    String?           @map("author_id")
+  createdAt   DateTime          @default(now()) @map("created_at")
+
+  script Script @relation(fields: [scriptId], references: [id], onDelete: Cascade)
+  author User?  @relation("ScriptVersionAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@unique([scriptId, version])
+  @@map("script_versions")
 }
 
 /// A recurring command.
