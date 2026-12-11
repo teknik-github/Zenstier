@@ -138,6 +138,16 @@ const envSchema = z.object({
   /** Per-session transcript cap; output past it is shown but not stored. */
   TERMINAL_TRANSCRIPT_MAX_KB: z.coerce.number().int().nonnegative().default(2048),
 
+  /**
+   * Bearer token for the Prometheus endpoint, GET /api/v1/metrics. Unset, the
+   * endpoint answers 404; an empty value counts as unset. Generate one with
+   * `openssl rand -hex 32`.
+   */
+  METRICS_TOKEN: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().min(32, "METRICS_TOKEN must be at least 32 characters").optional(),
+  ),
+
   /** Disables the MQTT worker; useful for `next build` and unit tests. */
   ZENSTIER_DISABLE_WORKER: z
     .union([z.literal("1"), z.literal("true")])

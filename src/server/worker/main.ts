@@ -28,6 +28,10 @@ import {
   handlePtyOutput,
   reapTerminals,
 } from "@/server/modules/terminal/terminal.service";
+import {
+  startWorkerHeartbeat,
+  timed,
+} from "@/server/modules/metrics/worker-heartbeat";
 
 const log = logger.child({ module: "worker" });
 
@@ -222,15 +226,19 @@ async function main() {
   client.on("close", () => log.warn("worker connection closed"));
   client.on("reconnect", () => log.info("worker reconnecting"));
 
-  const reaper = setInterval(() => void reap().catch((err) =>
+  const stopHeartbeat = startWorkerHeartbeat(() => client?.connected ?? false);
+
+  const runReap = timed("reaper", reap);
+  const reaper = setInterval(() => void runReap().catch((err) =>
     log.error("reaper failed", { error: String(err) }),
   ), REAPER_INTERVAL_MS);
 
   const { runMetricRetention } = await import(
     "@/server/modules/devices/retention.service"
   );
+  const runRetention = timed("retention", () => runMetricRetention());
   const retain = () =>
-    void runMetricRetention().catch((err) =>
+    void runRetention().catch((err) =>
       log.error("metric retention failed", { error: String(err) }),
     );
   retain(); // once at startup, so an upgrade drains any backlog immediately
@@ -239,8 +247,9 @@ async function main() {
   const { pruneTransfers } = await import(
     "@/server/modules/transfers/transfer.service"
   );
+  const runPrune = timed("file_pruner", () => pruneTransfers());
   const pruneFiles = () =>
-    void pruneTransfers().catch((err) =>
+    void runPrune().catch((err) =>
       log.error("file transfer pruning failed", { error: String(err) }),
     );
   pruneFiles();
@@ -249,8 +258,9 @@ async function main() {
   const { runDueSchedules } = await import(
     "@/server/modules/schedules/schedule.service"
   );
+  const runSchedules = timed("scheduler", () => runDueSchedules());
   const scheduler = setInterval(() => {
-    void runDueSchedules().catch((err) =>
+    void runSchedules().catch((err) =>
       log.error("scheduler failed", { error: String(err) }),
     );
   }, SCHEDULER_INTERVAL_MS);
@@ -258,8 +268,9 @@ async function main() {
   const { evaluateAlerts } = await import(
     "@/server/modules/alerts/alert.service"
   );
+  const runAlerts = timed("alerts", () => evaluateAlerts());
   const alerts = setInterval(() => {
-    void evaluateAlerts().catch((err) =>
+    void runAlerts().catch((err) =>
       log.error("alert evaluation failed", { error: String(err) }),
     );
   }, ALERT_INTERVAL_MS);
@@ -267,8 +278,9 @@ async function main() {
   const { deliverAuditSinks } = await import(
     "@/server/modules/audit/audit-sink.service"
   );
+  const runAuditSinks = timed("audit_sinks", () => deliverAuditSinks());
   const auditSinks = setInterval(() => {
-    void deliverAuditSinks().catch((err) =>
+    void runAuditSinks().catch((err) =>
       log.error("audit sink delivery failed", { error: String(err) }),
     );
   }, AUDIT_SINK_INTERVAL_MS);
@@ -276,8 +288,9 @@ async function main() {
   const { sweepCompliance } = await import(
     "@/server/modules/compliance/compliance.service"
   );
+  const runCompliance = timed("compliance", () => sweepCompliance());
   const compliance = setInterval(() => {
-    void sweepCompliance().catch((err) =>
+    void runCompliance().catch((err) =>
       log.error("compliance sweep failed", { error: String(err) }),
     );
   }, COMPLIANCE_INTERVAL_MS);
@@ -291,6 +304,7 @@ async function main() {
     clearInterval(alerts);
     clearInterval(auditSinks);
     clearInterval(compliance);
+    stopHeartbeat();
     try {
       await client?.endAsync();
       await prisma.$disconnect();
