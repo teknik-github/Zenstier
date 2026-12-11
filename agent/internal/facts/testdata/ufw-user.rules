@@ -1,0 +1,89 @@
+*filter
+:ufw-user-input - [0:0]
+:ufw-user-output - [0:0]
+:ufw-user-forward - [0:0]
+:ufw-before-logging-input - [0:0]
+:ufw-before-logging-output - [0:0]
+:ufw-before-logging-forward - [0:0]
+:ufw-user-logging-input - [0:0]
+:ufw-user-logging-output - [0:0]
+:ufw-user-logging-forward - [0:0]
+:ufw-after-logging-input - [0:0]
+:ufw-after-logging-output - [0:0]
+:ufw-after-logging-forward - [0:0]
+:ufw-logging-deny - [0:0]
+:ufw-logging-allow - [0:0]
+:ufw-user-limit - [0:0]
+:ufw-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### deny any any 0.0.0.0/0 any 203.0.113.99 in
+-A ufw-user-input -s 203.0.113.99 -j DROP
+
+### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in
+-A ufw-user-input -p tcp --dport 22 -j ACCEPT
+
+### tuple ### allow tcp 2222 0.0.0.0/0 any 203.0.113.0/24 in comment=6f66666963652028485129202331
+-A ufw-user-input -p tcp --dport 2222 -s 203.0.113.0/24 -j ACCEPT
+
+### tuple ### limit tcp 2200 0.0.0.0/0 any 0.0.0.0/0 in
+-A ufw-user-input -p tcp --dport 2200 -m conntrack --ctstate NEW -m recent --set
+-A ufw-user-input -p tcp --dport 2200 -m conntrack --ctstate NEW -m recent --update --seconds 30 --hitcount 6 -j ufw-user-limit
+-A ufw-user-input -p tcp --dport 2200 -j ufw-user-limit-accept
+
+### tuple ### deny any any 0.0.0.0/0 any 198.51.100.7 in
+-A ufw-user-input -s 198.51.100.7 -j DROP
+
+### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 OpenSSH - in
+-A ufw-user-input -p tcp --dport 22 -j ACCEPT -m comment --comment 'dapp_OpenSSH'
+
+### tuple ### allow tcp 80,443 0.0.0.0/0 any 203.0.113.0/24 Nginx%20Full - in
+-A ufw-user-input -p tcp -m multiport --dports 80,443 -s 203.0.113.0/24 -j ACCEPT -m comment --comment 'dapp_Nginx%20Full'
+
+### tuple ### reject tcp 25 192.0.2.0/24 any 0.0.0.0/0 out
+-A ufw-user-output -p tcp -d 192.0.2.0/24 --dport 25 -j REJECT --reject-with tcp-reset
+
+### tuple ### allow_log-all tcp 80 0.0.0.0/0 any 0.0.0.0/0 in_eth0
+-A ufw-user-logging-input -i eth0 -p tcp --dport 80 -m limit --limit 3/min --limit-burst 10 -j LOG --log-prefix "[UFW ALLOW] "
+-A ufw-user-logging-input -i eth0 -p tcp --dport 80 -j RETURN
+-A ufw-user-input -i eth0 -p tcp --dport 80 -j ufw-user-logging-input
+-A ufw-user-input -i eth0 -p tcp --dport 80 -j ACCEPT
+
+### tuple ### route:allow any any 0.0.0.0/0 any 10.0.0.0/8 in_eth0!out_eth1
+-A ufw-user-forward -i eth0 -o eth1 -s 10.0.0.0/8 -j ACCEPT
+
+### tuple ### allow udp 1053 0.0.0.0/0 53 192.0.2.5 in
+-A ufw-user-input -p udp --dport 1053 -s 192.0.2.5 --sport 53 -j ACCEPT
+
+### tuple ### allow tcp 80,443 0.0.0.0/0 any 0.0.0.0/0 in
+-A ufw-user-input -p tcp -m multiport --dports 80,443 -j ACCEPT
+
+### tuple ### allow tcp 5432 192.0.2.1 any 192.0.2.10 in
+-A ufw-user-input -p tcp -d 192.0.2.1 --dport 5432 -s 192.0.2.10 -j ACCEPT
+
+### tuple ### allow udp 53 0.0.0.0/0 any 0.0.0.0/0 out_eth0
+-A ufw-user-output -o eth0 -p udp --dport 53 -j ACCEPT
+
+### tuple ### deny esp any 0.0.0.0/0 any 198.51.100.0/24 in
+-A ufw-user-input -p esp -s 198.51.100.0/24 -j DROP
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-after-logging-output -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+-A ufw-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-deny -m conntrack --ctstate INVALID -j LOG --log-prefix "[UFW AUDIT INVALID] " -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+-I ufw-before-logging-input -j LOG --log-prefix "[UFW AUDIT] " -m conntrack --ctstate NEW -m limit --limit 3/min --limit-burst 10
+-I ufw-before-logging-output -j LOG --log-prefix "[UFW AUDIT] " -m conntrack --ctstate NEW -m limit --limit 3/min --limit-burst 10
+-I ufw-before-logging-forward -j LOG --log-prefix "[UFW AUDIT] " -m conntrack --ctstate NEW -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw-user-limit -j REJECT
+-A ufw-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT

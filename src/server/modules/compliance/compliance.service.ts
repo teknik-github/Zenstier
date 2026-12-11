@@ -16,6 +16,7 @@ import {
   type RuleConfig,
 } from "@/lib/compliance";
 import { evaluate, type Evaluation, type FactsSnapshot } from "./evaluate";
+import { fail2banFrom, firewallFrom } from "@/server/modules/firewall/firewall-facts";
 
 const log = logger.child({ module: "compliance" });
 
@@ -244,6 +245,8 @@ type FactsRow = {
   updates: Prisma.JsonValue;
   services: Prisma.JsonValue;
   listeners: Prisma.JsonValue;
+  firewall: Prisma.JsonValue | null;
+  fail2ban: Prisma.JsonValue | null;
   errors: Prisma.JsonValue | null;
   truncated: boolean;
   collectedAt: Date | null;
@@ -256,6 +259,8 @@ const FACTS_SELECT = {
   updates: true,
   services: true,
   listeners: true,
+  firewall: true,
+  fail2ban: true,
   errors: true,
   truncated: true,
   collectedAt: true,
@@ -270,6 +275,8 @@ function snapshotFromRow(row: FactsRow | null): FactsSnapshot | null {
     updates: jsonArray(row.updates),
     services: jsonArray(row.services),
     listeners: jsonArray(row.listeners),
+    firewall: firewallFrom(row.firewall),
+    fail2ban: fail2banFrom(row.fail2ban),
     errors:
       row.errors && typeof row.errors === "object" && !Array.isArray(row.errors)
         ? (row.errors as Record<string, string>)
@@ -416,6 +423,8 @@ export function snapshotFromReport(facts: Facts, collectedAt: Date): FactsSnapsh
     updates: facts.updates,
     services: facts.services,
     listeners: facts.listeners,
+    firewall: facts.firewall ?? null,
+    fail2ban: facts.fail2ban ?? null,
     errors: facts.errors && Object.keys(facts.errors).length ? facts.errors : null,
     truncated: facts.truncated ?? false,
     collectedAt,

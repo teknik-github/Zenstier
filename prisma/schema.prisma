@@ -602,6 +602,11 @@ model CommandBatch {
   /// worker refreshes the device's inventory when such a command finishes.
   patchScope String? @map("patch_scope")
 
+  /// A one-line description of the firewall/fail2ban change this batch
+  /// carries (firewall module). The worker refreshes the device's inventory
+  /// when such a command finishes, so the firewall tab shows the new state.
+  firewallOp String? @map("firewall_op")
+
   user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   team     Team      @relation(fields: [teamId], references: [id], onDelete: Cascade)
   commands Command[]
@@ -793,6 +798,10 @@ model DeviceFacts {
   updates   Json    @default("[]")
   services  Json    @default("[]")
   listeners Json    @default("[]")
+  /// ufw and fail2ban state (lib/protocol firewallFactsSchema and
+  /// fail2banFactsSchema). Null until an agent that reports them collects.
+  firewall  Json?
+  fail2ban  Json?
   /// Sections the agent could not collect, keyed by section name.
   errors    Json?
   /// The agent cut a section to fit the broker's message size limit.

@@ -188,6 +188,12 @@ export function auditDetail(entry: AuditEntryLike): string {
         const what = m.patch === "security" ? "security updates" : "all updates";
         return `patch: ${what} · ${targets} device${targets === 1 ? "" : "s"}`;
       }
+      // Firewall changes too: the description says what the script does.
+      const firewall = str(m.firewall);
+      if (firewall) {
+        const approved = typeof m.approvalRequestId === "string" ? " · approved" : "";
+        return `firewall: ${firewall.length > 80 ? `${firewall.slice(0, 80)}…` : firewall} · ${targets} device${targets === 1 ? "" : "s"}${approved}`;
+      }
       if (command) {
         const shortened =
           command.length > 60 ? `${command.slice(0, 60)}…` : command;
@@ -206,7 +212,8 @@ export function auditDetail(entry: AuditEntryLike): string {
     case "COMMAND_APPROVAL_REJECTED":
     case "COMMAND_APPROVAL_EXPIRED":
     case "COMMAND_APPROVAL_CANCELLED": {
-      const command = str(m.command);
+      // A held firewall change: its description, not the script's header.
+      const command = str(m.firewall) ? `firewall: ${str(m.firewall)}` : str(m.command);
       const shortened =
         command && command.length > 60 ? `${command.slice(0, 60)}…` : command;
       const targets = Array.isArray(m.deviceIds) ? m.deviceIds.length : 0;
