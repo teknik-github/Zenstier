@@ -223,6 +223,8 @@ export const factsSchema = z.object({
     )
     .max(5_000)
     .default([]),
+  /** Omitted when the host gives no reliable signal either way. */
+  reboot_required: z.boolean().optional(),
   truncated: z.boolean().optional(),
   errors: z.record(z.string(), z.string().max(1024)).optional(),
   collected_at: z.string().optional(),
@@ -368,6 +370,8 @@ export type SseEvent =
       collectedAt: string;
       pendingUpdates: number;
       securityUpdates: number;
+      /** Null when unknown. */
+      rebootRequired: boolean | null;
     }
   | {
       type: "transfer.updated";

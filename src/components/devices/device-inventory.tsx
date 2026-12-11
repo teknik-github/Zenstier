@@ -16,12 +16,15 @@ import {
 } from "@/components/ui/table";
 import { refreshFactsAction } from "@/app/_actions/devices";
 import { useEventStream } from "@/components/realtime/event-stream";
+import { PatchActions } from "@/components/patches/patch-actions";
 
 export interface InventoryData {
   packageManager: string | null;
   packagesTotal: number;
   pendingUpdates: number;
   securityUpdates: number;
+  /** Null when the host gives no reliable signal. */
+  rebootRequired: boolean | null;
   packages: { name: string; version: string }[];
   updates: { name: string; current?: string; available?: string; security?: boolean }[];
   services: { name: string; active: string; sub: string; description?: string }[];
@@ -64,11 +67,15 @@ export function DeviceInventory({
   online,
   inventory,
   canRefresh,
+  canPatch = false,
+  deviceName,
 }: {
   deviceId: string;
   online: boolean;
   inventory: InventoryData | null;
   canRefresh: boolean;
+  canPatch?: boolean;
+  deviceName?: string;
 }) {
   const router = useRouter();
   const { facts: liveFacts } = useEventStream();
@@ -125,6 +132,9 @@ export function DeviceInventory({
               {inventory!.pendingUpdates} pending update
               {inventory!.pendingUpdates === 1 ? "" : "s"}
             </Badge>
+            {inventory!.rebootRequired && (
+              <Badge variant="destructive">reboot required</Badge>
+            )}
             <Badge variant="outline">
               {inventory!.packagesTotal} packages
               {inventory!.packageManager ? ` (${inventory!.packageManager})` : ""}
@@ -161,6 +171,14 @@ export function DeviceInventory({
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
+      )}
+
+      {canPatch && collected && (
+        <PatchActions
+          deviceIds={[deviceId]}
+          targetLabel={deviceName ?? deviceId}
+          disabled={!online}
+        />
       )}
 
       {inventory?.truncated && (

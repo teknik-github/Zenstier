@@ -5,6 +5,8 @@ import { logger } from "@/server/infrastructure/logger/logger";
 import { publish, teamChannel } from "@/server/infrastructure/events/bus";
 import type { DispatchCommandInput } from "@/server/modules/commands/command.schema";
 import { evaluatePolicy, isAllowedByAllowlist } from "./policy";
+// Type-only: erased at runtime, so it does not reintroduce the import cycle.
+import type { DispatchOrigin } from "@/server/modules/commands/command.service";
 
 /**
  * The two checks `dispatchCommand` runs before anything is published.
@@ -66,7 +68,7 @@ export async function holdIfApprovalRequired(
   teamId: string,
   input: DispatchCommandInput,
   targetDeviceIds: string[],
-  origin: { apiTokenId?: string; reason?: string },
+  origin: Pick<DispatchOrigin, "apiTokenId" | "reason" | "script" | "patch">,
 ): Promise<HeldForApproval | null> {
   const team = await prisma.team.findUnique({
     where: { id: teamId },
@@ -122,6 +124,13 @@ export async function holdIfApprovalRequired(
         reasons: decision.reasons,
         reason,
         apiTokenId: origin.apiTokenId ?? null,
+        dispatchOrigin:
+          origin.script || origin.patch
+            ? {
+                ...(origin.script ? { script: { ...origin.script } } : {}),
+                ...(origin.patch ? { patch: origin.patch } : {}),
+              }
+            : undefined,
         status: ApprovalStatus.PENDING,
         expiresAt,
       },

@@ -41,6 +41,7 @@ CREATE TABLE "command_approval_requests" (
     "reasons" TEXT[] DEFAULT ARRAY[]::TEXT[],
     "reason" TEXT,
     "api_token_id" TEXT,
+    "dispatch_origin" JSONB,
     "status" "ApprovalStatus" NOT NULL DEFAULT 'PENDING',
     "expires_at" TIMESTAMP(3) NOT NULL,
     "decided_by_id" TEXT,

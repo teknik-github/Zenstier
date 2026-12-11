@@ -1,0 +1,135 @@
+/**
+ * Install commands for patch runs.
+ *
+ * Every script here is a constant chosen by (package manager, scope). Nothing
+ * a user typed, and nothing read from a device, is ever interpolated, so the
+ * device:patch permission grants exactly these scripts and no shell.
+ *
+ * The package manager is the one the agent reported in its inventory
+ * (`dpkg`, `rpm` or `apk`). `rpm` covers dnf, yum and zypper, which the script
+ * picks between on the host.
+ */
+
+export const PATCH_SCOPES = ["security", "all"] as const;
+export type PatchScope = (typeof PATCH_SCOPES)[number];
+
+export function isPatchScope(value: unknown): value is PatchScope {
+  return value === "security" || value === "all";
+}
+
+/** Patching is slow: package downloads, postinst scripts, initramfs rebuilds. */
+export const PATCH_TIMEOUT_MS = 30 * 60_000;
+
+export const PATCH_SCOPE_LABELS: Record<PatchScope, string> = {
+  security: "Install security updates",
+  all: "Install all updates",
+};
+
+// Keep the existing config file on a conflict rather than prompting (there is
+// no stdin) or overwriting local changes. --no-remove aborts instead of
+// removing anything to satisfy dependencies. The lock timeout waits out an
+// unattended-upgrades run instead of failing at once.
+const APT_OPTS =
+  "-y -q --no-remove -o DPkg::Lock::Timeout=300 " +
+  "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold";
+
+const APT_SECURITY = `# Zenstier patch run: security updates (apt)
+set -eu
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+apt-get update -q
+# Packages whose candidate comes from a -security pocket: the same rule the
+# inventory uses to count security updates.
+pkgs=$(apt list --upgradable 2>/dev/null | awk -F/ '$2 ~ /^[^ ]*-security/ { print $1 }')
+if [ -z "$pkgs" ]; then
+  echo "No security updates pending."
+  exit 0
+fi
+echo "Installing:" $pkgs
+apt-get install --only-upgrade ${APT_OPTS} $pkgs`;
+
+const APT_ALL = `# Zenstier patch run: all updates (apt)
+set -eu
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+apt-get update -q
+apt-get upgrade --with-new-pkgs ${APT_OPTS}`;
+
+function zypper(args: string) {
+  // 103: zypper updated itself and must run again. 102: done, but a reboot is
+  // needed to finish, which is not a failure of the run.
+  return `  rc=0
+  zypper --non-interactive ${args} || rc=$?
+  if [ "$rc" -eq 103 ]; then
+    rc=0
+    zypper --non-interactive ${args} || rc=$?
+  fi
+  if [ "$rc" -eq 102 ]; then
+    echo "Updates installed. A reboot is required to finish."
+    rc=0
+  fi
+  exit "$rc"`;
+}
+
+function rpm(scope: PatchScope, dnf: string, yum: string, zypperArgs: string) {
+  return `# Zenstier patch run: ${scope === "security" ? "security updates" : "all updates"} (rpm)
+set -eu
+export LC_ALL=C
+if command -v dnf >/dev/null 2>&1; then
+  dnf -y ${dnf}
+elif command -v yum >/dev/null 2>&1; then
+  yum -y ${yum}
+elif command -v zypper >/dev/null 2>&1; then
+${zypper(zypperArgs)}
+else
+  echo "No supported package manager found (dnf, yum, zypper)." >&2
+  exit 1
+fi`;
+}
+
+const RPM_SECURITY = rpm(
+  "security",
+  "upgrade --security",
+  "update --security",
+  "patch --category security --auto-agree-with-licenses",
+);
+
+const RPM_ALL = rpm(
+  "all",
+  "upgrade",
+  "update",
+  "update --auto-agree-with-licenses",
+);
+
+const APK_ALL = `# Zenstier patch run: all updates (apk)
+set -eu
+apk upgrade --update-cache`;
+
+export type PatchCommand =
+  | { ok: true; command: string }
+  | { ok: false; reason: string };
+
+/**
+ * The script for one package manager and scope, or why there is none. A
+ * device without inventory has no known package manager and is skipped
+ * rather than guessed at.
+ */
+export function patchCommandFor(
+  packageManager: string | null | undefined,
+  scope: PatchScope,
+): PatchCommand {
+  switch (packageManager) {
+    case "dpkg":
+      return { ok: true, command: scope === "security" ? APT_SECURITY : APT_ALL };
+    case "rpm":
+      return { ok: true, command: scope === "security" ? RPM_SECURITY : RPM_ALL };
+    case "apk":
+      return scope === "security"
+        ? { ok: false, reason: "apk does not mark security updates; use Install all updates" }
+        : { ok: true, command: APK_ALL };
+    case null:
+    case undefined:
+    case "":
+      return { ok: false, reason: "package manager unknown (no inventory yet)" };
+    default:
+      return { ok: false, reason: `unsupported package manager: ${packageManager}` };
+  }
+}

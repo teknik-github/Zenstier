@@ -42,6 +42,7 @@ export interface DeviceRow {
   groupId?: string | null;
   /** From the last inventory collection; null until one has landed. */
   securityUpdates?: number | null;
+  rebootRequired?: boolean | null;
   /** Most recent stored sample; live SSE updates supersede it. */
   metrics?: {
     cpuPercent: number;
@@ -201,6 +202,13 @@ function DeviceList({
                     </Badge>
                   ) : null;
                 })()}
+                {(liveFacts[device.deviceId]
+                  ? liveFacts[device.deviceId]!.rebootRequired
+                  : device.rebootRequired) && (
+                  <Badge variant="outline" className="text-xs">
+                    reboot required
+                  </Badge>
+                )}
                 {!device.enrolled && (
                   <Badge variant="outline" className="text-xs">
                     awaiting enrollment

@@ -156,6 +156,11 @@ export function auditDetail(entry: AuditEntryLike): string {
           ? `${script} · ${targets} device${targets === 1 ? "" : "s"}${via}`
           : `${script}${via}`;
       }
+      // Patch runs carry a generated script; name what it does instead.
+      if (m.patch === "security" || m.patch === "all") {
+        const what = m.patch === "security" ? "security updates" : "all updates";
+        return `patch: ${what} · ${targets} device${targets === 1 ? "" : "s"}`;
+      }
       if (command) {
         const shortened =
           command.length > 60 ? `${command.slice(0, 60)}…` : command;

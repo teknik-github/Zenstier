@@ -62,6 +62,8 @@ export interface ScheduleInput {
   groupId?: string | null;
   deviceIds?: string[];
   timeoutMs?: number;
+  /** Patch schedules only; see modules/patches. */
+  patchScope?: string | null;
 }
 
 async function validateTargets(teamId: string, input: ScheduleInput) {
@@ -107,6 +109,7 @@ export async function createSchedule(
       groupId: input.groupId ?? null,
       deviceIds: input.groupId ? [] : (input.deviceIds ?? []),
       timeoutMs: input.timeoutMs ?? 60_000,
+      patchScope: input.patchScope ?? null,
       nextRunAt: next,
     },
   });
@@ -215,13 +218,24 @@ export async function runDueSchedules(now: Date = new Date()): Promise<number> {
       const { dispatchCommand } = await import(
         "@/server/modules/commands/command.service"
       );
-      const result = await dispatchCommand(schedule.userId, schedule.teamId, {
-        command: schedule.command,
-        deviceIds: schedule.groupId ? [] : schedule.deviceIds,
-        groupId: schedule.groupId,
-        timeoutMs: schedule.timeoutMs,
-        useBroadcastTopic: false,
-      }, { scheduleId: schedule.id });
+      // A patch schedule builds its install command per package manager at
+      // run time; `command` is only its label.
+      const result = schedule.patchScope
+        ? await (
+            await import("@/server/modules/patches/patch.service")
+          ).runPatchSchedule(schedule)
+        : await dispatchCommand(
+            schedule.userId,
+            schedule.teamId,
+            {
+              command: schedule.command,
+              deviceIds: schedule.groupId ? [] : schedule.deviceIds,
+              groupId: schedule.groupId,
+              timeoutMs: schedule.timeoutMs,
+              useBroadcastTopic: false,
+            },
+            { scheduleId: schedule.id },
+          );
 
       await prisma.schedule.update({
         where: { id: schedule.id },

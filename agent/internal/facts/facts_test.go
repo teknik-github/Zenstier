@@ -1,8 +1,12 @@
 package facts
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/zenstier/agent/internal/protocol"
@@ -137,4 +141,103 @@ func TestFitTrimsPackagesFirstAndFlagsTruncation(t *testing.T) {
 	if !f.Truncated || f.PackagesTotal != 20000 || len(f.Updates) != 1 {
 		t.Fatalf("truncated=%v total=%d updates=%d", f.Truncated, f.PackagesTotal, len(f.Updates))
 	}
+}
+
+func TestParseNeedrestartKernel(t *testing.T) {
+	for _, tc := range []struct {
+		out  string
+		want *bool
+	}{
+		{"NEEDRESTART-VER: 3.5\nNEEDRESTART-KCUR: 5.15.0-91-generic\nNEEDRESTART-KEXP: 5.15.0-94-generic\nNEEDRESTART-KSTA: 3\n", boolPtr(true)},
+		{"NEEDRESTART-KSTA: 2\n", boolPtr(true)},
+		{"NEEDRESTART-KCUR: 6.1.0-18-amd64\nNEEDRESTART-KSTA: 1\n", boolPtr(false)},
+		{"NEEDRESTART-KSTA: 0\n", nil},
+		{"", nil},
+	} {
+		if got := ParseNeedrestartKernel([]byte(tc.out)); !sameBool(got, tc.want) {
+			t.Errorf("%q: got %v want %v", tc.out, show(got), show(tc.want))
+		}
+	}
+}
+
+func TestInterpretNeedsRestarting(t *testing.T) {
+	required := []byte("Core libraries or services have been updated since boot-up:\n  * kernel\n\nReboot is required to fully utilize these updates.\n")
+	if got := InterpretNeedsRestarting(1, required); !sameBool(got, boolPtr(true)) {
+		t.Errorf("required: got %v", show(got))
+	}
+	if got := InterpretNeedsRestarting(0, []byte("Reboot should not be necessary.\n")); !sameBool(got, boolPtr(false)) {
+		t.Errorf("not required: got %v", show(got))
+	}
+	// A missing dnf plugin also exits 1; without the message it is unknown.
+	if got := InterpretNeedsRestarting(1, []byte("No such command: needs-restarting.\n")); got != nil {
+		t.Errorf("plugin missing: got %v", show(got))
+	}
+	if got := InterpretNeedsRestarting(-1, nil); got != nil {
+		t.Errorf("did not run: got %v", show(got))
+	}
+}
+
+func TestInterpretZypperNeedsRebooting(t *testing.T) {
+	if !sameBool(InterpretZypperNeedsRebooting(102), boolPtr(true)) ||
+		!sameBool(InterpretZypperNeedsRebooting(0), boolPtr(false)) ||
+		InterpretZypperNeedsRebooting(1) != nil {
+		t.Fatal("unexpected zypper mapping")
+	}
+}
+
+func TestRebootRequiredFromDebianMarkers(t *testing.T) {
+	dir := t.TempDir()
+	oldFile, oldHook := rebootRequiredFile, rebootNotifyHook
+	t.Cleanup(func() { rebootRequiredFile, rebootNotifyHook = oldFile, oldHook })
+	rebootRequiredFile = filepath.Join(dir, "reboot-required")
+	rebootNotifyHook = filepath.Join(dir, "notify-reboot-required")
+
+	// The marker file wins whatever the package manager.
+	if err := os.WriteFile(rebootRequiredFile, []byte("*** System restart required ***\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := rebootRequired(context.Background(), "apk"); !sameBool(got, boolPtr(true)) {
+		t.Fatalf("marker present: got %v", show(got))
+	}
+
+	// No marker, but the hook that would write it is installed: a real "no".
+	if err := os.Remove(rebootRequiredFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rebootNotifyHook, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := rebootRequired(context.Background(), "dpkg"); !sameBool(got, boolPtr(false)) {
+		t.Fatalf("hook present: got %v", show(got))
+	}
+
+	// Alpine has neither, so the answer is unknown rather than "no".
+	if got := rebootRequired(context.Background(), "apk"); got != nil {
+		t.Fatalf("apk without marker: got %v", show(got))
+	}
+}
+
+func TestRebootRequiredOmittedWhenUnknown(t *testing.T) {
+	b, _ := json.Marshal(&protocol.Facts{})
+	if strings.Contains(string(b), "reboot_required") {
+		t.Fatalf("unknown must be omitted: %s", b)
+	}
+	b, _ = json.Marshal(&protocol.Facts{RebootRequired: boolPtr(false)})
+	if !strings.Contains(string(b), `"reboot_required":false`) {
+		t.Fatalf("an explicit no must be sent: %s", b)
+	}
+}
+
+func sameBool(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func show(b *bool) string {
+	if b == nil {
+		return "unknown"
+	}
+	return fmt.Sprint(*b)
 }

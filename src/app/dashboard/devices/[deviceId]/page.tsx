@@ -43,6 +43,7 @@ export default async function DeviceDetailPage({
         packagesTotal: f.packagesTotal,
         pendingUpdates: f.pendingUpdates,
         securityUpdates: f.securityUpdates,
+        rebootRequired: f.rebootRequired,
         packages: f.packages as InventoryData["packages"],
         updates: f.updates as InventoryData["updates"],
         services: f.services as InventoryData["services"],
@@ -191,6 +192,8 @@ export default async function DeviceDetailPage({
                 online={online}
                 inventory={inventory}
                 canRefresh={ctx.can("device:update")}
+                canPatch={ctx.can("device:patch")}
+                deviceName={device.name}
               />
             </CardContent>
           </Card>

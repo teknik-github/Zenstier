@@ -8,6 +8,7 @@ import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
 import {
   dispatchCommand,
+  type DispatchOrigin,
   type DispatchOutcome,
 } from "@/server/modules/commands/command.service";
 import { assertCommandAllowed, publishApprovalEvent } from "./approval.gate";
@@ -139,6 +140,19 @@ export async function assertSchedulable(
 }
 
 // ── Requests ────────────────────────────────────────────────────────────────
+
+/**
+ * The script/patch markers stored with a held dispatch (written only by the
+ * gate), so the approved replay audits and refreshes exactly like a direct run.
+ */
+function savedOrigin(value: unknown): Pick<DispatchOrigin, "script" | "patch"> {
+  if (!value || typeof value !== "object") return {};
+  const v = value as { script?: DispatchOrigin["script"]; patch?: unknown };
+  return {
+    ...(v.script && typeof v.script === "object" ? { script: v.script } : {}),
+    ...(v.patch === "security" || v.patch === "all" ? { patch: v.patch } : {}),
+  };
+}
 
 const REQUEST_INCLUDE = {
   requester: { select: { id: true, name: true, email: true } },
@@ -287,6 +301,7 @@ export async function approveRequest(
       {
         apiTokenId: request.apiTokenId ?? undefined,
         approved: { requestId: request.id, approverId },
+        ...savedOrigin(request.dispatchOrigin),
       },
     );
   } catch (err) {

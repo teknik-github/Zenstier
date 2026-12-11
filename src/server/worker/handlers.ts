@@ -18,6 +18,7 @@ import {
   storeFacts,
 } from "@/server/modules/devices/facts.service";
 import { completeTransfer } from "@/server/modules/transfers/transfer.service";
+import { refreshFactsAfterPatch } from "@/server/modules/patches/patch.service";
 import {
   handleOpenResult,
   isTerminalCommandId,
@@ -388,6 +389,10 @@ export async function handleResult(deviceId: string, raw: Buffer) {
 
   // file_get / file_put: settle the transfer record and verify the digest.
   await completeTransfer(deviceId, payload);
+
+  // Patch runs: re-collect the inventory so update counts and the reboot
+  // flag reflect what was installed.
+  await refreshFactsAfterPatch(deviceId, payload.id);
 }
 
 function mapStatus(status?: string): CommandStatus {

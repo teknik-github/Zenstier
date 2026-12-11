@@ -57,6 +57,11 @@ export interface DispatchOrigin {
   approved?: { requestId: string; approverId: string };
   /** Server-internal: set by the worker's scheduler, which bypasses approval. */
   scheduleId?: string;
+  /**
+   * Set by the patches module for the install commands it builds. Marks the
+   * batch so the worker refreshes inventory when each command finishes.
+   */
+  patch?: "security" | "all";
 }
 
 /** The script version a dispatch ran, as recorded in the audit metadata. */
@@ -196,6 +201,7 @@ export async function dispatchCommand(
         teamId,
         command: input.command,
         groupId: input.groupId ?? null,
+        patchScope: origin.patch ?? null,
       },
     }),
     prisma.command.createMany({
@@ -229,6 +235,7 @@ export async function dispatchCommand(
                 approvedBy: origin.approved.approverId,
               }
             : {}),
+          ...(origin.patch ? { patch: origin.patch } : {}),
         },
       },
     }),

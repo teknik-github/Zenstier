@@ -34,6 +34,8 @@ export interface DeviceFactsSummary {
   collectedAt: string;
   pendingUpdates: number;
   securityUpdates: number;
+  /** Null when the host gives no reliable signal. */
+  rebootRequired: boolean | null;
 }
 
 export interface ApprovalUpdate {
@@ -116,6 +118,7 @@ function reducer(state: StreamState, action: Action): StreamState {
             collectedAt: event.collectedAt,
             pendingUpdates: event.pendingUpdates,
             securityUpdates: event.securityUpdates,
+            rebootRequired: event.rebootRequired ?? null,
           },
         },
       };

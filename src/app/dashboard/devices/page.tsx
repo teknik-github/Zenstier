@@ -11,7 +11,7 @@ export default async function DevicesPage() {
     orderBy: [{ createdAt: "desc" }],
     include: {
       tokens: { select: { status: true } },
-      facts: { select: { securityUpdates: true, collectedAt: true } },
+      facts: { select: { securityUpdates: true, rebootRequired: true, collectedAt: true } },
     },
   });
 
@@ -35,6 +35,7 @@ export default async function DevicesPage() {
     enrolled: d.tokens.some((t) => t.status === "CONSUMED"),
     groupId: d.groupId,
     securityUpdates: d.facts?.collectedAt ? d.facts.securityUpdates : null,
+    rebootRequired: d.facts?.collectedAt ? d.facts.rebootRequired : null,
   }));
 
   return (

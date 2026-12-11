@@ -22,6 +22,7 @@ export const PERMISSIONS = [
   "device:update_agent",
   "terminal:open",
   "script:manage",
+  "device:patch",
   // Assistance
   "ai:use",
   // Governance
@@ -144,6 +145,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     sensitive: true,
   },
   {
+    key: "device:patch",
+    group: "Commands",
+    label: "Install updates",
+    description:
+      "Install pending security or all package updates on team devices, now or on a schedule. The install command is fixed by Zenstier, not typed.",
+    sensitive: true,
+  },
+  {
     key: "ai:use",
     group: "Commands",
     label: "Use the AI console",
@@ -241,6 +250,7 @@ export const SYSTEM_ROLES: SystemRoleSpec[] = [
       "command:execute",
       "file:transfer",
       "script:manage",
+      "device:patch",
       "ai:use",
       "audit:read",
       "team:read",

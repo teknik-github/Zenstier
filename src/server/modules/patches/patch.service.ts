@@ -1,0 +1,289 @@
+import "server-only";
+import { DeviceStatus } from "@/generated/prisma/enums";
+import { prisma } from "@/server/infrastructure/db/prisma";
+import { logger } from "@/server/infrastructure/logger/logger";
+import {
+  dispatchCommand,
+  type DispatchOrigin,
+} from "@/server/modules/commands/command.service";
+import { requestFacts } from "@/server/modules/devices/facts.service";
+import {
+  PATCH_SCOPE_LABELS,
+  PATCH_TIMEOUT_MS,
+  isPatchScope,
+  patchCommandFor,
+  type PatchScope,
+} from "./patch-commands";
+
+const log = logger.child({ module: "patches" });
+
+export class PatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PatchError";
+  }
+}
+
+export interface PatchTarget {
+  /** Public device ids. Ignored when a group is given. */
+  deviceIds?: string[];
+  groupId?: string | null;
+}
+
+export interface PatchOutcome {
+  batches: { batchId: string; packageManager: string; devices: number }[];
+  dispatched: { deviceId: string; commandId: string }[];
+  skipped: { deviceId: string; reason: string }[];
+}
+
+/**
+ * Installs updates on a set of devices.
+ *
+ * Devices are grouped by the package manager their inventory reports and each
+ * group gets one batch through `dispatchCommand`, so a patch run has the same
+ * history rows, rate limits and audit trail as any other command. The batch
+ * is marked with the scope, which is how the worker knows to refresh the
+ * inventory when each command finishes.
+ */
+export async function dispatchPatch(
+  userId: string,
+  teamId: string,
+  scope: PatchScope,
+  target: PatchTarget,
+  origin: DispatchOrigin = {},
+): Promise<PatchOutcome> {
+  if (target.groupId) {
+    const group = await prisma.deviceGroup.findFirst({
+      where: { id: target.groupId, teamId },
+      select: { id: true },
+    });
+    if (!group) throw new PatchError("Group not found in this team");
+  } else if (!target.deviceIds?.length) {
+    throw new PatchError("Select at least one device or a group");
+  }
+
+  // Resolved within the team, so another team's device id does not match.
+  const devices = await prisma.device.findMany({
+    where: {
+      teamId,
+      ...(target.groupId
+        ? { groupId: target.groupId }
+        : { deviceId: { in: target.deviceIds } }),
+    },
+    select: {
+      deviceId: true,
+      status: true,
+      facts: { select: { packageManager: true } },
+    },
+  });
+  if (devices.length === 0) {
+    throw new PatchError("No matching devices in this team");
+  }
+
+  const skipped: PatchOutcome["skipped"] = [];
+  const byCommand = new Map<string, { packageManager: string; deviceIds: string[] }>();
+  for (const d of devices) {
+    // Offline devices are filtered here rather than by dispatchCommand, which
+    // rejects a call whose targets are all offline and would take the whole
+    // package-manager group down with one sleeping host.
+    if (d.status !== DeviceStatus.ONLINE) {
+      skipped.push({ deviceId: d.deviceId, reason: "offline" });
+      continue;
+    }
+    const pm = d.facts?.packageManager ?? null;
+    const built = patchCommandFor(pm, scope);
+    if (!built.ok) {
+      skipped.push({ deviceId: d.deviceId, reason: built.reason });
+      continue;
+    }
+    const entry = byCommand.get(built.command) ?? { packageManager: pm!, deviceIds: [] };
+    entry.deviceIds.push(d.deviceId);
+    byCommand.set(built.command, entry);
+  }
+
+  if (byCommand.size === 0) {
+    const reasons = [...new Set(skipped.map((s) => s.reason))].join("; ");
+    throw new PatchError(`Nothing to patch: ${reasons}`);
+  }
+
+  const batches: PatchOutcome["batches"] = [];
+  const dispatched: PatchOutcome["dispatched"] = [];
+  let firstError: Error | null = null;
+
+  for (const [command, group] of byCommand) {
+    try {
+      const result = await dispatchCommand(
+        userId,
+        teamId,
+        {
+          command,
+          deviceIds: group.deviceIds,
+          // Recorded on the batch; the explicit device ids keep the targets
+          // to this package manager's members.
+          groupId: target.groupId ?? null,
+          timeoutMs: PATCH_TIMEOUT_MS,
+          useBroadcastTopic: false,
+        },
+        { ...origin, patch: scope },
+      );
+      batches.push({
+        batchId: result.batchId,
+        packageManager: group.packageManager,
+        devices: result.dispatched.length,
+      });
+      dispatched.push(...result.dispatched);
+      skipped.push(...result.skipped);
+    } catch (err) {
+      // One group failing (rate limit, approval policy) must not hide what
+      // happened to the others.
+      firstError ??= err as Error;
+      const reason = err instanceof Error ? err.message : "dispatch failed";
+      for (const deviceId of group.deviceIds) skipped.push({ deviceId, reason });
+    }
+  }
+
+  if (batches.length === 0 && firstError) {
+    throw firstError;
+  }
+
+  log.info("patch run dispatched", {
+    scope,
+    batches: batches.length,
+    devices: dispatched.length,
+    skipped: skipped.length,
+  });
+  return { batches, dispatched, skipped };
+}
+
+/**
+ * Called by the worker for every terminal command result. When the command
+ * was a patch run, asks the device for a fresh inventory so the update counts
+ * and the reboot flag reflect what was just installed.
+ */
+export async function refreshFactsAfterPatch(
+  publicDeviceId: string,
+  commandId: string,
+) {
+  try {
+    const command = await prisma.command.findUnique({
+      where: { id: commandId },
+      select: {
+        batch: { select: { patchScope: true } },
+        device: { select: { id: true, deviceId: true } },
+      },
+    });
+    if (!command?.batch?.patchScope) return;
+    // The worker already checked the device owns this command; this guards
+    // against a future caller that has not.
+    if (command.device.deviceId !== publicDeviceId) return;
+    await requestFacts(command.device);
+    log.info("inventory requested after patch run", { deviceId: publicDeviceId });
+  } catch (err) {
+    log.warn("could not request inventory after patch run", {
+      deviceId: publicDeviceId,
+      error: String(err),
+    });
+  }
+}
+
+// ── Overview ─────────────────────────────────────────────────────────────────
+
+export function listPatchOverview(teamId: string) {
+  return prisma.device.findMany({
+    where: { teamId },
+    orderBy: { name: "asc" },
+    select: {
+      deviceId: true,
+      name: true,
+      status: true,
+      osName: true,
+      osVersion: true,
+      groupId: true,
+      facts: {
+        select: {
+          packageManager: true,
+          pendingUpdates: true,
+          securityUpdates: true,
+          rebootRequired: true,
+          collectedAt: true,
+          errors: true,
+        },
+      },
+    },
+  });
+}
+
+// ── Schedules ────────────────────────────────────────────────────────────────
+
+export function listPatchSchedules(teamId: string) {
+  return prisma.schedule.findMany({
+    where: { teamId, patchScope: { not: null } },
+    orderBy: [{ status: "asc" }, { name: "asc" }],
+    include: { group: { select: { name: true } } },
+  });
+}
+
+export interface PatchScheduleInput {
+  name: string;
+  cron: string;
+  scope: PatchScope;
+  groupId?: string | null;
+  deviceIds?: string[];
+}
+
+export async function createPatchSchedule(
+  userId: string,
+  teamId: string,
+  input: PatchScheduleInput,
+) {
+  const { createSchedule } = await import(
+    "@/server/modules/schedules/schedule.service"
+  );
+  // `command` is only a label for patch schedules: each run builds the real
+  // script from the targets' current package managers.
+  return createSchedule(userId, teamId, {
+    name: input.name,
+    command: PATCH_SCOPE_LABELS[input.scope],
+    cron: input.cron,
+    groupId: input.groupId ?? null,
+    deviceIds: input.deviceIds,
+    timeoutMs: PATCH_TIMEOUT_MS,
+    patchScope: input.scope,
+  });
+}
+
+/**
+ * Loads a patch schedule within the team. Patch schedule management is gated
+ * on device:patch, so it must not reach ordinary command schedules.
+ */
+export async function findPatchSchedule(teamId: string, scheduleId: string) {
+  const schedule = await prisma.schedule.findFirst({
+    where: { id: scheduleId, teamId, patchScope: { not: null } },
+    select: { id: true },
+  });
+  if (!schedule) throw new PatchError("Patch schedule not found");
+  return schedule;
+}
+
+/** Runs a due patch schedule; used by the schedule runner. */
+export function runPatchSchedule(schedule: {
+  id: string;
+  userId: string;
+  teamId: string;
+  patchScope: string | null;
+  groupId: string | null;
+  deviceIds: string[];
+}) {
+  if (!isPatchScope(schedule.patchScope)) {
+    throw new PatchError(`Unknown patch scope: ${schedule.patchScope}`);
+  }
+  // Like any schedule, it was vetted when created, so it bypasses the
+  // approval gate (see assertSchedulable in the approvals module).
+  return dispatchPatch(
+    schedule.userId,
+    schedule.teamId,
+    schedule.patchScope,
+    { groupId: schedule.groupId, deviceIds: schedule.deviceIds },
+    { scheduleId: schedule.id },
+  );
+}
