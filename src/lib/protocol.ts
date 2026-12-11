@@ -23,10 +23,23 @@ export const topics = {
   status: (deviceId: string) => `zenstier/${deviceId}/status`,
   broadcastCommand: (groupId: string) =>
     `zenstier/broadcast/${groupId}/command`,
+  /** Terminal keystrokes, server → agent. */
+  ptyIn: (deviceId: string, sessionId: string) =>
+    `zenstier/${deviceId}/pty/${sessionId}/in`,
   // Wildcards used by the backend worker.
   allResults: "zenstier/+/result",
   allStatus: "zenstier/+/status",
+  allPtyOut: "zenstier/+/pty/+/out",
 } as const;
+
+/** Splits `zenstier/{deviceId}/pty/{sessionId}/out`. */
+export function ptyTopic(topic: string): { deviceId: string; sessionId: string } | null {
+  const parts = topic.split("/");
+  if (parts.length !== 5 || parts[0] !== "zenstier" || parts[2] !== "pty" || parts[4] !== "out") {
+    return null;
+  }
+  return parts[1] && parts[3] ? { deviceId: parts[1], sessionId: parts[3] } : null;
+}
 
 /** Extracts the device id from `zenstier/{deviceId}/(result|status)`. */
 export function deviceIdFromTopic(topic: string): string | null {
@@ -51,7 +64,24 @@ export const commandTypeSchema = z.enum([
   "file_put",
   /** Install a signed agent release and restart. */
   "update_agent",
+  /** Start an interactive terminal; I/O then uses the pty topics. */
+  "pty_open",
 ]);
+
+export const ptyOpenSchema = z.object({
+  session_id: z.string().regex(/^[A-Za-z0-9-]{8,64}$/),
+  cols: z.number().int().min(1).max(1000),
+  rows: z.number().int().min(1).max(1000),
+  idle_sec: z.number().int().positive().optional(),
+  max_sec: z.number().int().positive().optional(),
+});
+
+/** One message on a terminal session topic. See agent/internal/protocol. */
+export const ptyFrameSchema = z.discriminatedUnion("t", [
+  z.object({ t: z.literal("o"), seq: z.number().int().positive(), d: z.string().max(64 * 1024) }),
+  z.object({ t: z.literal("x"), code: z.number().int().optional(), reason: z.string().max(200).optional() }),
+]);
+export type PtyFrame = z.infer<typeof ptyFrameSchema>;
 
 /**
  * A signed agent release. The agent verifies `signature` against the key
@@ -108,6 +138,8 @@ export const commandPayloadSchema = z.object({
   transfer: transferSpecSchema.optional(),
   /** Present only for type = "update_agent". */
   update: agentUpdateSpecSchema.optional(),
+  /** Present only for type = "pty_open". */
+  pty: ptyOpenSchema.optional(),
 });
 
 export type CommandPayload = z.infer<typeof commandPayloadSchema>;
@@ -336,4 +368,6 @@ export type SseEvent =
       transferId: string;
       status: string;
     }
+  | { type: "terminal.output"; sessionId: string; seq: number; data: string }
+  | { type: "terminal.exit"; sessionId: string; code: number | null; reason: string }
   | { type: "ping"; ts: string };

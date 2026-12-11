@@ -39,7 +39,7 @@ pnpm dynsec:reconcile  # broker/DB drift (--fix removes orphaned credentials)
 node --experimental-strip-types src/server/modules/auth/totp.test.mjs   # RFC 6238 vectors
 ```
 
-Run `dynsec:verify` and `rbac:verify` after touching `infra/mosquitto/`, `server/infrastructure/mqtt/`, or the permission model. `e2e:*` scripts exercise dispatch, broadcast and revocation end to end. `./scripts/spawn-test-device.sh <name> [owner-email]` enrolls a Docker container as a throwaway device.
+`dynsec:seed` reconciles role ACLs on an existing broker (`createRole` alone is a no-op for roles that exist), so new topics only need adding to `roles.ts`. Run `dynsec:verify` and `rbac:verify` after touching `infra/mosquitto/`, `server/infrastructure/mqtt/`, or the permission model. `e2e:*` scripts exercise dispatch, broadcast and revocation end to end. `./scripts/spawn-test-device.sh <name> [owner-email]` enrolls a Docker container as a throwaway device.
 
 Scripts that import server code use `tsx --conditions=react-server --tsconfig tsconfig.worker.json`. The `react-server` condition is required because server modules import `server-only`. Copy that invocation for any new script that touches `src/server`.
 
@@ -57,11 +57,12 @@ The worker runs as a separate process with a fixed MQTT client id (`zenstier-wor
 
 Messages can arrive out of order. A late `accepted/running` must never overwrite a terminal status. The worker enforces this with conditional `updateMany`, and the browser reducer enforces it again. Presence is fenced by `session_id`.
 
-### Beyond exec: inventory, transfers, updates
+### Beyond exec: inventory, transfers, updates, terminal
 
 - **Inventory**: the worker sends `collect_facts` (id prefix `facts-`, no history row) when a device's facts are older than 6h. Results land in `DeviceFacts`.
 - **File transfer**: file contents never cross MQTT. `file_get`/`file_put` carry a server-relative URL plus a single-use token, and the agent moves bytes over HTTP to `/api/v1/agent/transfers/{id}`. The SHA-256 is checked against the value sent over MQTT. Staging lives in `FILE_STORAGE_DIR`.
 - **Self-update**: `update_agent` is accepted only if the manifest verifies against the ed25519 key embedded at build time (`buildinfo.UpdatePublicKey`). The manifest format is pinned in `agent/internal/update` and `scripts/agent-release.ts`; change both together.
+- **Terminal**: `pty_open` (id prefix `pty-`) starts a shell. After that, I/O uses `zenstier/{id}/pty/{session}/{in,out}`. Input travels browser → `/api/terminal/{id}/input` → MQTT. Output travels worker → Redis `zenstier:pty:{session}` → `/api/terminal/{id}/stream`. Sessions belong to the user who opened them, not the team. Only output is recorded.
 
 ### Wire protocol
 
@@ -95,4 +96,5 @@ The AI console (`modules/ai/`, `/api/ai/chat`) talks to any OpenAI-compatible en
 - Outbound HTTP to user-supplied URLs (webhooks, Telegram) must go through `net/safe-fetch.ts`, which blocks SSRF.
 - Cron schedules are evaluated in UTC, and missed windows are not replayed.
 - `/api/v1/*` is outside the proxy (bearer clients, no 10 MB body buffering). Every route there authenticates itself: API tokens via `modules/api/api-auth.ts`, agent transfer tokens, or a session cookie plus `assertSameOrigin` for browser uploads.
+- If pnpm fails with `ERR_PNPM_UNEXPECTED_STORE` (the repo sits on a different filesystem from the store), pass `--store-dir` with the `storeDir` from `node_modules/.modules.yaml`, minus its `/v11` suffix, instead of letting pnpm purge `node_modules`.
 - Shell scripts share LAN IP detection through `scripts/lib/lan-ip.sh`, so that the broker cert SAN, `AGENT_MQTT_HOST` and test devices all agree on one address.

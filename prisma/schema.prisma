@@ -104,6 +104,8 @@ enum AuditAction {
   FILE_TRANSFER_REQUESTED
   FILE_DOWNLOADED
   AGENT_UPDATE_REQUESTED
+  TERMINAL_OPENED
+  TERMINAL_CLOSED
 }
 
 enum TransferDirection {
@@ -155,12 +157,13 @@ model User {
   batches      CommandBatch[]
   auditLogs    AuditLog[]
   memberships  TeamMember[]
-  sentInvites  TeamInvite[]   @relation("InvitedBy")
-  activeTeam   Team?          @relation("ActiveTeam", fields: [activeTeamId], references: [id], onDelete: SetNull)
+  sentInvites  TeamInvite[]      @relation("InvitedBy")
+  activeTeam   Team?             @relation("ActiveTeam", fields: [activeTeamId], references: [id], onDelete: SetNull)
   schedules    Schedule[]
   alertRules   AlertRule[]
   apiTokens    ApiToken[]
   transfers    FileTransfer[]
+  terminals    TerminalSession[]
 
   @@map("users")
 }
@@ -240,11 +243,12 @@ model Team {
   commands     Command[]
   batches      CommandBatch[]
   auditLogs    AuditLog[]
-  activeFor    User[]         @relation("ActiveTeam")
+  activeFor    User[]            @relation("ActiveTeam")
   schedules    Schedule[]
   alertRules   AlertRule[]
   apiTokens    ApiToken[]
   transfers    FileTransfer[]
+  terminals    TerminalSession[]
 
   @@map("teams")
 }
@@ -378,6 +382,7 @@ model Device {
   alertRuleStates AlertRuleState[]
   facts           DeviceFacts?
   transfers       FileTransfer[]
+  terminals       TerminalSession[]
 
   @@index([userId])
   @@index([teamId])
@@ -569,6 +574,57 @@ model FileTransfer {
   @@index([deviceId, createdAt])
   @@index([teamId, createdAt])
   @@map("file_transfers")
+}
+
+/// An interactive shell on a device, opened from the dashboard.
+///
+/// Only the person who opened it can type into it or watch it. Screen output
+/// is kept as a transcript, up to a cap, so the audit trail can show what was
+/// done. Keystrokes are not stored: they include whatever passwords were typed.
+model TerminalSession {
+  id       String @id
+  teamId   String @map("team_id")
+  userId   String @map("user_id")
+  deviceId String @map("device_id")
+
+  cols Int
+  rows Int
+
+  openedAt       DateTime  @default(now()) @map("opened_at")
+  /// Last keystroke or output; drives the server-side idle backstop.
+  lastActivityAt DateTime  @default(now()) @map("last_activity_at")
+  closedAt       DateTime? @map("closed_at")
+  closeReason    String?   @map("close_reason")
+  exitCode       Int?      @map("exit_code")
+
+  /// Bytes of output stored; recording stops at TERMINAL_TRANSCRIPT_MAX_KB.
+  transcriptBytes Int     @default(0) @map("transcript_bytes")
+  transcriptFull  Boolean @default(false) @map("transcript_full")
+
+  team   Team             @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user   User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device Device           @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  output TerminalOutput[]
+
+  @@index([deviceId, openedAt])
+  @@index([teamId, openedAt])
+  @@index([closedAt])
+  @@map("terminal_sessions")
+}
+
+model TerminalOutput {
+  id        BigInt @id @default(autoincrement())
+  sessionId String @map("session_id")
+  /// Assigned by the agent, gapless per session.
+  seq       Int
+  data      Bytes
+
+  session TerminalSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  /// Output is published at QoS 0 but the worker can still see a duplicate
+  /// across a reconnect; this keeps the transcript clean.
+  @@unique([sessionId, seq])
+  @@map("terminal_output")
 }
 
 /// Streamed stdout/stderr chunks. The autoincrementing id doubles as the

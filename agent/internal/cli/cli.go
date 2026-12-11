@@ -21,6 +21,7 @@ import (
 	"github.com/zenstier/agent/internal/mqttc"
 	"github.com/zenstier/agent/internal/osinfo"
 	"github.com/zenstier/agent/internal/protocol"
+	"github.com/zenstier/agent/internal/pty"
 	"github.com/zenstier/agent/internal/transfer"
 )
 
@@ -143,6 +144,12 @@ func Run(args []string) error {
 		return err
 	}
 
+	terminals := pty.NewManager(4, func(sessionID string, f protocol.PtyFrame) error {
+		return client.PublishPty(sessionID, f)
+	}, log)
+	d.SetPtyManager(terminals)
+	client.SetPtyHandler(terminals.HandleInput)
+
 	// Closes the construction cycle: the client needed the dispatcher's
 	// handler, and the dispatcher needs the client to resubscribe.
 	d.SetGroupUpdater(func(groups []string) error {
@@ -162,6 +169,7 @@ func Run(args []string) error {
 		select {
 		case <-ctx.Done():
 			log.Info("shutting down")
+			terminals.CloseAll()
 			// Give running commands a bounded window to finish; systemd's
 			// TimeoutStopSec must exceed this.
 			done := make(chan struct{})

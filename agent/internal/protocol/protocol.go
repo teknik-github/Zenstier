@@ -17,6 +17,14 @@ const Version = 1
 func CommandTopic(deviceID string) string { return fmt.Sprintf("zenstier/%s/command", deviceID) }
 func ResultTopic(deviceID string) string  { return fmt.Sprintf("zenstier/%s/result", deviceID) }
 func StatusTopic(deviceID string) string  { return fmt.Sprintf("zenstier/%s/status", deviceID) }
+
+// PtyInFilter matches keystrokes for every terminal session on a device.
+func PtyInFilter(deviceID string) string { return fmt.Sprintf("zenstier/%s/pty/+/in", deviceID) }
+
+// PtyOutTopic carries one session's screen output back to the server.
+func PtyOutTopic(deviceID, sessionID string) string {
+	return fmt.Sprintf("zenstier/%s/pty/%s/out", deviceID, sessionID)
+}
 func BroadcastTopic(groupID string) string {
 	return fmt.Sprintf("zenstier/broadcast/%s/command", groupID)
 }
@@ -31,7 +39,34 @@ const (
 	TypeFileGet      = "file_get"
 	TypeFilePut      = "file_put"
 	TypeUpdateAgent  = "update_agent"
+	TypePtyOpen      = "pty_open"
 )
+
+// PtyOpen starts an interactive terminal. Input and output then flow on the
+// session's own pty/{session_id}/{in,out} topics, not as results.
+type PtyOpen struct {
+	SessionID string `json:"session_id"`
+	Cols      uint16 `json:"cols"`
+	Rows      uint16 `json:"rows"`
+	// The agent closes a session idle (no input) this long, or open this
+	// long in total. Zero means the agent's own default.
+	IdleSec int `json:"idle_sec,omitempty"`
+	MaxSec  int `json:"max_sec,omitempty"`
+}
+
+// PtyFrame is one message on a session topic.
+//
+//	server → agent:  {"t":"i","d":<b64 input>}  {"t":"r","cols":..,"rows":..}  {"t":"c"}
+//	agent → server:  {"t":"o","seq":n,"d":<b64 output>}  {"t":"x","code":n,"reason":".."}
+type PtyFrame struct {
+	T      string `json:"t"`
+	Seq    int64  `json:"seq,omitempty"`
+	D      string `json:"d,omitempty"`
+	Cols   uint16 `json:"cols,omitempty"`
+	Rows   uint16 `json:"rows,omitempty"`
+	Code   *int   `json:"code,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
 
 // Result kinds.
 const (
@@ -109,6 +144,7 @@ type Command struct {
 	Groups     []string          `json:"groups,omitempty"`    // for type=update_groups
 	Transfer   *Transfer         `json:"transfer,omitempty"`  // for type=file_get|file_put
 	Update     *AgentUpdate      `json:"update,omitempty"`    // for type=update_agent
+	Pty        *PtyOpen          `json:"pty,omitempty"`       // for type=pty_open
 }
 
 // Validate applies the checks that must pass before a command is queued.
@@ -135,6 +171,10 @@ func (c *Command) Validate() error {
 	case TypeUpdateAgent:
 		if c.Update == nil || c.Update.URL == "" || c.Update.Signature == "" {
 			return fmt.Errorf("update_agent requires update.url and update.signature")
+		}
+	case TypePtyOpen:
+		if c.Pty == nil || c.Pty.SessionID == "" {
+			return fmt.Errorf("pty_open requires pty.session_id")
 		}
 	case TypeUpdateGroups, TypePing, TypeCollectFacts:
 	default:

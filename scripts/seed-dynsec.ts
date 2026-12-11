@@ -76,6 +76,19 @@ async function main() {
   console.log("→ roles");
   check("roles", await send([deviceRole, serverRole, provisionerRole]));
 
+  // createRole is a no-op for a role that exists, so ACLs added in a later
+  // release would never reach an existing broker. Re-add each one; the broker
+  // answers "already exists" for those it has.
+  console.log("→ reconciling role ACLs");
+  check(
+    "acls",
+    await send(
+      [deviceRole, serverRole, provisionerRole].flatMap((role) =>
+        role.acls.map((acl) => ({ command: "addRoleACL", rolename: role.rolename, ...acl })),
+      ),
+    ),
+  );
+
   console.log("→ service accounts");
   check(
     "clients",

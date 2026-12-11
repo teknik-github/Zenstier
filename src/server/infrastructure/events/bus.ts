@@ -9,6 +9,8 @@ const log = logger.child({ module: "bus" });
 
 export const deviceChannel = (deviceId: string) => `zenstier:dev:${deviceId}`;
 export const CONTROL_CHANNEL = "zenstier:control";
+/** One terminal session's output; only its owner's stream subscribes. */
+export const terminalChannel = (sessionId: string) => `zenstier:pty:${sessionId}`;
 
 interface BusCore {
   sub: Redis;

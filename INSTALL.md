@@ -259,6 +259,20 @@ alert** to confirm before relying on it.
 If the official Telegram host is blocked where you run Zenstier, point
 `TELEGRAM_API_BASE` at a mirror.
 
+## Upgrading
+
+After pulling a new version:
+
+```bash
+pnpm install
+pnpm db:migrate            # prisma migrate deploy in production
+pnpm dynsec:seed           # adds broker ACLs introduced by the new version
+```
+
+`dynsec:seed` is safe to re-run. It adds any ACL the running broker lacks and
+leaves the rest alone. The interactive terminal, for example, needs the
+`pty` topic ACLs and does not work until the seed has run.
+
 ## Production notes
 
 The default setup is a **development** one. Before exposing it:
@@ -287,6 +301,9 @@ The default setup is a **development** one. Before exposing it:
   `FILE_TRANSFER_MAX_MB`. Raise your reverse proxy's body limit to match
   (nginx `client_max_body_size`) for `/api/v1/transfers` and
   `/api/v1/agent/transfers/`.
+- **Terminal transcripts** (screen output only, never keystrokes) are kept up
+  to `TERMINAL_TRANSCRIPT_MAX_KB` per session. Exclude `/api/terminal/*/stream`
+  from buffering as for `/api/events`.
 - **Tune retention** with `METRICS_RAW_RETENTION_HOURS` (default 48) and
   `METRICS_HOURLY_RETENTION_DAYS` (default 90) to taste.
 

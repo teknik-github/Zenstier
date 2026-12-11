@@ -18,6 +18,7 @@ export const PERMISSIONS = [
   "command:execute",
   "file:transfer",
   "device:update_agent",
+  "terminal:open",
   // Assistance
   "ai:use",
   // Governance
@@ -106,6 +107,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     label: "Update agents",
     description:
       "Install a newer signed agent release on team devices. Only releases signed with the operator's key are accepted.",
+    sensitive: true,
+  },
+  {
+    key: "terminal:open",
+    group: "Commands",
+    label: "Open terminals",
+    description:
+      "Open an interactive root shell on team devices. Screen output is recorded.",
     sensitive: true,
   },
   {

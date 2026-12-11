@@ -17,6 +17,10 @@ import {
   storeFacts,
 } from "@/server/modules/devices/facts.service";
 import { completeTransfer } from "@/server/modules/transfers/transfer.service";
+import {
+  handleOpenResult,
+  isTerminalCommandId,
+} from "@/server/modules/terminal/terminal.service";
 
 const log = logger.child({ module: "worker" });
 
@@ -227,6 +231,14 @@ export async function handleResult(deviceId: string, raw: Buffer) {
     payload = resultPayloadSchema.parse(JSON.parse(raw.toString()));
   } catch (err) {
     log.warn("invalid result payload", { deviceId, error: String(err) });
+    return;
+  }
+
+  // A terminal's pty_open has no history row; the session record is its trail.
+  if (isTerminalCommandId(payload.id)) {
+    if (payload.kind === "result") {
+      await handleOpenResult(payload.id, payload.status, payload.error ?? undefined);
+    }
     return;
   }
 

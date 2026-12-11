@@ -79,6 +79,8 @@ const ACTION_LABELS: Record<string, string> = {
   FILE_TRANSFER_REQUESTED: "File transfer",
   FILE_DOWNLOADED: "File downloaded",
   AGENT_UPDATE_REQUESTED: "Agent update",
+  TERMINAL_OPENED: "Terminal opened",
+  TERMINAL_CLOSED: "Terminal closed",
 };
 
 export function auditLabel(action: string): string {
@@ -148,6 +150,12 @@ export function auditDetail(entry: AuditEntryLike): string {
 
     case "FILE_DOWNLOADED":
       return str(m.path) ?? "a file";
+
+    case "TERMINAL_CLOSED": {
+      const sec = typeof m.durationSec === "number" ? m.durationSec : null;
+      const length = sec === null ? "" : sec < 60 ? `${sec}s` : `${Math.round(sec / 60)} min`;
+      return [str(entry.targetId), length, str(m.reason)].filter(Boolean).join(" · ");
+    }
 
     case "AGENT_UPDATE_REQUESTED":
       return `${str(m.from) ?? "?"} → ${str(m.to) ?? "?"}`;

@@ -21,9 +21,13 @@ import { env } from "@/server/config/env";
 import { logger } from "@/server/infrastructure/logger/logger";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { DeviceStatus, CommandStatus } from "@/generated/prisma/enums";
-import { deviceIdFromTopic, topics } from "@/lib/protocol";
+import { deviceIdFromTopic, ptyTopic, topics } from "@/lib/protocol";
 import { publish, deviceChannel } from "@/server/infrastructure/events/bus";
 import { handleResult, handleStatus, STALE_AFTER_MS } from "./handlers";
+import {
+  handlePtyOutput,
+  reapTerminals,
+} from "@/server/modules/terminal/terminal.service";
 
 const log = logger.child({ module: "worker" });
 
@@ -70,6 +74,12 @@ async function onMessage(topic: string, payload: Buffer) {
       return;
     }
 
+    const pty = ptyTopic(topic);
+    if (pty) {
+      await handlePtyOutput(pty.deviceId, pty.sessionId, payload);
+      return;
+    }
+
     const deviceId = deviceIdFromTopic(topic);
     if (!deviceId) return;
 
@@ -112,6 +122,10 @@ async function reap() {
     });
     log.info("device marked offline by reaper", { deviceId: device.deviceId });
   }
+
+  await reapTerminals().catch((err) =>
+    log.error("terminal reaper failed", { error: String(err) }),
+  );
 
   // Fail commands whose agent never reported back.
   const overdue = await prisma.command.findMany({
@@ -175,7 +189,7 @@ async function main() {
     // Retained status messages arrive immediately, giving a full fleet
     // snapshot with no polling.
     client!.subscribe(
-      [topics.allResults, topics.allStatus, SYS_UPTIME],
+      [topics.allResults, topics.allStatus, topics.allPtyOut, SYS_UPTIME],
       { qos: 1 },
       (err, granted) => {
         if (err) return log.error("subscribe failed", { error: String(err) });

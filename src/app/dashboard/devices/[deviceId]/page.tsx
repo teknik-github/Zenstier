@@ -11,6 +11,7 @@ import {
 } from "@/components/devices/device-inventory";
 import { DeviceFiles } from "@/components/devices/device-files";
 import { AgentUpdateButton } from "@/components/devices/agent-update-button";
+import { DeviceTerminal } from "@/components/devices/device-terminal";
 import { env } from "@/server/config/env";
 
 export default async function DeviceDetailPage({
@@ -57,6 +58,22 @@ export default async function DeviceDetailPage({
         return availableUpdate(device);
       })()
     : null;
+
+  const canTerminal = ctx.can("terminal:open");
+  const terminals = canTerminal
+    ? await (async () => {
+        const { listTerminals } = await import(
+          "@/server/modules/terminal/terminal.service"
+        );
+        const rows = await listTerminals(ctx.team.id, device.id);
+        return rows.map(({ userId, ...r }) => ({
+          ...r,
+          mine: userId === ctx.user.id,
+          openedAt: r.openedAt.toISOString(),
+          closedAt: r.closedAt?.toISOString() ?? null,
+        }));
+      })()
+    : [];
 
   const canTransfer = ctx.can("file:transfer");
   const transfers = canTransfer
@@ -124,6 +141,7 @@ export default async function DeviceDetailPage({
       <Tabs defaultValue="inventory">
         <TabsList>
           <TabsTrigger value="inventory">Inventory</TabsTrigger>
+          {canTerminal && <TabsTrigger value="terminal">Terminal</TabsTrigger>}
           {canTransfer && <TabsTrigger value="files">Files</TabsTrigger>}
         </TabsList>
         <TabsContent value="inventory">
@@ -138,6 +156,22 @@ export default async function DeviceDetailPage({
             </CardContent>
           </Card>
         </TabsContent>
+        {canTerminal && (
+          // Kept mounted: switching tabs must not drop a live shell.
+          <TabsContent value="terminal" keepMounted>
+            <Card>
+              <CardContent className="pt-6">
+                <DeviceTerminal
+                  deviceId={device.deviceId}
+                  online={online}
+                  idleMinutes={env.TERMINAL_IDLE_MINUTES}
+                  sessions={terminals}
+                  canAudit={ctx.can("audit:read")}
+                />
+              </CardContent>
+            </Card>
+          </TabsContent>
+        )}
         {canTransfer && (
           <TabsContent value="files">
             <Card>

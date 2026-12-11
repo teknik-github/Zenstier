@@ -170,6 +170,8 @@ async function main() {
   check("subscribe own command topic", await subscribeAllowed(a, `zenstier/${A}/command`));
   check("publish own result topic", await publishReaches(server, a, `zenstier/${A}/result`));
   check("publish own status topic", await publishReaches(server, a, `zenstier/${A}/status`));
+  check("subscribe own terminal input", await subscribeAllowed(a, `zenstier/${A}/pty/+/in`));
+  check("publish own terminal output", await publishReaches(server, a, `zenstier/${A}/pty/sess-0001/out`));
 
   console.log("\nDENIED operations (isolation):");
   check("subscribe ANOTHER device's command topic", !(await subscribeAllowed(a, `zenstier/${B}/command`)));
@@ -179,12 +181,18 @@ async function main() {
   check("subscribe $SYS/#", !(await subscribeAllowed(a, "$SYS/#")));
   check("subscribe dynsec response topic", !(await subscribeAllowed(a, RESPONSE)));
   check("subscribe ANOTHER device's result topic", !(await subscribeAllowed(a, `zenstier/${B}/result`)));
+  check("subscribe ANOTHER device's terminal input", !(await subscribeAllowed(a, `zenstier/${B}/pty/+/in`)));
+  check("subscribe wildcard terminal input", !(await subscribeAllowed(a, "zenstier/+/pty/+/in")));
+  check("subscribe ANOTHER device's terminal output", !(await subscribeAllowed(a, `zenstier/${B}/pty/+/out`)));
 
   console.log("\nDENIED publishes (command injection):");
   check("publish to OWN command topic", !(await publishReaches(server, a, `zenstier/${A}/command`)));
   check("publish to ANOTHER device's command topic", !(await publishReaches(server, a, `zenstier/${B}/command`)));
   check("publish to ANOTHER device's result topic", !(await publishReaches(server, a, `zenstier/${B}/result`)));
   check("publish to broadcast command topic", !(await publishReaches(server, a, "zenstier/broadcast/g1/command")));
+  check("publish keystrokes to OWN terminal input", !(await publishReaches(server, a, `zenstier/${A}/pty/sess-0001/in`)));
+  check("publish keystrokes to ANOTHER device's terminal", !(await publishReaches(server, a, `zenstier/${B}/pty/sess-0001/in`)));
+  check("forge ANOTHER device's terminal output", !(await publishReaches(server, a, `zenstier/${B}/pty/sess-0001/out`)));
 
   console.log("\nRevocation kills the LIVE session:");
   const wasConnected = a.connected;

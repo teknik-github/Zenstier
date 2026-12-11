@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +36,7 @@ type Client struct {
 	groupsMu  sync.Mutex
 	groups    []string
 	onCommand mqtt.MessageHandler
+	onPty     func(sessionID string, payload []byte)
 }
 
 // New builds the broker client. onCommand is invoked for every inbound command
@@ -130,6 +132,12 @@ func New(
 			// Do not announce "online" if we cannot receive commands.
 			log.Error("subscribe failed", "topic", cmdTopic, "err", t.Error())
 			return
+		}
+		if c.onPty != nil {
+			filter := protocol.PtyInFilter(cfg.DeviceID)
+			if t := client.Subscribe(filter, 1, c.handlePty); t.Wait() && t.Error() != nil {
+				log.Error("terminal subscribe failed", "topic", filter, "err", t.Error())
+			}
 		}
 		for _, group := range c.currentGroups() {
 			topic := protocol.BroadcastTopic(group)
@@ -247,6 +255,38 @@ func (c *Client) Disconnect() {
 }
 
 func (c *Client) IsConnected() bool { return c.mqtt.IsConnected() }
+
+// SetPtyHandler enables terminal sessions. Must be called before Connect.
+func (c *Client) SetPtyHandler(h func(sessionID string, payload []byte)) { c.onPty = h }
+
+func (c *Client) handlePty(_ mqtt.Client, m mqtt.Message) {
+	// zenstier/{device}/pty/{session}/in
+	parts := strings.Split(m.Topic(), "/")
+	if len(parts) != 5 || parts[1] != c.cfg.DeviceID || parts[2] != "pty" || parts[4] != "in" {
+		return
+	}
+	c.onPty(parts[3], m.Payload())
+}
+
+// PublishPty sends one terminal frame. Output goes at QoS 0: a single TCP
+// connection keeps it ordered, and a frame lost to a dropped link is better
+// than a stalled shell. The exit frame is QoS 1, since the server closes the
+// session on it.
+func (c *Client) PublishPty(sessionID string, f protocol.PtyFrame) error {
+	payload, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	qos := byte(0)
+	if f.T == "x" {
+		qos = 1
+	}
+	token := c.mqtt.Publish(protocol.PtyOutTopic(c.cfg.DeviceID, sessionID), qos, false, payload)
+	if !token.WaitTimeout(30 * time.Second) {
+		return errors.New("publish timed out")
+	}
+	return token.Error()
+}
 
 func (c *Client) currentGroups() []string {
 	c.groupsMu.Lock()

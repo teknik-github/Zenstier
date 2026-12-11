@@ -131,6 +131,13 @@ const envSchema = z.object({
    */
   AGENT_RELEASES_DIR: z.string().min(1).default("./agent/dist"),
 
+  /** Terminal sessions: closed after this long without a keystroke. */
+  TERMINAL_IDLE_MINUTES: z.coerce.number().int().positive().max(24 * 60).default(15),
+  /** Hard cap on a terminal session's length. */
+  TERMINAL_MAX_HOURS: z.coerce.number().int().positive().max(72).default(4),
+  /** Per-session transcript cap; output past it is shown but not stored. */
+  TERMINAL_TRANSCRIPT_MAX_KB: z.coerce.number().int().nonnegative().default(2048),
+
   /** Disables the MQTT worker; useful for `next build` and unit tests. */
   ZENSTIER_DISABLE_WORKER: z
     .union([z.literal("1"), z.literal("true")])

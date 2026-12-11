@@ -18,6 +18,7 @@ import (
 	"github.com/zenstier/agent/internal/executor"
 	"github.com/zenstier/agent/internal/facts"
 	"github.com/zenstier/agent/internal/protocol"
+	"github.com/zenstier/agent/internal/pty"
 	"github.com/zenstier/agent/internal/transfer"
 	"github.com/zenstier/agent/internal/update"
 )
@@ -52,7 +53,11 @@ type Dispatcher struct {
 	transfers      *transfer.Client
 	serverURL      string
 	onRestart      func()
+	ptys           *pty.Manager
 }
+
+// SetPtyManager enables pty_open.
+func (d *Dispatcher) SetPtyManager(m *pty.Manager) { d.ptys = m }
 
 // SetUpdater enables update_agent. restart is called once a new binary is in
 // place; it must stop the agent so the service manager starts the new one.
@@ -142,6 +147,25 @@ func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {
 	// cancels would be useless.
 	if cmd.Type == protocol.TypeCancel {
 		d.cancel(cmd.TargetID)
+		return
+	}
+
+	// A terminal lives for hours: it must not hold one of the bounded exec
+	// workers, so it is started here and runs on its own goroutines.
+	if cmd.Type == protocol.TypePtyOpen {
+		if d.ptys == nil {
+			d.reject(cmd.ID, protocol.ErrUnsupportedType, "terminals not supported")
+			return
+		}
+		if err := d.ptys.Open(cmd.Pty); err != nil {
+			d.reject(cmd.ID, protocol.ErrSpawnFailed, err.Error())
+			return
+		}
+		d.finish(&protocol.Result{
+			V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
+			Kind: protocol.KindResult, Status: protocol.StatusCompleted,
+			AgentVersion: buildinfo.Version,
+		})
 		return
 	}
 
