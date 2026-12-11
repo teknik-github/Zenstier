@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { AuditAction, CommandStatus, DeviceStatus } from "@/generated/prisma/enums";
@@ -95,6 +95,20 @@ export async function requestAgentUpdate(
   const release = await availableUpdate(device);
   if (!release) throw new Error("No newer signed release for this device");
 
+  return sendAgentUpdate(actor, device, release);
+}
+
+/**
+ * Records and publishes update_agent to one device, with no checks of its
+ * own: callers decide the device should get `release`. Staged rollouts call
+ * this directly, attributed to the rollout's creator.
+ */
+export async function sendAgentUpdate(
+  actor: { userId: string; teamId: string },
+  device: { id: string; deviceId: string; agentVersion: string | null },
+  release: AgentRelease,
+  extra?: { rolloutId?: string },
+) {
   const commandId = randomUUID();
   const issuedAt = new Date();
   const timeoutMs = 5 * 60_000;
@@ -106,7 +120,7 @@ export async function requestAgentUpdate(
         userId: actor.userId,
         teamId: actor.teamId,
         deviceId: device.id,
-        command: `[agent update] ${device.agentVersion ?? "?"} → ${release.version}`,
+        command: `[agent update${extra?.rolloutId ? ", rollout" : ""}] ${device.agentVersion ?? "?"} → ${release.version}`,
         status: CommandStatus.PENDING,
         timeoutMs,
       },
@@ -118,7 +132,12 @@ export async function requestAgentUpdate(
         action: AuditAction.AGENT_UPDATE_REQUESTED,
         targetType: "device",
         targetId: device.deviceId,
-        metadata: { from: device.agentVersion, to: release.version, sha256: release.sha256 },
+        metadata: {
+          from: device.agentVersion,
+          to: release.version,
+          sha256: release.sha256,
+          ...(extra?.rolloutId ? { rolloutId: extra.rolloutId } : {}),
+        },
       },
     }),
   ]);
@@ -143,6 +162,25 @@ export async function requestAgentUpdate(
     where: { id: commandId },
     data: { status: CommandStatus.DISPATCHED, dispatchedAt: new Date() },
   });
-  log.info("agent update requested", { deviceId: device.deviceId, to: release.version });
+  log.info("agent update requested", {
+    deviceId: device.deviceId,
+    to: release.version,
+    rolloutId: extra?.rolloutId,
+  });
   return { commandId, version: release.version };
+}
+
+const RELEASE_FILE = /^zenstier-linux-([a-z0-9]+)\.release\.json$/;
+
+/** Every signed release on disk that is currently offered, one per arch. */
+export async function listReleases(): Promise<AgentRelease[]> {
+  let names: string[];
+  try {
+    names = await readdir(path.resolve(env.AGENT_RELEASES_DIR));
+  } catch {
+    return [];
+  }
+  const archs = names.flatMap((n) => RELEASE_FILE.exec(n)?.[1] ?? []);
+  const releases = await Promise.all(archs.map((a) => getRelease(a)));
+  return releases.filter((r): r is AgentRelease => r !== null);
 }

@@ -125,6 +125,12 @@ enum AuditAction {
   COMMAND_APPROVAL_REJECTED
   COMMAND_APPROVAL_EXPIRED
   COMMAND_APPROVAL_CANCELLED
+  AGENT_ROLLOUT_CREATED
+  AGENT_ROLLOUT_PAUSED
+  AGENT_ROLLOUT_RESUMED
+  AGENT_ROLLOUT_CANCELLED
+  AGENT_ROLLOUT_COMPLETED
+  AGENT_ROLLOUT_FAILED
 }
 
 enum ScriptInterpreter {
@@ -152,6 +158,26 @@ enum ApprovalStatus {
   /// Approved, but the dispatch itself failed (devices offline, rate limit,
   /// requester lost access). Nothing ran.
   FAILED
+}
+
+enum AgentRolloutStatus {
+  RUNNING
+  /// Stopped by a member; nothing new is sent until resumed.
+  PAUSED
+  COMPLETED
+  /// Halted by the failure threshold, or unable to continue.
+  FAILED
+  CANCELLED
+}
+
+enum AgentRolloutDeviceState {
+  PENDING
+  /// update_agent published; waiting for the device to come back on target.
+  SENT
+  SUCCEEDED
+  FAILED
+  /// Not updated by this rollout (already current, no release, offline).
+  SKIPPED
 }
 
 enum TransferDirection {
@@ -215,6 +241,7 @@ model User {
   scriptEdits  ScriptVersion[]   @relation("ScriptVersionAuthor")
   approvalRequests  CommandApprovalRequest[] @relation("ApprovalRequester")
   approvalDecisions CommandApprovalRequest[] @relation("ApprovalDecider")
+  agentRollouts     AgentRollout[]
 
   @@map("users")
 }
@@ -312,6 +339,7 @@ model Team {
   complianceRules ComplianceRule[]
   scripts      Script[]
   approvalRequests CommandApprovalRequest[]
+  agentRollouts    AgentRollout[]
 
   @@map("teams")
 }
@@ -403,6 +431,7 @@ model DeviceGroup {
   devices   Device[]
   schedules Schedule[]
   complianceRules ComplianceRule[]
+  agentRollouts   AgentRollout[]
 
   @@unique([userId, name])
   @@index([userId])
@@ -452,6 +481,7 @@ model Device {
   terminals       TerminalSession[]
   complianceResults     ComplianceResult[]
   complianceTransitions ComplianceTransition[]
+  rolloutEntries        AgentRolloutDevice[]
 
   @@index([userId])
   @@index([teamId])
@@ -1157,4 +1187,98 @@ model ComplianceTransition {
   @@index([ruleId, at])
   @@index([at])
   @@map("compliance_transitions")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Staged agent rollouts
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Installs the current signed agent release across a team's devices in
+/// stages: a canary set first, then waves. Driven by the worker; see
+/// src/server/modules/rollouts and src/lib/rollout-plan.ts.
+model AgentRollout {
+  id           String  @id @default(cuid())
+  teamId       String  @map("team_id")
+  /// Every update the rollout sends is attributed to its creator.
+  createdById  String  @map("created_by_id")
+  /// The team id while RUNNING or PAUSED, null once finished. Unique, so a
+  /// team has at most one active rollout.
+  activeTeamId String? @unique @map("active_team_id")
+
+  status AgentRolloutStatus @default(RUNNING)
+
+  /// { [arch]: { version, sha256 } }: the signed release per arch when the
+  /// rollout was created. A release that changes afterwards fails it.
+  targets    Json
+  /// Null means every team device at creation.
+  groupId    String? @map("group_id")
+  /// "All devices" or the group's name, kept if the group is deleted.
+  scopeLabel String  @map("scope_label")
+
+  /// Resolved at creation; canaryPercent records how, when it was a share.
+  canaryCount             Int  @map("canary_count")
+  canaryPercent           Int? @map("canary_percent")
+  waveSize                Int  @map("wave_size")
+  waveIntervalMinutes     Int  @map("wave_interval_minutes")
+  /// A wave halts the rollout when more than this share of it fails. Any
+  /// canary failure halts.
+  failureThresholdPercent Int  @map("failure_threshold_percent")
+  /// How long a device has to come back on the target version.
+  updateTimeoutMinutes    Int  @default(10) @map("update_timeout_minutes")
+  /// How long it must then stay online in the same agent process.
+  soakMinutes             Int  @default(5) @map("soak_minutes")
+
+  /// Why the rollout halted or stopped.
+  haltReason String?   @map("halt_reason")
+  pausedAt   DateTime? @map("paused_at")
+  finishedAt DateTime? @map("finished_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  team      Team                 @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  createdBy User                 @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  group     DeviceGroup?         @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  devices   AgentRolloutDevice[]
+
+  @@index([teamId, createdAt])
+  @@index([status])
+  @@map("agent_rollouts")
+}
+
+/// One device's progress in a rollout. Moved PENDING -> SENT by a
+/// conditional update before anything is published, so a device is sent to
+/// at most once per rollout.
+model AgentRolloutDevice {
+  id        String @id @default(cuid())
+  rolloutId String @map("rollout_id")
+  deviceId  String @map("device_id")
+  /// Order in which devices are picked for waves, fixed at creation.
+  position  Int
+
+  arch          String?
+  fromVersion   String? @map("from_version")
+  targetVersion String? @map("target_version")
+
+  state     AgentRolloutDeviceState @default(PENDING)
+  /// 0 is the canary. Set when the update is sent.
+  wave      Int?
+  /// The update_agent command, once recorded.
+  commandId String?                 @map("command_id")
+
+  sentAt            DateTime? @map("sent_at")
+  /// First seen online on the target version; the soak runs from here.
+  upgradedAt        DateTime? @map("upgraded_at")
+  /// Agent session at upgradedAt; a different one means it restarted.
+  upgradedSessionId String?   @map("upgraded_session_id")
+  finishedAt        DateTime? @map("finished_at")
+  /// Why it failed or was skipped.
+  error             String?
+
+  rollout AgentRollout @relation(fields: [rolloutId], references: [id], onDelete: Cascade)
+  device  Device       @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([rolloutId, deviceId])
+  @@index([state])
+  @@index([deviceId])
+  @@map("agent_rollout_devices")
 }

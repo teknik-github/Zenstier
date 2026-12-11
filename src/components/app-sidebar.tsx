@@ -37,6 +37,7 @@ import {
   FileCodeIcon,
   StampIcon,
   PackageCheckIcon,
+  CloudDownloadIcon,
 } from "lucide-react"
 
 const navMain = [
@@ -62,6 +63,12 @@ const navMain = [
     title: "Patches",
     url: "/dashboard/patches",
     icon: <PackageCheckIcon />,
+    permission: "device:read",
+  },
+  {
+    title: "Agent updates",
+    url: "/dashboard/updates",
+    icon: <CloudDownloadIcon />,
     permission: "device:read",
   },
   {
