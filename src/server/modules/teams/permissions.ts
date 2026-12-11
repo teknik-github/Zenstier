@@ -13,6 +13,7 @@ export const PERMISSIONS = [
   "device:update",
   "device:delete",
   "device:revoke",
+  "compliance:manage",
   // Execution
   "command:read",
   "command:execute",
@@ -79,6 +80,13 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     label: "Delete devices",
     description: "Permanently remove a device along with its history.",
     sensitive: true,
+  },
+  {
+    key: "compliance:manage",
+    group: "Devices",
+    label: "Manage compliance rules",
+    description:
+      "Declare how hosts should look and edit those checks. Seeing the results only needs View devices.",
   },
   {
     key: "command:read",

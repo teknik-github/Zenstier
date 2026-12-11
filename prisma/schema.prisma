@@ -48,6 +48,9 @@ enum AlertMetric {
   DISK
   /// Fires when a device stops reporting, rather than on a metric value.
   OFFLINE
+  /// Fires while a device fails a compliance check of at least `threshold`
+  /// severity (1 info, 2 warning, 3 critical).
+  COMPLIANCE
 }
 
 enum AlertState {
@@ -106,6 +109,9 @@ enum AuditAction {
   AGENT_UPDATE_REQUESTED
   TERMINAL_OPENED
   TERMINAL_CLOSED
+  COMPLIANCE_RULE_CREATED
+  COMPLIANCE_RULE_UPDATED
+  COMPLIANCE_RULE_DELETED
 }
 
 enum TransferDirection {
@@ -164,6 +170,7 @@ model User {
   apiTokens    ApiToken[]
   transfers    FileTransfer[]
   terminals    TerminalSession[]
+  complianceRules ComplianceRule[]
 
   @@map("users")
 }
@@ -249,6 +256,7 @@ model Team {
   apiTokens    ApiToken[]
   transfers    FileTransfer[]
   terminals    TerminalSession[]
+  complianceRules ComplianceRule[]
 
   @@map("teams")
 }
@@ -336,6 +344,7 @@ model DeviceGroup {
   team      Team       @relation(fields: [teamId], references: [id], onDelete: Cascade)
   devices   Device[]
   schedules Schedule[]
+  complianceRules ComplianceRule[]
 
   @@unique([userId, name])
   @@index([userId])
@@ -383,6 +392,8 @@ model Device {
   facts           DeviceFacts?
   transfers       FileTransfer[]
   terminals       TerminalSession[]
+  complianceResults     ComplianceResult[]
+  complianceTransitions ComplianceTransition[]
 
   @@index([userId])
   @@index([teamId])
@@ -842,4 +853,100 @@ model AuditLog {
   @@index([teamId, createdAt])
   @@index([action, createdAt])
   @@map("audit_logs")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Compliance: declared host state, checked against the reported inventory
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum ComplianceSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+enum ComplianceStatus {
+  PASS
+  FAIL
+  /// The inventory cannot answer the question (not collected, a section the
+  /// agent could not read, or cut to fit the message size limit).
+  UNKNOWN
+}
+
+enum ComplianceScope {
+  ALL
+  /// Only devices in `groupId`. If that group is deleted the rule matches
+  /// nothing rather than silently widening to the whole fleet.
+  GROUP
+}
+
+model ComplianceRule {
+  id          String  @id @default(cuid())
+  teamId      String  @map("team_id")
+  createdById String? @map("created_by_id")
+
+  name     String
+  /// Discriminator of `config`; see src/lib/compliance.ts.
+  type     String
+  /// Type-specific parameters, validated by the zod union before storage.
+  config   Json
+  severity ComplianceSeverity @default(WARNING)
+  enabled  Boolean            @default(true)
+
+  scope   ComplianceScope @default(ALL)
+  groupId String?         @map("group_id")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  team        Team                   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  createdBy   User?                  @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  group       DeviceGroup?           @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  results     ComplianceResult[]
+  transitions ComplianceTransition[]
+
+  @@index([teamId])
+  @@map("compliance_rules")
+}
+
+/// Current outcome of one rule on one device.
+model ComplianceResult {
+  id       String @id @default(cuid())
+  ruleId   String @map("rule_id")
+  deviceId String @map("device_id")
+
+  status      ComplianceStatus
+  detail      String
+  /// When the result entered its current status: for FAIL, when drift began.
+  since       DateTime         @map("since")
+  evaluatedAt DateTime         @map("evaluated_at")
+
+  rule   ComplianceRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  device Device         @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([ruleId, deviceId])
+  @@index([deviceId])
+  @@index([status])
+  @@map("compliance_results")
+}
+
+/// Append-only record of status changes, so drift has a timeline.
+model ComplianceTransition {
+  id       String @id @default(cuid())
+  ruleId   String @map("rule_id")
+  deviceId String @map("device_id")
+
+  /// Null for the first evaluation of a (rule, device) pair.
+  fromStatus ComplianceStatus? @map("from_status")
+  toStatus   ComplianceStatus  @map("to_status")
+  detail     String
+  at         DateTime          @default(now())
+
+  rule   ComplianceRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  device Device         @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, at])
+  @@index([ruleId, at])
+  @@index([at])
+  @@map("compliance_transitions")
 }

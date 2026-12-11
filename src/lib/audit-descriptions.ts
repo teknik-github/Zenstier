@@ -81,6 +81,9 @@ const ACTION_LABELS: Record<string, string> = {
   AGENT_UPDATE_REQUESTED: "Agent update",
   TERMINAL_OPENED: "Terminal opened",
   TERMINAL_CLOSED: "Terminal closed",
+  COMPLIANCE_RULE_CREATED: "Compliance rule created",
+  COMPLIANCE_RULE_UPDATED: "Compliance rule updated",
+  COMPLIANCE_RULE_DELETED: "Compliance rule deleted",
 };
 
 export function auditLabel(action: string): string {
@@ -194,7 +197,12 @@ export function auditDetail(entry: AuditEntryLike): string {
     case "ALERT_FIRED": {
       const name = str(m.name);
       const device = str(m.device);
-      const value = typeof m.value === "number" ? `${m.value}%` : null;
+      const value =
+        typeof m.value !== "number"
+          ? null
+          : m.metric === "COMPLIANCE"
+            ? `${m.value} failing check${m.value === 1 ? "" : "s"}`
+            : `${m.value}%`;
       return [name, device, value].filter(Boolean).join(" · ") || "an alert";
     }
 
@@ -202,6 +210,17 @@ export function auditDetail(entry: AuditEntryLike): string {
     case "ALERT_RULE_UPDATED":
     case "ALERT_RULE_DELETED":
       return str(m.name) ?? "a rule";
+
+    case "COMPLIANCE_RULE_CREATED":
+    case "COMPLIANCE_RULE_UPDATED":
+    case "COMPLIANCE_RULE_DELETED": {
+      const name = str(m.name) ?? "a rule";
+      if (typeof m.enabled === "boolean") {
+        return `${name} · ${m.enabled ? "enabled" : "disabled"}`;
+      }
+      const rule = str(m.rule);
+      return rule ? `${name} · ${rule}` : name;
+    }
 
     case "SCHEDULE_CREATED":
     case "SCHEDULE_UPDATED":

@@ -13,6 +13,8 @@ import {
 } from "@/server/infrastructure/net/safe-fetch";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
+import { failingChecksByDevice } from "@/server/modules/compliance/compliance.service";
+import { SEVERITY_LABELS, COMPLIANCE_SEVERITIES } from "@/lib/compliance";
 
 const log = logger.child({ module: "alerts" });
 
@@ -28,6 +30,7 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   MEMORY: "Memory usage",
   DISK: "Disk usage",
   OFFLINE: "Device offline",
+  COMPLIANCE: "Compliance violation",
 };
 
 export function listRules(teamId: string) {
@@ -58,7 +61,12 @@ export async function createRule(
 ) {
   const name = input.name.trim();
   if (!name) throw new AlertError("Name is required");
-  if (input.metric !== AlertMetric.OFFLINE) {
+  if (input.metric === AlertMetric.COMPLIANCE) {
+    // The threshold is the minimum severity rank: 1 info, 2 warning, 3 critical.
+    if (![1, 2, 3].includes(input.threshold)) {
+      throw new AlertError("Choose a minimum severity");
+    }
+  } else if (input.metric !== AlertMetric.OFFLINE) {
     if (input.threshold <= 0 || input.threshold > 100) {
       throw new AlertError("Threshold must be between 1 and 100 percent");
     }
@@ -328,6 +336,8 @@ interface Reading {
   deviceName: string;
   value: number;
   breached: boolean;
+  /** Human context for the notification, e.g. which checks fail. */
+  detail?: string;
 }
 
 /**
@@ -353,7 +363,22 @@ export async function evaluateAlerts(now: Date = new Date()): Promise<number> {
       },
     });
 
+    const failing =
+      rule.metric === AlertMetric.COMPLIANCE
+        ? await failingChecksByDevice(rule.teamId, rule.threshold)
+        : null;
+
     const readings: Reading[] = devices.map((d) => {
+      if (failing) {
+        const checks = failing.get(d.id) ?? [];
+        return {
+          deviceId: d.id,
+          deviceName: d.name,
+          value: checks.length,
+          breached: checks.length > 0,
+          detail: checks.join(", "),
+        };
+      }
       if (rule.metric === AlertMetric.OFFLINE) {
         return {
           deviceId: d.id,
@@ -502,7 +527,7 @@ async function notify(
   if (!url && !telegramReady) return;
 
   const unit = rule.metric === AlertMetric.OFFLINE ? "" : "%";
-  const summary =
+  let summary =
     state === "firing"
       ? rule.metric === AlertMetric.OFFLINE
         ? `🔴 ${reading.deviceName} is offline (${rule.name})`
@@ -510,6 +535,15 @@ async function notify(
       : rule.metric === AlertMetric.OFFLINE
         ? `✅ ${reading.deviceName} is back online (${rule.name})`
         : `✅ ${rule.name} resolved on ${reading.deviceName} (${Math.round(reading.value)}${unit})`;
+  if (rule.metric === AlertMetric.COMPLIANCE) {
+    const severity =
+      SEVERITY_LABELS[COMPLIANCE_SEVERITIES[rule.threshold - 1] ?? "INFO"].toLowerCase();
+    const n = Math.round(reading.value);
+    summary =
+      state === "firing"
+        ? `🔴 ${rule.name}: ${reading.deviceName} fails ${n} compliance check${n === 1 ? "" : "s"} (${severity} or worse): ${reading.detail}`
+        : `✅ ${rule.name}: ${reading.deviceName} passes its ${severity}-or-worse compliance checks again`;
+  }
 
   // Channels are independent: a broken webhook must not suppress Telegram,
   // and neither may stop alerts being evaluated or recorded.
@@ -528,6 +562,7 @@ async function notify(
             threshold: rule.threshold,
             device: reading.deviceName,
             value: reading.value,
+            ...(reading.detail ? { detail: reading.detail } : {}),
             at: now.toISOString(),
           },
         }),
