@@ -8,7 +8,7 @@ import {
   broadcastRoleName,
 } from "@/server/infrastructure/mqtt/roles";
 import { publishCommand } from "@/server/infrastructure/mqtt/publisher";
-import { PROTOCOL_VERSION, topics } from "@/lib/protocol";
+import { GROUPS_ID_PREFIX, PROTOCOL_VERSION, topics } from "@/lib/protocol";
 import { randomUUID } from "node:crypto";
 
 const log = logger.child({ module: "device-groups" });
@@ -244,7 +244,7 @@ async function removeFromBrokerGroup(deviceId: string, groupId: string) {
 async function notifyGroupsChanged(deviceId: string, groups: string[]) {
   await publishCommand(topics.command(deviceId), {
     v: PROTOCOL_VERSION,
-    id: randomUUID(),
+    id: `${GROUPS_ID_PREFIX}${randomUUID()}`,
     type: "update_groups",
     issued_at: new Date().toISOString(),
     expires_at: new Date(Date.now() + 60_000).toISOString(),

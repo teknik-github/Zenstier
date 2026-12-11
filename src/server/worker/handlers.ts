@@ -4,6 +4,7 @@ import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
 import { publish, deviceChannel } from "@/server/infrastructure/events/bus";
 import {
+  GROUPS_ID_PREFIX,
   PROTOCOL_VERSION,
   resultPayloadSchema,
   statusPayloadSchema,
@@ -152,7 +153,13 @@ export async function handleStatus(deviceId: string, raw: Buffer) {
   // it modifies), so an update_groups published at that moment is lost — the
   // session is clean, nothing queues. Pushing on connect makes the agent's
   // subscriptions converge on the database no matter how it got out of step.
-  await pushGroups(deviceId, device.groupId ? [device.groupId] : []);
+  //
+  // Only the agent's on-connect `online` carries OS facts; heartbeats do not.
+  // session_id cannot tell them apart, since it is fixed for the process and
+  // survives a reconnect, which is exactly when the push matters.
+  if (payload.os) {
+    await pushGroups(deviceId, device.groupId ? [device.groupId] : []);
+  }
 
   // Keep the inventory fresh without a separate poller: a live device is
   // asked when its facts are older than FACTS_MAX_AGE_MS.
@@ -206,7 +213,7 @@ async function pushGroups(deviceId: string, groups: string[]) {
     const { randomUUID } = await import("node:crypto");
     await publishCommand(topics.command(deviceId), {
       v: PROTOCOL_VERSION,
-      id: randomUUID(),
+      id: `${GROUPS_ID_PREFIX}${randomUUID()}`,
       type: "update_groups",
       issued_at: new Date().toISOString(),
       expires_at: new Date(Date.now() + 60_000).toISOString(),
@@ -231,6 +238,17 @@ export async function handleResult(deviceId: string, raw: Buffer) {
     payload = resultPayloadSchema.parse(JSON.parse(raw.toString()));
   } catch (err) {
     log.warn("invalid result payload", { deviceId, error: String(err) });
+    return;
+  }
+
+  // Group membership pushes are fire-and-forget; only a failure is news.
+  if (payload.id.startsWith(GROUPS_ID_PREFIX)) {
+    if (payload.kind === "result" && payload.status !== "completed") {
+      log.warn("device rejected group membership update", {
+        deviceId,
+        error: payload.error,
+      });
+    }
     return;
   }
 

@@ -68,6 +68,13 @@ export const commandTypeSchema = z.enum([
   "pty_open",
 ]);
 
+/**
+ * update_groups is control-plane and has no history row; its id carries this
+ * prefix so the worker can recognise the result instead of reporting it as a
+ * result for an unknown command.
+ */
+export const GROUPS_ID_PREFIX = "groups-";
+
 export const ptyOpenSchema = z.object({
   session_id: z.string().regex(/^[A-Za-z0-9-]{8,64}$/),
   cols: z.number().int().min(1).max(1000),
