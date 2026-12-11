@@ -7,6 +7,7 @@ import { logger } from "@/server/infrastructure/logger/logger";
 import { publishCommand } from "@/server/infrastructure/mqtt/publisher";
 import { publish, deviceChannel } from "@/server/infrastructure/events/bus";
 import { PROTOCOL_VERSION, topics, type Facts } from "@/lib/protocol";
+import { evaluateDeviceOnFacts } from "@/server/modules/compliance/compliance.service";
 
 const log = logger.child({ module: "facts" });
 
@@ -103,6 +104,10 @@ export async function storeFacts(publicDeviceId: string, facts: Facts) {
     // An earlier collection's errors must not outlive a clean one.
     update: { ...data, errors: data.errors ?? Prisma.DbNull },
   });
+
+  // Before the event below, so a page that reloads on it sees the results.
+  // Never throws: a compliance failure must not cost the stored inventory.
+  await evaluateDeviceOnFacts(device.id, facts, collectedAt);
 
   await publish(deviceChannel(publicDeviceId), {
     type: "device.facts",

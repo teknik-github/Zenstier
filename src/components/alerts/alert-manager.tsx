@@ -46,7 +46,23 @@ const METRIC_LABELS: Record<string, string> = {
   MEMORY: "Memory usage",
   DISK: "Disk usage",
   OFFLINE: "Device offline",
+  COMPLIANCE: "Compliance violation",
 };
+
+/** COMPLIANCE rules store the minimum severity rank as their threshold. */
+const SEVERITY_THRESHOLDS: Record<string, string> = {
+  "1": "any severity",
+  "2": "warning or critical",
+  "3": "critical only",
+};
+
+function conditionLabel(metric: string, threshold: number): string {
+  if (metric === "OFFLINE") return "";
+  if (metric === "COMPLIANCE") {
+    return `: ${SEVERITY_THRESHOLDS[String(threshold)] ?? "any severity"}`;
+  }
+  return ` ≥ ${threshold}%`;
+}
 
 function SubmitButton({ label }: { label: string }) {
   const { pending } = useFormStatus();
@@ -93,6 +109,8 @@ export function AlertManager({
 
   const firingCount = rules.reduce((n, r) => n + r.firing.length, 0);
   const isOffline = metric === "OFFLINE";
+  const isCompliance = metric === "COMPLIANCE";
+  const [minSeverity, setMinSeverity] = React.useState("2");
 
   return (
     <div className="space-y-6">
@@ -255,7 +273,26 @@ export function AlertManager({
                     ))}
                   </SelectContent>
                 </Select>
-                {!isOffline && (
+                {isCompliance && (
+                  <Select
+                    name="threshold"
+                    value={minSeverity}
+                    items={SEVERITY_THRESHOLDS}
+                    onValueChange={(v) => v && setMinSeverity(v)}
+                  >
+                    <SelectTrigger className="w-48" size="sm" aria-label="Minimum severity">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(SEVERITY_THRESHOLDS).map(([k, label]) => (
+                        <SelectItem key={k} value={k}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+                {!isOffline && !isCompliance && (
                   <div className="flex items-center gap-1">
                     <span className="text-sm text-muted-foreground">≥</span>
                     <Input
@@ -327,7 +364,7 @@ export function AlertManager({
                   <span className="font-medium">{rule.name}</span>
                   <Badge variant="outline">
                     {METRIC_LABELS[rule.metric] ?? rule.metric}
-                    {rule.metric !== "OFFLINE" ? ` ≥ ${rule.threshold}%` : ""}
+                    {conditionLabel(rule.metric, rule.threshold)}
                     {` for ${rule.forMinutes}m`}
                   </Badge>
                   {!rule.enabled && <Badge variant="secondary">disabled</Badge>}
@@ -362,7 +399,9 @@ export function AlertManager({
                     {rule.firing
                       .map(
                         (f) =>
-                          `${f.name} at ${Math.round(f.value)}${rule.metric === "OFFLINE" ? "" : "%"}`,
+                          rule.metric === "COMPLIANCE"
+                            ? `${f.name}: ${Math.round(f.value)} failing`
+                            : `${f.name} at ${Math.round(f.value)}${rule.metric === "OFFLINE" ? "" : "%"}`,
                       )
                       .join(" · ")}
                   </p>

@@ -13,6 +13,12 @@ import { DeviceFiles } from "@/components/devices/device-files";
 import { AgentUpdateButton } from "@/components/devices/agent-update-button";
 import { DeviceTerminal } from "@/components/devices/device-terminal";
 import { env } from "@/server/config/env";
+import {
+  DeviceCompliance,
+  type DeviceComplianceData,
+} from "@/components/compliance/device-compliance";
+import { getDeviceCompliance } from "@/server/modules/compliance/compliance.service";
+import { describeRule, parseRuleConfig } from "@/lib/compliance";
 
 export default async function DeviceDetailPage({
   params,
@@ -89,6 +95,31 @@ export default async function DeviceDetailPage({
       })()
     : [];
 
+  // Viewing compliance results follows device:read, like the page itself.
+  const complianceRows = await getDeviceCompliance(ctx.team.id, device.id);
+  const compliance: DeviceComplianceData = {
+    results: complianceRows.results.map((r) => {
+      const config = parseRuleConfig(r.rule.type, r.rule.config);
+      return {
+        ruleName: r.rule.name,
+        severity: r.rule.severity,
+        description: config ? describeRule(config) : "",
+        status: r.status,
+        detail: r.detail,
+        since: r.since.toISOString(),
+        evaluatedAt: r.evaluatedAt.toISOString(),
+      };
+    }),
+    transitions: complianceRows.transitions.map((t) => ({
+      ruleName: t.rule.name,
+      from: t.fromStatus,
+      to: t.toStatus,
+      detail: t.detail,
+      at: t.at.toISOString(),
+    })),
+  };
+  const failingChecks = compliance.results.filter((r) => r.status === "FAIL").length;
+
   return (
     <div className="flex flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
       <Link
@@ -107,6 +138,11 @@ export default async function DeviceDetailPage({
             />
             {device.name}
             <Badge variant="outline">{online ? "online" : "offline"}</Badge>
+            {failingChecks > 0 && (
+              <Badge variant="destructive">
+                {failingChecks} failing compliance check{failingChecks === 1 ? "" : "s"}
+              </Badge>
+            )}
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -141,6 +177,9 @@ export default async function DeviceDetailPage({
       <Tabs defaultValue="inventory">
         <TabsList>
           <TabsTrigger value="inventory">Inventory</TabsTrigger>
+          <TabsTrigger value="compliance">
+            Compliance{failingChecks > 0 ? ` (${failingChecks} failing)` : ""}
+          </TabsTrigger>
           {canTerminal && <TabsTrigger value="terminal">Terminal</TabsTrigger>}
           {canTransfer && <TabsTrigger value="files">Files</TabsTrigger>}
         </TabsList>
@@ -153,6 +192,13 @@ export default async function DeviceDetailPage({
                 inventory={inventory}
                 canRefresh={ctx.can("device:update")}
               />
+            </CardContent>
+          </Card>
+        </TabsContent>
+        <TabsContent value="compliance">
+          <Card>
+            <CardContent className="pt-6">
+              <DeviceCompliance data={compliance} />
             </CardContent>
           </Card>
         </TabsContent>

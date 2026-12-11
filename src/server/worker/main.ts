@@ -43,6 +43,8 @@ const SCHEDULER_INTERVAL_MS = 30_000;
 const ALERT_INTERVAL_MS = 60_000;
 /** Audit sinks only send rows older than their 30s settle window anyway. */
 const AUDIT_SINK_INTERVAL_MS = 15_000;
+/** Freshness rules and group moves; facts arrive at most every few hours. */
+const COMPLIANCE_INTERVAL_MS = 10 * 60_000;
 
 let graceUntil = 0;
 let client: MqttClient | null = null;
@@ -264,6 +266,15 @@ async function main() {
     );
   }, AUDIT_SINK_INTERVAL_MS);
 
+  const { sweepCompliance } = await import(
+    "@/server/modules/compliance/compliance.service"
+  );
+  const compliance = setInterval(() => {
+    void sweepCompliance().catch((err) =>
+      log.error("compliance sweep failed", { error: String(err) }),
+    );
+  }, COMPLIANCE_INTERVAL_MS);
+
   const shutdown = async (signal: string) => {
     log.info("shutting down", { signal });
     clearInterval(reaper);
@@ -272,6 +283,7 @@ async function main() {
     clearInterval(scheduler);
     clearInterval(alerts);
     clearInterval(auditSinks);
+    clearInterval(compliance);
     try {
       await client?.endAsync();
       await prisma.$disconnect();
