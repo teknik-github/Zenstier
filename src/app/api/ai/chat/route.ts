@@ -4,7 +4,7 @@ import { AuditAction } from "@/generated/prisma/enums";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { env } from "@/server/config/env";
 import { logger } from "@/server/infrastructure/logger/logger";
-import { getTeamContext } from "@/server/modules/teams/context";
+import { getTeamContext, isIpAccessDenied } from "@/server/modules/teams/context";
 import { consumeRateLimit } from "@/server/infrastructure/ratelimit/ratelimit";
 import { AiError, streamChat } from "@/server/modules/ai/ai.service";
 
@@ -33,7 +33,8 @@ export async function POST(request: NextRequest) {
   let ctx;
   try {
     ctx = await getTeamContext();
-  } catch {
+  } catch (err) {
+    if (isIpAccessDenied(err)) return new Response(err.message, { status: 403 });
     return new Response("Unauthorized", { status: 401 });
   }
   if (!ctx.can("ai:use")) {

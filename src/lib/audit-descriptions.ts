@@ -106,7 +106,38 @@ const ACTION_LABELS: Record<string, string> = {
   AGENT_ROLLOUT_FAILED: "Agent rollout halted",
   APPROVAL_POLICY_UNREVIEWED: "Approval policy weakened without a second approver",
   SCHEDULE_PAUSED_BY_POLICY: "Schedule paused by approval policy",
+  ACCESS_DENIED_IP: "Access denied by IP restriction",
+  TEAM_IP_POLICY_UPDATED: "IP restrictions changed",
+  TEAM_IP_POLICY_RESET: "IP restrictions cleared from the command line",
+  USER_ACCOUNT_LOCKED: "Account locked after failed sign-ins",
+  USER_ACCOUNT_UNLOCKED: "Account unlocked",
+  USER_SESSIONS_REVOKED: "Signed out of all sessions",
 };
+
+const IP_DENY_REASONS: Record<string, string> = {
+  blocked: "blocked address",
+  not_listed: "not on the allowlist",
+  unverified: "address could not be verified",
+};
+
+const IP_DENY_SCOPES: Record<string, string> = {
+  instance: "server blocklist",
+  team: "team list",
+  token: "token list",
+  enrollment: "enrollment token list",
+};
+
+function ipListSummary(m: Record<string, unknown>): string {
+  const count = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+  const allow = count(m.allowlist);
+  const block = count(m.blocklist);
+  return [
+    allow ? `allow ${allow} range${allow === 1 ? "" : "s"}` : "allow any address",
+    block ? `block ${block}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 const APPROVAL_KIND_NAMES: Record<string, string> = {
   TERMINAL: "terminal",
@@ -314,6 +345,35 @@ export function auditDetail(entry: AuditEntryLike): string {
 
     case "SCHEDULE_PAUSED_BY_POLICY":
       return str(m.name) ?? "a schedule";
+
+    case "ACCESS_DENIED_IP": {
+      const reason = typeof m.reason === "string" ? IP_DENY_REASONS[m.reason] : undefined;
+      const scope = typeof m.scope === "string" ? IP_DENY_SCOPES[m.scope] : undefined;
+      return [
+        str(m.ip) ?? "unknown address",
+        reason,
+        scope,
+        m.via === "api" ? `via API${str(m.tokenName) ? ` (${str(m.tokenName)})` : ""}` : null,
+        m.via === "enrollment" ? "enrollment" : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    }
+
+    case "TEAM_IP_POLICY_UPDATED":
+    case "TEAM_IP_POLICY_RESET":
+      return ipListSummary(m) + (m.confirmedLockout === true ? " · saver's own address excluded" : "");
+
+    case "USER_ACCOUNT_LOCKED": {
+      const minutes = typeof m.minutes === "number" ? ` for ${m.minutes} min` : "";
+      return `${str(m.email) ?? "an account"}${minutes}`;
+    }
+
+    case "USER_ACCOUNT_UNLOCKED":
+      return str(m.email) ?? "an account";
+
+    case "USER_SESSIONS_REVOKED":
+      return "every browser signed out";
 
     case "TEAM_CREATED":
     case "TEAM_DELETED":

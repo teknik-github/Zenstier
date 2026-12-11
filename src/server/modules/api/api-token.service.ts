@@ -5,8 +5,12 @@ import { prisma } from "@/server/infrastructure/db/prisma";
 import { hashToken } from "@/server/modules/tokens/token.service";
 import type { TeamContext } from "@/server/modules/teams/context";
 import type { Permission } from "@/server/modules/teams/permissions";
+import { parseAddressRestriction } from "@/server/modules/access/ip-policy";
 
 export const API_TOKEN_PREFIX = "zst_api_";
+
+/** Per token. A token is usually pinned to one CI runner or a small range. */
+export const MAX_TOKEN_CIDRS = 50;
 
 /**
  * Permissions a token may carry: exactly what the REST API can exercise.
@@ -34,7 +38,13 @@ export interface CreatedApiToken {
 
 export async function createApiToken(
   ctx: TeamContext,
-  input: { name: string; permissions: string[]; expiresInDays: number | null },
+  input: {
+    name: string;
+    permissions: string[];
+    expiresInDays: number | null;
+    /** Addresses/CIDRs, one per line or comma-separated. Empty: no restriction. */
+    allowedCidrs?: string | string[];
+  },
 ): Promise<CreatedApiToken> {
   const requested = [...new Set(input.permissions)];
   if (requested.length === 0) throw new Error("Choose at least one permission");
@@ -43,6 +53,7 @@ export async function createApiToken(
     // No escalation through a token: you cannot hand out what you lack.
     if (!ctx.can(p)) throw new Error(`You do not hold ${p}`);
   }
+  const allowedCidrs = parseAddressRestriction(input.allowedCidrs, MAX_TOKEN_CIDRS);
 
   // 256 bits of CSPRNG output, so SHA-256 is the right hash (see hashToken).
   const plaintext = `${API_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
@@ -60,6 +71,7 @@ export async function createApiToken(
         tokenHash: hashToken(plaintext),
         permissions: requested,
         expiresAt,
+        allowedCidrs,
       },
     });
     await tx.auditLog.create({
@@ -73,6 +85,7 @@ export async function createApiToken(
           name: input.name,
           permissions: requested,
           expiresAt: expiresAt?.toISOString() ?? null,
+          ...(allowedCidrs.length ? { allowedCidrs } : {}),
         },
       },
     });

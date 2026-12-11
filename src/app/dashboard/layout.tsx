@@ -1,4 +1,4 @@
-import { getTeamContext } from "@/server/modules/teams/context";
+import { requireTeamContext } from "@/server/modules/teams/context";
 import { listTeamsForUser } from "@/server/modules/teams/team.service";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { AppSidebar } from "@/components/app-sidebar";
@@ -10,7 +10,7 @@ import { countPendingApprovals } from "@/server/modules/approvals/approval.servi
 export default async function DashboardLayout({
   children,
 }: LayoutProps<"/dashboard">) {
-  const ctx = await getTeamContext();
+  const ctx = await requireTeamContext();
 
   // One SSE connection for the whole dashboard: HTTP/1.1 allows only six
   // connections per origin, so a stream per page would starve navigation.

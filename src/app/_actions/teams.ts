@@ -3,7 +3,8 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { requirePermission, getTeamContext } from "@/server/modules/teams/context";
+import { requirePermission, requireTeamContext } from "@/server/modules/teams/context";
+import { requireUser } from "@/server/modules/auth/session";
 import {
   TeamError,
   changeMemberRole,
@@ -205,16 +206,17 @@ export async function createTeamAction(
   _prev: ActionState,
   formData: FormData,
 ): Promise<ActionState> {
-  // Anyone signed in may start a team; they become its Owner.
-  const ctx = await getTeamContext();
+  // Anyone signed in may start a team; they become its Owner. Only the user
+  // is needed, so this works even while the active team refuses this address.
+  const user = await requireUser();
   const parsed = createTeamSchema.safeParse({ name: formData.get("name") });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
   }
 
   try {
-    const team = await createTeam(ctx.user.id, parsed.data.name);
-    await switchActiveTeam(ctx.user.id, team.id);
+    const team = await createTeam(user.id, parsed.data.name);
+    await switchActiveTeam(user.id, team.id);
     revalidatePath("/dashboard", "layout");
     return { ok: true };
   } catch (err) {
@@ -223,9 +225,12 @@ export async function createTeamAction(
 }
 
 export async function switchTeamAction(teamId: string): Promise<ActionState> {
-  const ctx = await getTeamContext();
+  // Not getTeamContext: switching away from a team that refuses this address
+  // is exactly what /access-denied offers. Membership is checked by the service.
+  const user = await requireUser();
+  if (typeof teamId !== "string" || teamId.length > 64) return { error: "Invalid team" };
   try {
-    await switchActiveTeam(ctx.user.id, teamId);
+    await switchActiveTeam(user.id, teamId);
     revalidatePath("/dashboard", "layout");
     return { ok: true };
   } catch (err) {
@@ -237,12 +242,12 @@ export async function acceptInviteAction(
   _prev: ActionState,
   formData: FormData,
 ): Promise<ActionState> {
-  const ctx = await getTeamContext();
+  const user = await requireUser();
   const token = String(formData.get("token") ?? "").trim();
   if (!token) return { error: "Paste an invite link or token" };
 
   try {
-    await acceptInvite(ctx.user.id, token);
+    await acceptInvite(user.id, token);
     revalidatePath("/dashboard", "layout");
     return { ok: true };
   } catch (err) {
@@ -287,7 +292,7 @@ export async function deleteTeamAction(): Promise<ActionState> {
 }
 
 export async function leaveTeamAction(): Promise<ActionState> {
-  const ctx = await getTeamContext();
+  const ctx = await requireTeamContext();
   try {
     await leaveTeam(ctx.user.id, ctx.team.id);
   } catch (err) {

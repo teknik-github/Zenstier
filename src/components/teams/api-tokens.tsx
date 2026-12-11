@@ -30,6 +30,9 @@ export interface ApiTokenRow {
   expiresAt: string | null;
   lastUsedAt: string | null;
   revokedAt: string | null;
+  /** Addresses/CIDRs the token is limited to. Empty: wherever the team allows. */
+  allowedCidrs: string[];
+  lastUsedIp: string | null;
 }
 
 export interface GrantablePermission {
@@ -92,10 +95,13 @@ export function ApiTokens({
   tokens,
   grantable,
   baseUrl,
+  canRestrictByIp,
 }: {
   tokens: ApiTokenRow[];
   grantable: GrantablePermission[];
   baseUrl: string;
+  /** False while the server cannot verify client addresses (no TRUSTED_PROXIES). */
+  canRestrictByIp: boolean;
 }) {
   const [state, formAction] = useActionState<CreateApiTokenState, FormData>(
     createApiTokenAction,
@@ -166,6 +172,26 @@ export function ApiTokens({
               ))}
             </fieldset>
 
+            <div className="space-y-1.5">
+              <label htmlFor="token-cidrs" className="text-sm font-medium">
+                Allowed addresses <span className="font-normal text-muted-foreground">(optional)</span>
+              </label>
+              <textarea
+                id="token-cidrs"
+                name="allowedCidrs"
+                rows={2}
+                spellCheck={false}
+                disabled={!canRestrictByIp}
+                placeholder={"203.0.113.10\n2001:db8:42::/48"}
+                className="w-full max-w-md rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 dark:bg-input/30"
+              />
+              <p className="text-xs text-muted-foreground">
+                {canRestrictByIp
+                  ? "Addresses or CIDR ranges, one per line. The token then works only from these, and always only from where the team allows. Leave empty for no extra restriction."
+                  : "Unavailable: the server cannot verify client addresses until its administrator sets TRUSTED_PROXIES."}
+              </p>
+            </div>
+
             <CreateButton />
           </form>
 
@@ -210,6 +236,22 @@ export function ApiTokens({
                   {t.expiresAt &&
                     ` · expires ${new Date(t.expiresAt).toLocaleDateString()}`}
                   {` · last used ${t.lastUsedAt ? new Date(t.lastUsedAt).toLocaleString() : "never"}`}
+                  {t.lastUsedAt && t.lastUsedIp && ` from ${t.lastUsedIp}`}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {t.allowedCidrs.length > 0 ? (
+                    <>
+                      only from{" "}
+                      {t.allowedCidrs.map((c, i) => (
+                        <span key={c}>
+                          {i > 0 && ", "}
+                          <code>{c}</code>
+                        </span>
+                      ))}
+                    </>
+                  ) : (
+                    "from any address the team allows"
+                  )}
                 </p>
               </div>
               {!t.revokedAt && (

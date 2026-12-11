@@ -1,6 +1,7 @@
 "use server";
 
-import { AuthError } from "next-auth";
+import { AuthError, CredentialsSignin } from "next-auth";
+import { requestClientAddress } from "@/server/infrastructure/net/client-ip";
 import { signIn, signOut } from "@/auth";
 import { registerSchema } from "@/server/modules/auth/auth.schema";
 import {
@@ -26,6 +27,18 @@ export async function loginAction(
     });
     return {};
   } catch (err) {
+    if (err instanceof CredentialsSignin && err.code === "locked") {
+      // Locks apply to made-up addresses too, so this reveals nothing.
+      return {
+        error: "Too many failed sign-in attempts for this account. Try again later.",
+      };
+    }
+    if (err instanceof CredentialsSignin && err.code === "ip_blocked") {
+      const { ip } = await requestClientAddress();
+      return {
+        error: `Sign-in from your IP address (${ip ?? "unknown"}) is not allowed on this server.`,
+      };
+    }
     if (err instanceof AuthError) {
       // Deliberately does not say which of the three was wrong.
       return { error: "Invalid email, password or two-factor code" };

@@ -15,6 +15,7 @@ const createSchema = z.object({
   name: z.string().trim().min(1, "Name is required").max(80),
   permissions: z.array(z.string()).min(1, "Choose at least one permission"),
   expiresInDays: z.enum(["30", "90", "365", "never"]),
+  allowedCidrs: z.string().max(5_000),
 });
 
 export interface CreateApiTokenState {
@@ -34,6 +35,7 @@ export async function createApiTokenAction(
     name: formData.get("name"),
     permissions: formData.getAll("permissions").map(String),
     expiresInDays: formData.get("expiresInDays"),
+    allowedCidrs: formData.get("allowedCidrs") ?? "",
   });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
@@ -45,6 +47,7 @@ export async function createApiTokenAction(
       permissions: parsed.data.permissions,
       expiresInDays:
         parsed.data.expiresInDays === "never" ? null : Number(parsed.data.expiresInDays),
+      allowedCidrs: parsed.data.allowedCidrs,
     });
     revalidatePath("/dashboard/team/api-tokens");
     return { ok: true, token: created.plaintext };

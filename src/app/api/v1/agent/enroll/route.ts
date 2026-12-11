@@ -8,10 +8,12 @@ import {
 } from "@/server/modules/tokens/token.service";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { consumeRateLimit } from "@/server/infrastructure/ratelimit/ratelimit";
+import { clientAddress } from "@/server/infrastructure/net/client-ip";
 import {
-  clientIp,
-  consumeRateLimit,
-} from "@/server/infrastructure/ratelimit/ratelimit";
+  checkInstanceBlocklist,
+  ipDenialMessage,
+} from "@/server/modules/access/ip-policy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -48,7 +50,15 @@ function bearer(request: NextRequest): string | null {
 export async function POST(request: NextRequest) {
   // Unauthenticated endpoint: cap attempts per source so a leaked install
   // command cannot be replayed, and tokens cannot be probed in bulk.
-  const ip = clientIp(request.headers);
+  const address = clientAddress(request.headers);
+  const blocked = checkInstanceBlocklist(address);
+  if (!blocked.allowed) {
+    return Response.json(
+      { error: "ip_not_allowed", message: ipDenialMessage(address.ip, blocked.reason, "server") },
+      { status: 403 },
+    );
+  }
+  const ip = address.ip ?? "unknown";
   const wait = await consumeRateLimit(`enroll:${ip}`, 20, 10 * 60_000);
   if (wait > 0) {
     return Response.json(
@@ -83,7 +93,7 @@ export async function POST(request: NextRequest) {
       kernel: body.os?.kernel,
       arch: body.os?.arch,
       agentVersion: body.agent_version,
-    });
+    }, address);
 
     let caPem: string | null = null;
     if (env.MQTT_CA_FILE) {

@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import {
-  getTeamContext,
+  requireTeamContext,
   requirePermission,
 } from "@/server/modules/teams/context";
 import {
@@ -89,7 +89,7 @@ export async function rejectRequestAction(
 export async function cancelRequestAction(
   requestId: string,
 ): Promise<ApprovalActionState> {
-  const ctx = await getTeamContext();
+  const ctx = await requireTeamContext();
   const parsed = decisionSchema.safeParse({ requestId });
   if (!parsed.success) return { error: "Invalid request" };
   try {

@@ -166,9 +166,9 @@ export async function consumeRateLimit(
   }
 }
 
-/** Best-effort client IP from common proxy headers. */
-export function clientIp(headers: Headers): string {
-  const forwarded = headers.get("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0]!.trim();
-  return headers.get("x-real-ip") ?? "unknown";
-}
+/**
+ * Client address for rate-limit keys and logs. It honours TRUSTED_PROXIES and
+ * ignores X-Real-IP; see infrastructure/net/client-ip.ts, which is the only
+ * place a client address is decided.
+ */
+export { clientIp } from "@/server/infrastructure/net/client-ip";

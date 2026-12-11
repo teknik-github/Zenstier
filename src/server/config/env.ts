@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { parseCidrList, parseTrustedProxies } from "@/lib/ip";
 
 /**
  * Validated process environment.
@@ -147,6 +148,45 @@ const envSchema = z.object({
     (v) => (v === "" ? undefined : v),
     z.string().min(32, "METRICS_TOKEN must be at least 32 characters").optional(),
   ),
+
+  /**
+   * Reverse proxies in front of the dashboard, so the client address can be
+   * read from X-Forwarded-For. Empty (the default) means none: the header is
+   * then client-controlled, addresses are logged but never trusted, and IP
+   * allowlists admit nobody. An integer N means N appending proxies; a list
+   * of addresses/CIDRs names every proxy hop. See INSTALL.md.
+   */
+  TRUSTED_PROXIES: z
+    .string()
+    .default("")
+    .superRefine((v, ctx) => {
+      try {
+        parseTrustedProxies(v);
+      } catch (err) {
+        ctx.addIssue({ code: "custom", message: (err as Error).message });
+      }
+    }),
+
+  /**
+   * Instance-wide IP blocklist (addresses/CIDRs, comma-separated), checked at
+   * sign-in, API token use, enrollment and every team-scoped request.
+   */
+  BLOCKED_IPS: z
+    .string()
+    .default("")
+    .transform((v, ctx) => {
+      const { entries, errors } = parseCidrList(v, 1000);
+      for (const message of errors) ctx.addIssue({ code: "custom", message });
+      return entries;
+    }),
+
+  /**
+   * Per-account sign-in lockout: this many failed attempts for one email
+   * within the window lock it for LOGIN_LOCKOUT_MINUTES, from any address.
+   */
+  LOGIN_LOCKOUT_THRESHOLD: z.coerce.number().int().min(3).max(100).default(8),
+  LOGIN_LOCKOUT_WINDOW_MINUTES: z.coerce.number().int().positive().max(24 * 60).default(15),
+  LOGIN_LOCKOUT_MINUTES: z.coerce.number().int().positive().max(24 * 60).default(15),
 
   /** Disables the MQTT worker; useful for `next build` and unit tests. */
   ZENSTIER_DISABLE_WORKER: z

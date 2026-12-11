@@ -36,10 +36,13 @@ pnpm dynsec:verify     # broker ACL isolation + live revocation
 pnpm rbac:verify       # privilege escalation + team isolation
 pnpm ssrf:verify       # webhook URL guard
 pnpm approvals:verify  # four-eyes gate, self-approval, expiry, role allowlists
+pnpm access:verify     # IP allow/blocklists, token AND team lists, lockout, spoofed XFF
+pnpm access:reset <team-slug>   # break-glass: clear a team's IP lists
 pnpm dynsec:reconcile  # broker/DB drift (--fix removes orphaned credentials)
 node --experimental-strip-types src/server/modules/auth/totp.test.mjs   # RFC 6238 vectors
 node --experimental-strip-types src/lib/scripts.test.mjs                # saved-script quoting/wrapper, runs real sh/bash
 node --experimental-strip-types src/server/modules/approvals/policy.test.mjs   # allowlist/approval globs
+node --experimental-strip-types src/lib/ip.test.mjs                     # CIDR/IPv6 parsing, XFF resolution
 ```
 
 `dynsec:seed` reconciles role ACLs on an existing broker (`createRole` alone is a no-op for roles that exist), so new topics only need adding to `roles.ts`. Run `dynsec:verify` and `rbac:verify` after touching `infra/mosquitto/`, `server/infrastructure/mqtt/`, or the permission model. `e2e:*` scripts exercise dispatch, broadcast and revocation end to end. `./scripts/spawn-test-device.sh <name> [owner-email]` enrolls a Docker container as a throwaway device.
@@ -84,7 +87,9 @@ The MQTT contract is defined twice: `src/lib/protocol.ts` (zod) and `agent/inter
 - `src/proxy.ts` (Next 16's replacement for middleware) only does an optimistic cookie redirect and sets CSP/HSTS. **Every Server Action and Route Handler must check auth itself**: `requirePermission()` / `getTeamContext()` in `modules/teams/context.ts`, or `requirePermissionPage()` in pages. Server Actions are reachable by direct POST.
 - All data is team-owned. Every query must be scoped by `ctx.team.id`, and ids from the client (e.g. SSE `?devices=`) must be re-resolved against the team.
 - Permissions are slugs in `modules/teams/permissions.ts`. Role rank is the authority rule: a member may only act on roles and members ranked below them, and `team.service.ts` enforces this. Adding a permission does not grant it to existing seeded roles, so ship an additive SQL migration as `prisma/migrations/*_grant_ai_use_to_system_roles` does.
-- The login brute-force limit lives in the Auth.js `authorize()` callback in `src/auth.ts` and fails closed when Redis is down.
+- The login brute-force limit lives in the Auth.js `authorize()` callback in `src/auth.ts` (logic in `modules/auth/login.service.ts`) and fails closed when Redis is down. It also enforces the per-account lockout and `BLOCKED_IPS`.
+- **Client IP invariant.** Every IP decision (allow/blocklists, rate-limit keys, audit `ipAddress`) goes through `infrastructure/net/client-ip.ts`, which reads `X-Forwarded-For` only as far as `TRUSTED_PROXIES` allows (Next exposes no socket address; pure logic in `src/lib/ip.ts`). Never read `x-forwarded-for` or `x-real-ip` yourself, and never let an untrusted (`trusted: false`) address grant access.
+- IP restrictions (`modules/access/`): `getTeamContext` enforces the server and team lists and throws `IpAccessDeniedError`; route handlers must map it to 403, while `requirePermission`/`requirePermissionPage`/`requireTeamContext` redirect to `/access-denied`. `authenticateApi` checks the team list AND the token's own list; enrollment tokens can carry a list too. Session JWTs carry `User.sessionVersion` and the `jwt` callback refuses stale ones.
 - Four-eyes approval (`modules/approvals/`): `dispatchCommand` enforces the requester's role `commandAllowlist` for every caller, then, unless `origin.approved` or `origin.scheduleId` is set, holds policy-matching commands as a `CommandApprovalRequest` and returns `outcome.approval` without publishing. Only `approval.service.ts` sets `origin.approved`, after claiming the request PENDING→APPROVED. Schedules bypass the gate, so `assertSchedulable` gates creating and resuming them instead. New dispatch paths must go through `dispatchCommand` to be covered.
   - Terminal, file push/pull and agent update do not use `dispatchCommand`, so their services call the gate themselves (`assertActionAllowed`, `holdActionIfRequired` in `approval.gate.ts`). A role with a non-empty `commandAllowlist` can never open a terminal or move files. Requests carry a `kind`; an approved TERMINAL only leaves the requester a single-use grant (`consumeTerminalGrant`); a held FILE_PUSH keeps its staged upload until decided, and approval mints the transfer token. Any new path that reaches a device must gate the same way.
   - Weakening the policy (`policyWeakenings` in `policy.ts`) becomes a POLICY_CHANGE request for a different member holding `team:manage_settings` and `command:approve`; tightening applies at once and pauses schedules it would hold whose creator cannot approve.

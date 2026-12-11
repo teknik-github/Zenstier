@@ -1,5 +1,5 @@
 import "server-only";
-import { getTeamContext, type TeamContext } from "@/server/modules/teams/context";
+import { getTeamContext, isIpAccessDenied, type TeamContext } from "@/server/modules/teams/context";
 import type { Permission } from "@/server/modules/teams/permissions";
 import { TerminalError } from "./terminal.service";
 import { logger } from "@/server/infrastructure/logger/logger";
@@ -11,7 +11,8 @@ export async function terminalContext(permission: Permission): Promise<TeamConte
   let ctx: TeamContext;
   try {
     ctx = await getTeamContext();
-  } catch {
+  } catch (err) {
+    if (isIpAccessDenied(err)) throw new TerminalError(err.message, 403);
     throw new TerminalError("Unauthorized", 401);
   }
   if (!ctx.can(permission)) throw new TerminalError("Forbidden", 403);

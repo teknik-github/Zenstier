@@ -1,5 +1,5 @@
 import { requireApiUser } from "@/server/modules/auth/session";
-import { requirePermission } from "@/server/modules/teams/context";
+import { getTeamContext } from "@/server/modules/teams/context";
 import { openDownload } from "@/server/modules/transfers/transfer.service";
 import { fileResponse, transferErrorResponse } from "@/server/modules/transfers/http";
 
@@ -12,7 +12,10 @@ type Ctx = { params: Promise<{ transferId: string }> };
 export async function GET(_request: Request, { params }: Ctx) {
   try {
     await requireApiUser();
-    const ctx = await requirePermission("file:transfer");
+    // getTeamContext, not requirePermission: an IP refusal must become a 403
+    // here, not a redirect to a page.
+    const ctx = await getTeamContext();
+    ctx.require("file:transfer");
     const { transferId } = await params;
     const file = await openDownload({ userId: ctx.user.id, teamId: ctx.team.id }, transferId);
     // RFC 6266: an ASCII fallback plus the exact UTF-8 name.

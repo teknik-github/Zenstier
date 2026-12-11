@@ -312,6 +312,13 @@ export function DeviceManager({
                 placeholder="Note (optional)"
                 className="max-w-xs"
               />
+              <Input
+                name="allowedCidrs"
+                placeholder="Enroll only from (optional CIDR)"
+                title="Addresses or CIDR ranges, comma-separated, the agent may enroll from. Only enrollment is restricted; the device can connect from anywhere afterwards. Needs TRUSTED_PROXIES on the server."
+                spellCheck={false}
+                className="max-w-xs font-mono"
+              />
               <AddButton />
             </form>
 

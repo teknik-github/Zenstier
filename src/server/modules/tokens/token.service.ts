@@ -8,6 +8,12 @@ import { dynsec, assertDynsecOk } from "@/server/infrastructure/mqtt/dynsec";
 import { DEVICE_ROLE } from "@/server/infrastructure/mqtt/roles";
 import { clearRetainedStatus } from "@/server/infrastructure/mqtt/publisher";
 import { topics } from "@/lib/protocol";
+import { evaluateIpAccess, type ClientAddress } from "@/lib/ip";
+import {
+  ipDenialMessage,
+  parseAddressRestriction,
+  recordIpDenial,
+} from "@/server/modules/access/ip-policy";
 
 const log = logger.child({ module: "tokens" });
 
@@ -50,7 +56,13 @@ export async function createEnrollmentToken(
   deviceName: string,
   label?: string,
   groupId?: string | null,
+  options: {
+    /** Addresses/CIDRs the agent may enroll from. Empty: anywhere. */
+    allowedCidrs?: string | string[];
+  } = {},
 ): Promise<CreatedToken> {
+  // Parsed before anything is provisioned, so a typo costs nothing.
+  const allowedCidrs = parseAddressRestriction(options.allowedCidrs, MAX_ENROLLMENT_CIDRS);
   const deviceId = generateDeviceId();
   const plaintextToken = `${TOKEN_PREFIX}${b64url(randomBytes(32))}`;
   const mqttPassword = b64url(randomBytes(32));
@@ -78,6 +90,7 @@ export async function createEnrollmentToken(
       status: TokenStatus.ACTIVE,
       label: label ?? null,
       expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24),
+      allowedCidrs,
     },
   });
 
@@ -93,7 +106,11 @@ export async function createEnrollmentToken(
       action: AuditAction.TOKEN_CREATED,
       targetType: "device",
       targetId: device.id,
-      metadata: { deviceId, label: label ?? null },
+      metadata: {
+        deviceId,
+        label: label ?? null,
+        ...(allowedCidrs.length ? { allowedCidrs } : {}),
+      },
     },
   });
 
@@ -168,7 +185,16 @@ export class EnrollmentError extends Error {
   }
 }
 
-/** Exchanges a one-time enrollment token for live MQTT credentials. */
+/** Per enrollment token. */
+export const MAX_ENROLLMENT_CIDRS = 50;
+
+/**
+ * Exchanges a one-time enrollment token for live MQTT credentials.
+ *
+ * `address` is the enrolling agent's, from client-ip.ts. A token restricted
+ * to some addresses is refused from anywhere else (and from an unverifiable
+ * address) without being consumed, so the right machine can still use it.
+ */
 export async function consumeEnrollmentToken(
   plaintextToken: string,
   facts: {
@@ -179,6 +205,7 @@ export async function consumeEnrollmentToken(
     arch?: string;
     agentVersion?: string;
   },
+  address: ClientAddress = { ip: null, trusted: false },
 ): Promise<EnrollmentResult> {
   const token = await prisma.authToken.findUnique({
     where: { tokenHash: hashToken(plaintextToken) },
@@ -200,6 +227,27 @@ export async function consumeEnrollmentToken(
   }
   if (token.expiresAt && token.expiresAt < new Date()) {
     throw new EnrollmentError("Token has expired", "expired", 401);
+  }
+
+  if (token.allowedCidrs.length > 0) {
+    const verdict = evaluateIpAccess(address, { allowlist: token.allowedCidrs });
+    if (!verdict.allowed) {
+      await recordIpDenial({
+        teamId: token.teamId,
+        userId: token.userId,
+        address,
+        reason: verdict.reason,
+        scope: "enrollment",
+        via: "enrollment",
+        tokenId: token.id,
+        tokenName: token.device.name,
+      });
+      throw new EnrollmentError(
+        ipDenialMessage(address.ip, verdict.reason, "enrollment token"),
+        "ip_not_allowed",
+        403,
+      );
+    }
   }
 
   const mqttPassword = await takePendingSecret(token.id);

@@ -1,6 +1,7 @@
 import { requireUser } from "@/server/modules/auth/session";
 import { totpStatus } from "@/server/modules/auth/totp.service";
 import { TotpSettings } from "@/components/security/totp-settings";
+import { SessionSettings } from "@/components/security/session-settings";
 
 export default async function SecurityPage() {
   const user = await requireUser();
@@ -15,6 +16,7 @@ export default async function SecurityPage() {
         enabled={status.enabled}
         backupCodesRemaining={status.backupCodesRemaining}
       />
+      <SessionSettings />
     </div>
   );
 }

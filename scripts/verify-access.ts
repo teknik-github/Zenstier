@@ -1,0 +1,471 @@
+/**
+ * IP restrictions, account lockout and the client-address rule.
+ *
+ * Calls the service layer directly, as rbac:verify and approvals:verify do,
+ * so it proves the server enforces the rules rather than the UI. Needs
+ * Postgres and Redis; nothing reaches the MQTT broker (the enrollment case
+ * stops before the broker is touched).
+ *
+ * TRUSTED_PROXIES and BLOCKED_IPS are flipped in-process on the parsed env, so
+ * the result does not depend on what .env says. Requests carry the address in
+ * X-Forwarded-For exactly as a reverse proxy would write it.
+ */
+import "dotenv/config";
+import { prisma } from "../src/server/infrastructure/db/prisma";
+import { redis } from "../src/server/infrastructure/events/bus";
+import { env } from "../src/server/config/env";
+import { hashPassword } from "../src/server/modules/auth/password";
+import { createTeam } from "../src/server/modules/teams/team.service";
+import type { TeamContext } from "../src/server/modules/teams/context";
+import type { Permission } from "../src/server/modules/teams/permissions";
+import { clientAddress } from "../src/server/infrastructure/net/client-ip";
+import { checkTeamIpAccess, recordIpDenial } from "../src/server/modules/access/ip-policy";
+import {
+  AccessPolicyError,
+  resetTeamIpPolicy,
+  updateTeamIpPolicy,
+} from "../src/server/modules/access/team-ip-policy.service";
+import { unlockMember } from "../src/server/modules/access/lockout.service";
+import {
+  currentSessionVersion,
+  revokeAllSessions,
+} from "../src/server/modules/access/sessions.service";
+import { attemptPasswordLogin } from "../src/server/modules/auth/login.service";
+import { createApiToken } from "../src/server/modules/api/api-token.service";
+import { ApiError, authenticateApi } from "../src/server/modules/api/api-auth";
+import {
+  consumeEnrollmentToken,
+  EnrollmentError,
+  hashToken,
+} from "../src/server/modules/tokens/token.service";
+
+let passed = 0;
+let failed = 0;
+
+function ok(name: string) {
+  passed++;
+  console.log(`  ✓ ${name}`);
+}
+function bad(name: string, detail: string) {
+  failed++;
+  console.log(`  ✗ ${name} — ${detail}`);
+}
+function expect(name: string, condition: boolean, detail = "") {
+  if (condition) ok(name);
+  else bad(name, detail || "condition was false");
+}
+
+/** Headers as a reverse proxy appending to X-Forwarded-For would send them. */
+function fromIp(xff: string, extra: Record<string, string> = {}): Headers {
+  return new Headers({ "x-forwarded-for": xff, "user-agent": "access-verify", ...extra });
+}
+
+async function apiStatus(token: string, xff: string): Promise<number> {
+  try {
+    await authenticateApi(
+      new Request("http://localhost/api/v1/devices", {
+        headers: fromIp(xff, { authorization: `Bearer ${token}` }),
+      }),
+    );
+    return 200;
+  } catch (err) {
+    if (err instanceof ApiError) return err.status;
+    throw err;
+  }
+}
+
+async function main() {
+  const originalProxies = env.TRUSTED_PROXIES;
+  const originalBlocked = env.BLOCKED_IPS;
+  // One appending proxy in front, the common nginx/Caddy setup.
+  env.TRUSTED_PROXIES = "1";
+  env.BLOCKED_IPS = [];
+
+  const suffix = Date.now();
+  const password = "correct-horse-battery";
+  const mkUser = async (tag: string) =>
+    prisma.user.create({
+      data: {
+        email: `access-${tag}-${suffix}@test.local`,
+        name: `Access ${tag}`,
+        passwordHash: await hashPassword(password),
+      },
+    });
+  const owner = await mkUser("owner");
+  const member = await mkUser("member");
+  const team = await createTeam(owner.id, `Access Test ${suffix}`);
+  const roles = await prisma.role.findMany({ where: { teamId: team.id } });
+  const roleBy = (name: string) => roles.find((r) => r.name === name)!;
+  const membership = await prisma.teamMember.create({
+    data: { teamId: team.id, userId: member.id, roleId: roleBy("Operator").id },
+  });
+  const ownerRole = roleBy("Owner");
+  const ownerPerms = new Set(ownerRole.permissions as Permission[]);
+  const ownerCtx: TeamContext = {
+    user: { id: owner.id, email: owner.email, name: owner.name },
+    team: { id: team.id, name: team.name, slug: team.slug, isPersonal: false },
+    role: { id: ownerRole.id, name: ownerRole.name, rank: ownerRole.rank, isSystem: true },
+    permissions: ownerPerms,
+    can: (p) => ownerPerms.has(p),
+    require: () => {},
+  };
+  const actor = { userId: owner.id, teamId: team.id };
+  const teamRow = () =>
+    prisma.team.findUniqueOrThrow({
+      where: { id: team.id },
+      select: { ipAllowlist: true, ipBlocklist: true },
+    });
+  const dashboardAllowed = async (xff: string) =>
+    checkTeamIpAccess(await teamRow(), clientAddress(fromIp(xff))).allowed;
+
+  try {
+    // ── Client address ──────────────────────────────────────────────────
+    console.log("\nClient address");
+    expect(
+      "one proxy: the right-most X-Forwarded-For element is the client",
+      clientAddress(fromIp("10.9.9.9, 203.0.113.7")).ip === "203.0.113.7" &&
+        clientAddress(fromIp("10.9.9.9, 203.0.113.7")).trusted,
+    );
+    expect(
+      "IPv4-mapped IPv6 is normalised",
+      clientAddress(fromIp("::ffff:203.0.113.7")).ip === "203.0.113.7",
+    );
+    env.TRUSTED_PROXIES = "";
+    const spoofed = clientAddress(fromIp("10.1.2.3"));
+    expect("no trusted proxy: the address is unverified", spoofed.trusted === false);
+    expect(
+      "no trusted proxy: X-Real-IP is ignored too",
+      clientAddress(new Headers({ "x-real-ip": "10.1.2.3" })).ip === null,
+    );
+    env.TRUSTED_PROXIES = "1";
+
+    // ── Team allowlist ──────────────────────────────────────────────────
+    console.log("\nTeam allowlist");
+    expect("no list: any address may use the team", await dashboardAllowed("198.51.100.1"));
+
+    try {
+      await updateTeamIpPolicy(
+        actor,
+        { allowlist: "10.0.0.0/8\n2001:db8::/32", blocklist: "", confirmLockout: false },
+        clientAddress(fromIp("192.0.2.50")),
+      );
+      bad("self-lockout refused", "a list excluding the saver was SAVED");
+    } catch (err) {
+      expect(
+        "self-lockout refused without confirmation",
+        err instanceof AccessPolicyError && err.needsConfirmation,
+        String(err),
+      );
+    }
+    expect("refused save changed nothing", (await teamRow()).ipAllowlist.length === 0);
+
+    try {
+      await updateTeamIpPolicy(
+        actor,
+        { allowlist: "10.0.0.0/8", blocklist: "10.1.2.3", confirmLockout: false },
+        clientAddress(fromIp("10.1.2.3")),
+      );
+      bad("blocklisting own address refused", "it was SAVED");
+    } catch (err) {
+      expect(
+        "blocklisting the saver's own address also needs confirmation",
+        err instanceof AccessPolicyError && err.needsConfirmation,
+      );
+    }
+
+    env.TRUSTED_PROXIES = "";
+    try {
+      await updateTeamIpPolicy(
+        actor,
+        { allowlist: "10.0.0.0/8", blocklist: "", confirmLockout: true },
+        clientAddress(fromIp("10.1.2.3")),
+      );
+      bad("allowlist without trusted proxy refused", "it was SAVED");
+    } catch (err) {
+      expect(
+        "an allowlist cannot be saved at all without TRUSTED_PROXIES, even confirmed",
+        err instanceof AccessPolicyError && !err.needsConfirmation,
+      );
+    }
+    env.TRUSTED_PROXIES = "1";
+
+    try {
+      await updateTeamIpPolicy(
+        actor,
+        { allowlist: "nonsense", blocklist: "", confirmLockout: true },
+        clientAddress(fromIp("10.1.2.3")),
+      );
+      bad("malformed entry refused", "it was SAVED");
+    } catch (err) {
+      expect("a malformed entry is refused", err instanceof AccessPolicyError);
+    }
+
+    const saved = await updateTeamIpPolicy(
+      actor,
+      { allowlist: "10.0.0.0/8\n2001:DB8::/32 # v6 office", blocklist: "", confirmLockout: false },
+      clientAddress(fromIp("10.1.2.3")),
+    );
+    expect(
+      "a list including the saver is saved, normalised",
+      saved.allowlist.join(",") === "10.0.0.0/8,2001:db8::/32",
+      saved.allowlist.join(","),
+    );
+    expect("listed IPv4 is allowed", await dashboardAllowed("10.200.0.1"));
+    expect("listed IPv6 is allowed", await dashboardAllowed("[2001:db8::42]:5555"));
+    expect("IPv4-mapped form of a listed address is allowed", await dashboardAllowed("::ffff:10.0.0.9"));
+    expect("unlisted address is denied", !(await dashboardAllowed("198.51.100.1")));
+    expect(
+      "a client-supplied prefix cannot smuggle a listed address",
+      !(await dashboardAllowed("10.0.0.1, 198.51.100.1")),
+    );
+
+    env.TRUSTED_PROXIES = "";
+    expect(
+      "spoofed X-Forwarded-For is ignored without a trusted proxy",
+      !(await dashboardAllowed("10.0.0.1")),
+    );
+    env.TRUSTED_PROXIES = "1";
+
+    await updateTeamIpPolicy(
+      actor,
+      { allowlist: "10.0.0.0/8", blocklist: "10.66.0.0/16", confirmLockout: false },
+      clientAddress(fromIp("10.1.2.3")),
+    );
+    expect("team blocklist wins over the allowlist", !(await dashboardAllowed("10.66.1.1")));
+    await updateTeamIpPolicy(
+      actor,
+      { allowlist: "10.0.0.0/8", blocklist: "", confirmLockout: false },
+      clientAddress(fromIp("10.1.2.3")),
+    );
+
+    // ── API tokens: token list AND team list ─────────────────────────────
+    console.log("\nAPI tokens");
+    try {
+      await createApiToken(ownerCtx, {
+        name: "bad",
+        permissions: ["device:read"],
+        expiresInDays: 1,
+        allowedCidrs: "10.0.0.0/33",
+      });
+      bad("malformed token range refused", "token CREATED");
+    } catch {
+      ok("malformed token range refused");
+    }
+    const open = await createApiToken(ownerCtx, {
+      name: "unrestricted",
+      permissions: ["device:read"],
+      expiresInDays: 1,
+    });
+    const pinned = await createApiToken(ownerCtx, {
+      name: "ci-runner",
+      permissions: ["device:read"],
+      expiresInDays: 1,
+      allowedCidrs: "10.1.0.0/16, 192.0.2.0/24",
+    });
+    expect("unrestricted token works from a team-allowed address", (await apiStatus(open.plaintext, "10.5.5.5")) === 200);
+    expect("unrestricted token is still bound by the team list", (await apiStatus(open.plaintext, "198.51.100.1")) === 403);
+    expect("pinned token works inside both lists", (await apiStatus(pinned.plaintext, "10.1.2.3")) === 200);
+    expect(
+      "pinned token refused outside its own list (team allows it)",
+      (await apiStatus(pinned.plaintext, "10.2.0.1")) === 403,
+    );
+    expect(
+      "pinned token refused outside the team list (token allows it)",
+      (await apiStatus(pinned.plaintext, "192.0.2.5")) === 403,
+    );
+    env.TRUSTED_PROXIES = "";
+    expect(
+      "spoofed X-Forwarded-For does not satisfy a token list without a trusted proxy",
+      (await apiStatus(pinned.plaintext, "10.1.2.3")) === 403,
+    );
+    env.TRUSTED_PROXIES = "1";
+    const stored = await prisma.apiToken.findUniqueOrThrow({ where: { id: pinned.id } });
+    expect(
+      "token list is stored normalised",
+      stored.allowedCidrs.join(",") === "10.1.0.0/16,192.0.2.0/24",
+      stored.allowedCidrs.join(","),
+    );
+
+    // ── Denial audit, rate-limited ──────────────────────────────────────
+    console.log("\nAudit");
+    const denialRows = await prisma.auditLog.findMany({
+      where: { teamId: team.id, action: "ACCESS_DENIED_IP" },
+    });
+    expect("API denials are audited", denialRows.some((r) => r.targetId === pinned.id));
+    const deniedAddress = clientAddress(fromIp("203.0.113.99"));
+    for (let i = 0; i < 5; i++) {
+      await recordIpDenial({
+        teamId: team.id,
+        userId: member.id,
+        address: deniedAddress,
+        reason: "not_listed",
+        scope: "team",
+        via: "dashboard",
+      });
+    }
+    const repeated = await prisma.auditLog.count({
+      where: { teamId: team.id, action: "ACCESS_DENIED_IP", ipAddress: "203.0.113.99" },
+    });
+    expect("five identical denials write one audit row", repeated === 1, `${repeated} rows`);
+
+    // ── Server blocklist ────────────────────────────────────────────────
+    console.log("\nServer blocklist");
+    env.BLOCKED_IPS = ["10.1.2.0/24"];
+    expect("server blocklist refuses the API", (await apiStatus(pinned.plaintext, "10.1.2.3")) === 403);
+    expect("server blocklist refuses the dashboard", !(await dashboardAllowed("10.1.2.3")));
+    const blockedLogin = await attemptPasswordLogin(
+      { email: owner.email, password },
+      fromIp("10.1.2.3"),
+    );
+    expect(
+      "server blocklist refuses sign-in, even with the right password",
+      !blockedLogin.ok && blockedLogin.reason === "ip_blocked",
+    );
+    env.BLOCKED_IPS = [];
+
+    // ── Enrollment token restriction (stops before the broker) ──────────
+    console.log("\nEnrollment");
+    const device = await prisma.device.create({
+      data: {
+        userId: owner.id,
+        teamId: team.id,
+        deviceId: `access-${suffix}`,
+        name: "access-enroll",
+        status: "UNKNOWN",
+      },
+    });
+    const enrollPlain = `zst_ent_access_${suffix}`;
+    const enrollToken = await prisma.authToken.create({
+      data: {
+        userId: owner.id,
+        teamId: team.id,
+        deviceId: device.id,
+        tokenPrefix: enrollPlain.slice(0, 16),
+        tokenHash: hashToken(enrollPlain),
+        mqttUsername: device.deviceId,
+        mqttPasswordHash: "unused",
+        expiresAt: new Date(Date.now() + 3_600_000),
+        allowedCidrs: ["192.0.2.0/24"],
+      },
+    });
+    const enrollCode = async (xff: string) => {
+      try {
+        await consumeEnrollmentToken(enrollPlain, {}, clientAddress(fromIp(xff)));
+        return "ok";
+      } catch (err) {
+        return err instanceof EnrollmentError ? err.code : String(err);
+      }
+    };
+    expect("enrollment from outside the token's list refused", (await enrollCode("198.51.100.1")) === "ip_not_allowed");
+    const afterDenial = await prisma.authToken.findUniqueOrThrow({ where: { id: enrollToken.id } });
+    expect("a refused enrollment does not consume the token", afterDenial.status === "ACTIVE");
+    // No staged secret exists for this hand-made token, so passing the IP
+    // check ends at secret_unavailable, before anything reaches the broker.
+    expect(
+      "enrollment from inside the list passes the address check",
+      (await enrollCode("192.0.2.10")) === "secret_unavailable",
+    );
+
+    // ── Account lockout ─────────────────────────────────────────────────
+    console.log("\nAccount lockout");
+    const threshold = env.LOGIN_LOCKOUT_THRESHOLD;
+    const ghost = `access-nobody-${suffix}@test.local`;
+    const trail = async (email: string) => {
+      const reasons: string[] = [];
+      for (let i = 0; i < threshold; i++) {
+        // A different address each time: the lock is per account, not per IP.
+        const r = await attemptPasswordLogin(
+          { email, password: "wrong-password-x" },
+          fromIp(`198.18.${i}.${(suffix % 200) + 1}`),
+        );
+        reasons.push(r.ok ? "ok" : r.reason);
+      }
+      return reasons;
+    };
+    const realTrail = await trail(member.email);
+    const ghostTrail = await trail(ghost);
+    expect(
+      `${threshold} failures from different addresses lock the account`,
+      realTrail[threshold - 1] === "locked" && realTrail.slice(0, -1).every((r) => r === "invalid"),
+      realTrail.join(","),
+    );
+    expect(
+      "a non-existent account gives the identical sequence (no existence leak)",
+      ghostTrail.join(",") === realTrail.join(","),
+      ghostTrail.join(","),
+    );
+    const whileLocked = await attemptPasswordLogin(
+      { email: member.email, password },
+      fromIp("198.18.250.1"),
+    );
+    expect("the right password is refused while locked", !whileLocked.ok && whileLocked.reason === "locked");
+    const lockAudit = await prisma.auditLog.count({
+      where: { teamId: team.id, userId: member.id, action: "USER_ACCOUNT_LOCKED" },
+    });
+    expect("the lock is audited in the member's team", lockAudit === 1, `${lockAudit} rows`);
+
+    try {
+      await unlockMember(
+        { userId: member.id, teamId: team.id, rank: roleBy("Operator").rank },
+        membership.id,
+      );
+      bad("unlocking oneself / an equal rank refused", "it was ALLOWED");
+    } catch {
+      ok("a member cannot unlock someone at their own rank");
+    }
+    await unlockMember({ userId: owner.id, teamId: team.id, rank: ownerRole.rank }, membership.id);
+    const afterUnlock = await attemptPasswordLogin(
+      { email: member.email, password },
+      fromIp("198.18.251.1"),
+    );
+    expect("an Owner's unlock lets the right password in", afterUnlock.ok);
+    expect(
+      "the unlock is audited",
+      (await prisma.auditLog.count({
+        where: { teamId: team.id, action: "USER_ACCOUNT_UNLOCKED" },
+      })) === 1,
+    );
+
+    // ── Sessions ────────────────────────────────────────────────────────
+    console.log("\nSessions");
+    const before = await currentSessionVersion(member.id);
+    await revokeAllSessions(member.id, "10.1.2.3");
+    const after = await currentSessionVersion(member.id);
+    expect(
+      "sign out everywhere bumps the session version (older JWTs are refused)",
+      before !== null && after === before + 1,
+    );
+
+    // ── Break-glass ─────────────────────────────────────────────────────
+    console.log("\nBreak-glass");
+    const reset = await resetTeamIpPolicy(team.slug);
+    expect("access:reset reports the previous list", reset.previous.allowlist.join(",") === "10.0.0.0/8");
+    expect("access:reset clears the lists", (await teamRow()).ipAllowlist.length === 0);
+    expect("after the reset any address works again", await dashboardAllowed("198.51.100.1"));
+    expect(
+      "the reset is audited",
+      (await prisma.auditLog.count({
+        where: { teamId: team.id, action: "TEAM_IP_POLICY_RESET" },
+      })) === 1,
+    );
+  } finally {
+    env.TRUSTED_PROXIES = originalProxies;
+    env.BLOCKED_IPS = originalBlocked;
+    const emails = [member.email, `access-nobody-${suffix}@test.local`];
+    await redis().del(
+      ...emails.flatMap((e) => [`zenstier:lock:login:${e}`, `zenstier:rl:login:acct:${e}`]),
+    );
+    await prisma.team.delete({ where: { id: team.id } });
+    await prisma.user.deleteMany({ where: { id: { in: [owner.id, member.id] } } });
+  }
+
+  console.log(`\n${failed === 0 ? "✓" : "✗"} ${passed} passed, ${failed} failed`);
+  await prisma.$disconnect();
+  redis().disconnect();
+  process.exit(failed === 0 ? 0 : 1);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

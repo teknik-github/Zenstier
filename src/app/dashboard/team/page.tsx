@@ -10,6 +10,7 @@ import {
   type MemberRow,
   type RoleOption,
 } from "@/components/teams/team-members";
+import { lockedAccounts } from "@/server/modules/access/lockout.service";
 
 export default async function TeamPage() {
   const ctx = await requirePermissionPage("team:read");
@@ -20,6 +21,11 @@ export default async function TeamPage() {
     ctx.can("team:manage_members") ? listInvites(ctx.team.id) : [],
   ]);
 
+  // Only those who could unlock see who is locked.
+  const locks = ctx.can("team:manage_members")
+    ? await lockedAccounts(members.map((m) => m.user.email))
+    : new Map<string, Date>();
+
   const memberRows: MemberRow[] = members.map((m) => ({
     id: m.id,
     userId: m.userId,
@@ -29,6 +35,7 @@ export default async function TeamPage() {
     roleName: m.role.name,
     roleRank: m.role.rank,
     joinedAt: m.joinedAt.toISOString(),
+    lockedUntil: locks.get(m.user.email.toLowerCase())?.toISOString() ?? null,
   }));
 
   const inviteRows: InviteRow[] = invites.map((i) => ({

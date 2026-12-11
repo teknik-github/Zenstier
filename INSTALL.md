@@ -409,6 +409,98 @@ missing, stale, or unreadable because Redis is down. Good first alerts:
 `zenstier_worker_mqtt_connected == 0`, and
 `time() - zenstier_worker_timer_last_run_timestamp_seconds{timer="reaper"} > 120`.
 
+## Optional: restricting access by IP address
+
+Zenstier can limit where its dashboard and API are used from: per-team
+allowlists and blocklists, per-token allowlists, enrollment tokens pinned to
+an address range, a server-wide blocklist, and a per-account sign-in lockout.
+All of it depends on one thing first.
+
+### Tell Zenstier about your reverse proxy (`TRUSTED_PROXIES`)
+
+Next.js does not give route handlers or Server Actions the TCP peer address.
+It only fills `X-Forwarded-For` with the peer address when a request arrives
+*without* that header, and passes a client-supplied one through untouched. So
+when the dashboard is reachable directly, any client can claim any address,
+and an IP allowlist built on that would be worthless.
+
+`TRUSTED_PROXIES` in `.env` says how far the header can be believed:
+
+| Value | Meaning |
+|---|---|
+| empty (default) | No proxy. Addresses are logged and used for rate limits, but never trusted: IP allowlists cannot be saved, and an existing one admits nobody. Blocklists still apply. |
+| `1` | One reverse proxy that appends the client address to `X-Forwarded-For`. The right-most entry is the client. Use `2` for a CDN in front of nginx, and so on. |
+| `127.0.0.1, 10.0.0.0/8, …` | Every proxy hop by address. Entries inside these ranges are skipped from the right; the first one outside is the client. Prefer this when an inner proxy could be reached around the outer one. |
+
+Then make sure the proxy is the **only** way in. Next listens on
+`0.0.0.0:3020` (`pnpm start`), so firewall that port to the proxy host (for
+example `ufw deny 3020` with nginx on the same machine), or change `-H` to
+`127.0.0.1` in `package.json`. A client that reaches port 3020 directly can
+still forge the header.
+
+Proxy settings that work with `TRUSTED_PROXIES=1`:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3020;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    # Appends the peer address; $remote_addr (overwrite) works too.
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Caddy (`reverse_proxy 127.0.0.1:3020`) and Traefik set the header correctly
+by default. `X-Real-IP` and `Forwarded` are ignored. IPv4-mapped IPv6
+addresses (`::ffff:192.0.2.1`) are treated as the IPv4 address everywhere.
+
+Check the result under **Team → Settings → IP restrictions**, which shows your
+address as the server sees it.
+
+### What can be restricted
+
+- **Team allowlist and blocklist** (Team → Settings, needs *Manage team
+  settings*). With an allowlist, members can use that team only from listed
+  addresses: pages, Server Actions, the live event stream, terminals, file
+  transfers, the AI console and audit downloads. Everyone is covered, Owners
+  included. Saving a list that would exclude your own current address needs an
+  explicit confirmation. Blocked requests land on a page naming the address,
+  and each refusal is audited as *Access denied by IP restriction*, at most
+  once per member, address and list every 10 minutes. Connections already
+  open (the event stream, an open terminal's output) continue until they
+  reconnect; the event stream reconnects at least every 10 minutes.
+- **API tokens** may carry their own allowlist (for example only the CI
+  runner). A request must satisfy the token's list *and* the team's.
+- **Enrollment tokens** may be limited to the addresses a new machine enrolls
+  from. Only enrollment is restricted: devices authenticate to the broker with
+  their own credentials and can connect from anywhere afterwards, and file
+  transfers and agent updates are unaffected.
+- **`BLOCKED_IPS`**, a comma-separated list of addresses/CIDRs, is refused at
+  sign-in, by the API, at enrollment and on every team-scoped request.
+
+**Locked out?** Anyone with a shell on the server can clear a team's lists:
+
+```bash
+pnpm access:reset <team-slug>    # without an argument, lists restricted teams
+```
+
+The slug is shown under Team → Settings as *Identifier*. The reset is written
+to the team's audit log.
+
+### Sign-in lockout and sessions
+
+After `LOGIN_LOCKOUT_THRESHOLD` (default 8) failed sign-ins for one email
+within `LOGIN_LOCKOUT_WINDOW_MINUTES` (15), from any mix of addresses, that
+email is locked for `LOGIN_LOCKOUT_MINUTES` (15). Locks apply equally to
+addresses with no account, so they reveal nothing; no email is sent. The lock
+is audited in each of the account's teams, and a member ranked above the
+locked person can lift it early from the Members page. This is in addition to
+the per-address limit of 20 failures per 15 minutes. Note that anyone who
+knows an email can keep it locked; SSO sign-in is not affected.
+
+**Sign out everywhere** (Security page) ends every session of the account,
+the current one included, at its next request.
+
 ## Upgrading
 
 After pulling a new version:
@@ -433,7 +525,10 @@ The default setup is a **development** one. Before exposing it:
   zenstier-mosquitto` from a certbot deploy hook.
 - **Terminate TLS in front of the dashboard.** `proxy.ts` only sends HSTS and
   `upgrade-insecure-requests` when the request actually arrives over HTTPS, so
-  put it behind a reverse proxy that sets `X-Forwarded-Proto`.
+  put it behind a reverse proxy that sets `X-Forwarded-Proto`. Set
+  `TRUSTED_PROXIES` for it and keep port 3020 closed to everyone else, or
+  client addresses (audit rows, rate limits, IP restrictions) cannot be
+  trusted; see "Restricting access by IP address".
 - **Exclude `/api/events` from proxy buffering and compression** — it is an SSE
   stream. nginx: `proxy_buffering off;` and leave `gzip` off for that location.
   The app already sends `X-Accel-Buffering: no` and disables Next's compression.

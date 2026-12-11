@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/server/infrastructure/db/prisma";
-import { getTeamContext } from "@/server/modules/teams/context";
+import { getTeamContext, isIpAccessDenied } from "@/server/modules/teams/context";
 import {
   subscribe,
   deviceChannel,
@@ -22,7 +22,10 @@ export async function GET(request: NextRequest) {
   let ctx;
   try {
     ctx = await getTeamContext();
-  } catch {
+  } catch (err) {
+    // An open stream is not cut when the team's list changes; it is refused
+    // here at its next reconnect (at the latest MAX_LIFETIME_MS from now).
+    if (isIpAccessDenied(err)) return new Response(err.message, { status: 403 });
     return new Response("Unauthorized", { status: 401 });
   }
   if (!ctx.can("device:read")) {

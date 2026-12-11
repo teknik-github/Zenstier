@@ -21,6 +21,7 @@ import {
   acceptInviteAction,
   type ActionState,
 } from "@/app/_actions/teams";
+import { unlockMemberAction } from "@/app/_actions/access";
 import { CopyIcon, CheckIcon } from "lucide-react";
 
 export interface MemberRow {
@@ -32,6 +33,8 @@ export interface MemberRow {
   roleName: string;
   roleRank: number;
   joinedAt: string;
+  /** Set while sign-in is locked after repeated failures. */
+  lockedUntil: string | null;
 }
 
 export interface InviteRow {
@@ -203,6 +206,25 @@ export function TeamMembers({
                     {member.email}
                   </p>
                 </div>
+
+                {member.lockedUntil && (
+                  <Badge
+                    variant="destructive"
+                    title={`Too many failed sign-ins. Unlocks at ${new Date(member.lockedUntil).toLocaleTimeString()}.`}
+                  >
+                    sign-in locked
+                  </Badge>
+                )}
+                {member.lockedUntil && editable && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={pending}
+                    onClick={() => run(() => unlockMemberAction(member.id))}
+                  >
+                    Unlock
+                  </Button>
+                )}
 
                 {editable ? (
                   <Select

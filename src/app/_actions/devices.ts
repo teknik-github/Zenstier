@@ -5,8 +5,10 @@ import { z } from "zod";
 import { requirePermission } from "@/server/modules/teams/context";
 import {
   createEnrollmentToken,
+  MAX_ENROLLMENT_CIDRS,
   revokeToken,
 } from "@/server/modules/tokens/token.service";
+import { parseAddressRestriction } from "@/server/modules/access/ip-policy";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
 import type { HeldForApproval } from "@/server/modules/approvals/approval.gate";
@@ -16,6 +18,7 @@ const log = logger.child({ module: "device-actions" });
 const createDeviceSchema = z.object({
   name: z.string().trim().min(1, "Device name is required").max(120),
   label: z.string().trim().max(120).optional(),
+  allowedCidrs: z.string().max(5_000).optional(),
 });
 
 export interface CreateDeviceState {
@@ -35,9 +38,18 @@ export async function createDeviceAction(
   const parsed = createDeviceSchema.safeParse({
     name: formData.get("name"),
     label: formData.get("label") || undefined,
+    allowedCidrs: formData.get("allowedCidrs") || undefined,
   });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
+  }
+  // Validated here so a bad entry gets its own message rather than the
+  // generic provisioning failure below.
+  let allowedCidrs: string[];
+  try {
+    allowedCidrs = parseAddressRestriction(parsed.data.allowedCidrs, MAX_ENROLLMENT_CIDRS);
+  } catch (err) {
+    return { error: (err as Error).message };
   }
 
   try {
@@ -46,6 +58,8 @@ export async function createDeviceAction(
       ctx.team.id,
       parsed.data.name,
       parsed.data.label,
+      null,
+      { allowedCidrs },
     );
     revalidatePath("/dashboard/devices");
     return {

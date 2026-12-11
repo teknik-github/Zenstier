@@ -1,4 +1,4 @@
-import { getTeamContext, type TeamContext } from "@/server/modules/teams/context";
+import { getTeamContext, isIpAccessDenied, type TeamContext } from "@/server/modules/teams/context";
 import { clientIp } from "@/server/infrastructure/ratelimit/ratelimit";
 import {
   exportQuerySchema,
@@ -22,7 +22,8 @@ export async function GET(request: Request) {
   let ctx: TeamContext;
   try {
     ctx = await getTeamContext();
-  } catch {
+  } catch (err) {
+    if (isIpAccessDenied(err)) return fail(403, err.message);
     return fail(401, "Unauthorized");
   }
   if (!ctx.can("audit:read")) return fail(403, "Forbidden");

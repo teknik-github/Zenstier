@@ -2,6 +2,7 @@ const SSO_ERRORS: Record<string, string> = {
   SsoNoEmail: "Your sign-in provider did not share an email address.",
   SsoEmailUnverified:
     "Your sign-in provider has not verified your email address, so it cannot be matched to an account.",
+  SessionEnded: "Your session has ended. Sign in again.",
   SsoNotInvited:
     "There is no account for that address and sign-up is closed. Ask an administrator for an invite.",
 }

@@ -29,7 +29,11 @@ export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
  */
 export async function requireUser(): Promise<SessionUser> {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  // Not straight to /login: the proxy let this request through, so it holds a
+  // session cookie that decrypts but was refused here (signed out everywhere,
+  // or the user is gone). The proxy would bounce /login back to /dashboard
+  // forever; this route clears the cookie first.
+  if (!user) redirect("/api/auth/session-ended");
   return user;
 }
 

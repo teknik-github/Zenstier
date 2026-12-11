@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { TooLargeError } from "./storage";
 import { TransferError } from "./transfer.service";
 import { UnauthorizedError } from "@/server/modules/auth/session";
-import { ForbiddenError } from "@/server/modules/teams/context";
+import { ForbiddenError, isIpAccessDenied } from "@/server/modules/teams/context";
 import { logger } from "@/server/infrastructure/logger/logger";
 
 const log = logger.child({ module: "transfers-http" });
@@ -17,6 +17,7 @@ export function transferErrorResponse(err: unknown): Response {
   if (err instanceof TooLargeError) return json(413, { error: err.message });
   if (err instanceof UnauthorizedError) return json(401, { error: "Unauthorized" });
   if (err instanceof ForbiddenError) return json(403, { error: err.message });
+  if (isIpAccessDenied(err)) return json(403, { error: err.message });
   log.error("transfer request failed", { error: String(err) });
   return json(500, { error: "Internal error" });
 }

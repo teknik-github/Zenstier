@@ -1,4 +1,4 @@
-import NextAuth from "next-auth";
+import NextAuth, { CredentialsSignin } from "next-auth";
 import type { Provider } from "next-auth/providers";
 import type { Adapter } from "next-auth/adapters";
 import Credentials from "next-auth/providers/credentials";
@@ -6,19 +6,19 @@ import { PrismaAdapter } from "@auth/prisma-adapter";
 import { env, isOidcConfigured } from "@/server/config/env";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { credentialsSchema } from "@/server/modules/auth/auth.schema";
-import { authenticateUser } from "@/server/modules/auth/auth.service";
-import {
-  clientIp,
-  consumeRateLimit,
-  isRateLimited,
-  resetRateLimit,
-} from "@/server/infrastructure/ratelimit/ratelimit";
-import { logger } from "@/server/infrastructure/logger/logger";
+import { attemptPasswordLogin } from "@/server/modules/auth/login.service";
 
-/** Failed sign-in budget, per 15 minutes. */
-const LOGIN_ACCOUNT_LIMIT = 8;
-const LOGIN_IP_LIMIT = 20;
-const LOGIN_WINDOW_MS = 15 * 60_000;
+/**
+ * Refusals the sign-in form may name. Anything else is the generic "invalid
+ * email, password or code", so the form never reveals whether an account
+ * exists. A lock is applied to made-up addresses too, so naming it is safe.
+ */
+export class AccountLockedSignin extends CredentialsSignin {
+  code = "locked";
+}
+export class IpBlockedSignin extends CredentialsSignin {
+  code = "ip_blocked";
+}
 
 const baseAdapter = PrismaAdapter(prisma);
 const adapter: Adapter = {
@@ -96,59 +96,21 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const parsed = credentialsSchema.safeParse(raw);
         if (!parsed.success) return null;
 
-        // Brute-force protection lives here rather than in the server action:
-        // this callback is also reached by a direct POST to
-        // /api/auth/callback/credentials, which bypasses any action.
-        const ip = clientIp(new Headers(request?.headers ?? {}));
-        const ipKey = `login:ip:${ip}`;
-        const acctKey = `login:acct:${parsed.data.email}`;
-
-        // Check before authenticating, and charge only on FAILURE. Counting
-        // every attempt would lock out someone who simply signs in often.
-        const [ipBlocked, acctBlocked] = await Promise.all([
-          isRateLimited(ipKey, LOGIN_IP_LIMIT),
-          isRateLimited(acctKey, LOGIN_ACCOUNT_LIMIT),
-        ]);
-        if (ipBlocked || acctBlocked) {
-          logger.warn("login blocked by rate limit", {
-            module: "auth",
-            ip,
-            email: parsed.data.email,
-          });
-          return null;
-        }
-
-        const user = await authenticateUser(
-          parsed.data.email,
-          parsed.data.password,
+        // Brute-force protection, the account lockout and the server
+        // blocklist live here rather than in the server action: this callback
+        // is also reached by a direct POST to /api/auth/callback/credentials,
+        // which bypasses any action.
+        const outcome = await attemptPasswordLogin(
+          parsed.data,
+          new Headers(request?.headers ?? {}),
         );
-
-        if (!user) {
-          await Promise.all([
-            consumeRateLimit(ipKey, LOGIN_IP_LIMIT, LOGIN_WINDOW_MS),
-            consumeRateLimit(acctKey, LOGIN_ACCOUNT_LIMIT, LOGIN_WINDOW_MS),
-          ]);
-          return null;
+        if (outcome.ok) {
+          const { user } = outcome;
+          return { id: user.id, email: user.email, name: user.name };
         }
-
-        // Password is right; now the second factor, if the account has one.
-        const { verifySecondFactor } = await import(
-          "@/server/modules/auth/totp.service"
-        );
-        if (!(await verifySecondFactor(user.id, parsed.data.totp ?? ""))) {
-          // Counts as a failed attempt: otherwise the second factor could be
-          // brute-forced for free once a password is known.
-          await consumeRateLimit(acctKey, LOGIN_ACCOUNT_LIMIT, LOGIN_WINDOW_MS);
-          logger.warn("second factor rejected", {
-            module: "auth",
-            email: parsed.data.email,
-          });
-          return null;
-        }
-
-        // A correct sign-in clears the account's failure budget.
-        await resetRateLimit(acctKey);
-        return { id: user.id, email: user.email, name: user.name };
+        if (outcome.reason === "locked") throw new AccountLockedSignin();
+        if (outcome.reason === "ip_blocked") throw new IpBlockedSignin();
+        return null;
       },
     }),
     ...oidcProviders,
@@ -164,8 +126,30 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       });
       return verdict === true ? true : `/login?error=${verdict}`;
     },
-    jwt({ token, user }) {
-      if (user) token.sub = user.id;
+    /**
+     * Runs on every session read. Each token carries the sessionVersion it
+     * was issued under; "sign out everywhere" bumps the stored value, and a
+     * token that no longer matches (or whose user is gone) is refused.
+     * Tokens from before the column existed carry none and read as 0.
+     */
+    async jwt({ token, user }) {
+      if (user?.id) {
+        token.sub = user.id;
+        const row = await prisma.user.findUnique({
+          where: { id: user.id },
+          select: { sessionVersion: true },
+        });
+        token.sv = row?.sessionVersion ?? 0;
+        return token;
+      }
+      if (!token.sub) return token;
+      const row = await prisma.user.findUnique({
+        where: { id: token.sub },
+        select: { sessionVersion: true },
+      });
+      if (!row || row.sessionVersion !== (typeof token.sv === "number" ? token.sv : 0)) {
+        return null;
+      }
       return token;
     },
     session({ session, token }) {

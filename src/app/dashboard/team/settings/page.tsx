@@ -5,12 +5,18 @@ import { AuditSinks } from "@/components/teams/audit-sinks";
 import { listSinks } from "@/server/modules/audit/audit-sink.service";
 import { ApprovalPolicySettings } from "@/components/approvals/approval-policy-settings";
 import { getApprovalPolicy } from "@/server/modules/approvals/approval.service";
+import { IpAccessSettings } from "@/components/teams/ip-access-settings";
+import { getTeamIpPolicy } from "@/server/modules/access/team-ip-policy.service";
+import {
+  canVerifyClientAddress,
+  requestClientAddress,
+} from "@/server/infrastructure/net/client-ip";
 
 export default async function TeamSettingsPage() {
   const ctx = await requirePermissionPage("team:read");
   const canManageSettings = ctx.can("team:manage_settings");
 
-  const [deviceCount, memberCount, sinks, approvalPolicy, approverCount] =
+  const [deviceCount, memberCount, sinks, approvalPolicy, approverCount, ipPolicy, address] =
     await Promise.all([
       prisma.device.count({ where: { teamId: ctx.team.id } }),
       prisma.teamMember.count({ where: { teamId: ctx.team.id } }),
@@ -23,6 +29,9 @@ export default async function TeamSettingsPage() {
           role: { permissions: { has: "command:approve" } },
         },
       }),
+      // Address ranges describe the team's network; only settings managers see them.
+      canManageSettings ? getTeamIpPolicy(ctx.team.id) : null,
+      requestClientAddress(),
     ]);
 
   return (
@@ -41,6 +50,15 @@ export default async function TeamSettingsPage() {
           approverCount={approverCount}
           canManage={canManageSettings}
         />
+        {ipPolicy && (
+          <IpAccessSettings
+            allowlist={ipPolicy.allowlist}
+            blocklist={ipPolicy.blocklist}
+            currentIp={address.ip}
+            canVerify={canVerifyClientAddress()}
+            canManage={canManageSettings}
+          />
+        )}
         {canManageSettings && (
           <AuditSinks
             sinks={sinks.map((s) => ({

@@ -1,5 +1,5 @@
 import { requireApiUser } from "@/server/modules/auth/session";
-import { requirePermission } from "@/server/modules/teams/context";
+import { getTeamContext } from "@/server/modules/teams/context";
 import { startPush, TransferError } from "@/server/modules/transfers/transfer.service";
 import { assertSameOrigin, json, transferErrorResponse } from "@/server/modules/transfers/http";
 
@@ -18,7 +18,10 @@ export async function POST(request: Request) {
   try {
     assertSameOrigin(request);
     await requireApiUser();
-    const ctx = await requirePermission("file:transfer");
+    // getTeamContext, not requirePermission: an IP refusal must become a 403
+    // here, not a redirect to a page.
+    const ctx = await getTeamContext();
+    ctx.require("file:transfer");
 
     const q = new URL(request.url).searchParams;
     const deviceId = q.get("device") ?? "";

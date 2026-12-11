@@ -6,6 +6,7 @@ import {
   listApiTokens,
 } from "@/server/modules/api/api-token.service";
 import { ApiTokens } from "@/components/teams/api-tokens";
+import { canVerifyClientAddress } from "@/server/infrastructure/net/client-ip";
 
 export default async function ApiTokensPage() {
   const ctx = await requirePermissionPage("api_token:manage");
@@ -41,7 +42,10 @@ export default async function ApiTokensPage() {
           expiresAt: t.expiresAt?.toISOString() ?? null,
           lastUsedAt: t.lastUsedAt?.toISOString() ?? null,
           revokedAt: t.revokedAt?.toISOString() ?? null,
+          allowedCidrs: t.allowedCidrs,
+          lastUsedIp: t.lastUsedIp,
         }))}
+        canRestrictByIp={canVerifyClientAddress()}
       />
     </div>
   );
