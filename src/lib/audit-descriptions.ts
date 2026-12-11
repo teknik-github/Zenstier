@@ -75,6 +75,7 @@ const ACTION_LABELS: Record<string, string> = {
   ALERT_FIRED: "Alert fired",
   API_TOKEN_CREATED: "API token created",
   API_TOKEN_REVOKED: "API token revoked",
+  USER_SSO_LINKED: "Single sign-on linked",
 };
 
 export function auditLabel(action: string): string {
@@ -130,6 +131,12 @@ export function auditDetail(entry: AuditEntryLike): string {
     case "API_TOKEN_CREATED":
     case "API_TOKEN_REVOKED":
       return str(m.name) ?? "a token";
+
+    case "USER_LOGIN":
+      return m.via === "sso" ? `via ${str(m.provider) ?? "SSO"}` : (entry.targetType ?? "");
+
+    case "USER_SSO_LINKED":
+      return str(m.provider) ?? "SSO";
 
     case "TEAM_CREATED":
     case "TEAM_SETTINGS_UPDATED":

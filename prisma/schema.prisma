@@ -100,6 +100,7 @@ enum AuditAction {
   ALERT_FIRED
   API_TOKEN_CREATED
   API_TOKEN_REVOKED
+  USER_SSO_LINKED
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

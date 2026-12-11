@@ -68,6 +68,15 @@ export async function registerAction(
   return {};
 }
 
+/**
+ * Starts the OIDC redirect. A server action rather than a plain form POST to
+ * /api/auth/signin: the CSP's `form-action 'self'` would block the browser
+ * from following a form submission's redirect to the provider.
+ */
+export async function ssoSignInAction(): Promise<void> {
+  await signIn("oidc", { redirectTo: "/dashboard" });
+}
+
 export async function logoutAction(): Promise<void> {
   await signOut({ redirectTo: "/login" });
 }

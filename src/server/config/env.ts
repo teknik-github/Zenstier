@@ -84,6 +84,37 @@ const envSchema = z.object({
    */
   TELEGRAM_API_BASE: z.string().min(1).default("https://api.telegram.org"),
 
+  /**
+   * Single sign-on through any OpenID Connect provider (Keycloak, Authentik,
+   * Google, Entra ID, Okta…). Enabled when all three of issuer, client id and
+   * secret are set. Register the redirect URI
+   * `<dashboard>/api/auth/callback/oidc` with the provider.
+   */
+  OIDC_ISSUER: z.string().url().optional(),
+  OIDC_CLIENT_ID: z.string().min(1).optional(),
+  OIDC_CLIENT_SECRET: z.string().min(1).optional(),
+  /** Button label on the sign-in page. */
+  OIDC_NAME: z.string().min(1).max(40).default("Single sign-on"),
+  /**
+   * Create accounts for anyone the provider authenticates, even when public
+   * sign-up is closed. Only for a provider whose users are all meant to have
+   * access (your company directory), never a public one like Google.
+   */
+  OIDC_AUTO_PROVISION: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
+  /**
+   * Treat the provider's email as verified even without an
+   * `email_verified: true` claim. Some providers (Entra ID) never send the
+   * claim. Linking an SSO login to an existing account by email depends on
+   * this, so enable it only for a provider that controls its users' addresses.
+   */
+  OIDC_TRUST_EMAIL: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
+
   /** Disables the MQTT worker; useful for `next build` and unit tests. */
   ZENSTIER_DISABLE_WORKER: z
     .union([z.literal("1"), z.literal("true")])
@@ -110,3 +141,8 @@ export const isProduction = env.NODE_ENV === "production";
 /** The AI console is only offered when a provider is actually configured. */
 export const isAiConfigured = Boolean(env.AI_API_KEY);
 export const isDevelopment = env.NODE_ENV === "development";
+
+/** SSO is offered only when the provider is fully configured. */
+export const isOidcConfigured = Boolean(
+  env.OIDC_ISSUER && env.OIDC_CLIENT_ID && env.OIDC_CLIENT_SECRET,
+);

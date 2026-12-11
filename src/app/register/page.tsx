@@ -1,7 +1,7 @@
 import { connection } from "next/server"
 
 import { LoginForm } from "@/components/login-form"
-import { env } from "@/server/config/env"
+import { env, isOidcConfigured } from "@/server/config/env"
 
 export default async function RegisterPage() {
   // See login/page.tsx: nonce injection requires dynamic rendering.
@@ -12,6 +12,7 @@ export default async function RegisterPage() {
       <div className="w-full max-w-sm md:max-w-3xl">
         <LoginForm
           mode="register"
+          sso={isOidcConfigured ? { name: env.OIDC_NAME } : undefined}
           notice={
             env.ALLOW_PUBLIC_REGISTRATION
               ? undefined

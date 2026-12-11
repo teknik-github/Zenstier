@@ -191,6 +191,34 @@ Admin and Operator receive it by default.
 > ship an additive SQL migration the way
 > `prisma/migrations/*_grant_ai_use_to_system_roles` does.
 
+## Optional: single sign-on (OIDC)
+
+Any OpenID Connect provider: Keycloak, Authentik, Google, Entra ID, Okta.
+Register `<dashboard URL>/api/auth/callback/oidc` as the redirect URI, then
+add to `.env` and restart:
+
+```bash
+OIDC_ISSUER=https://sso.example.com/realms/main
+OIDC_CLIENT_ID=zenstier
+OIDC_CLIENT_SECRET=...
+OIDC_NAME="Company SSO"        # button label
+```
+
+Who may sign in:
+
+- An identity already linked to an account always can.
+- Otherwise the provider's email must be verified (`email_verified: true`).
+  A verified address that matches an existing account links to it. Set
+  `OIDC_TRUST_EMAIL=true` for providers that never send the claim (Entra ID),
+  but only if the provider controls its users' addresses.
+- A new address needs the same authorisation as the sign-up form (public
+  sign-up, or a pending invite for that address), unless
+  `OIDC_AUTO_PROVISION=true`. Use that only for a provider whose every user
+  should have access, never a public one like Google.
+
+Zenstier's TOTP is not asked for on SSO logins: enforce MFA at the provider.
+Provider tokens are not stored, only the account link.
+
 ## Optional: alert delivery
 
 Alerts are recorded regardless; these just decide where they are *sent*.
