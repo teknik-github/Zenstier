@@ -8,6 +8,10 @@ import { publishCommand } from "@/server/infrastructure/mqtt/publisher";
 import { checkCommandRateLimit } from "@/server/infrastructure/ratelimit/ratelimit";
 import { PROTOCOL_VERSION, topics } from "@/lib/protocol";
 import type { DispatchCommandInput } from "./command.schema";
+import {
+  assertCommandAllowed,
+  holdIfApprovalRequired,
+} from "@/server/modules/approvals/approval.gate";
 
 const log = logger.child({ module: "commands" });
 
@@ -31,6 +35,11 @@ export interface DispatchOutcome {
   batchId: string;
   dispatched: { deviceId: string; commandId: string }[];
   skipped: { deviceId: string; reason: string }[];
+  /**
+   * Set when the team's approval policy held the command. Nothing was
+   * published: `dispatched` is empty and `batchId` is "".
+   */
+  approval?: { requestId: string; expiresAt: string; reasons: string[] };
 }
 
 /** Where a dispatch came from, when it was not the dashboard. */
@@ -39,6 +48,15 @@ export interface DispatchOrigin {
   apiTokenId?: string;
   /** Set when the command is a saved script; the audit row names it. */
   script?: DispatchScriptRef;
+  /** The requester's justification, shown to approvers if the command is held. */
+  reason?: string;
+  /**
+   * Server-internal: set only by the approval service when replaying an
+   * approved request, so the replay does not hold itself again.
+   */
+  approved?: { requestId: string; approverId: string };
+  /** Server-internal: set by the worker's scheduler, which bypasses approval. */
+  scheduleId?: string;
 }
 
 /** The script version a dispatch ran, as recorded in the audit metadata. */
@@ -57,6 +75,10 @@ export async function dispatchCommand(
   input: DispatchCommandInput,
   origin: DispatchOrigin = {},
 ): Promise<DispatchOutcome> {
+  // Role allowlists bind every caller: the console, API tokens (as their
+  // creator), schedules, and approved requests (still the requester's command).
+  await assertCommandAllowed(userId, teamId, input.command);
+
   // The group id travels to the broker as a topic, not through a team-scoped
   // query, so it must be checked here. Without this, a caller could pass
   // their own device ids (which pass the target check below) alongside
@@ -90,6 +112,20 @@ export async function dispatchCommand(
 
   if (targets.length === 0) {
     throw new Error("No matching devices in this team");
+  }
+
+  // Four-eyes gate, before the online and rate-limit checks: the request is
+  // re-validated in full when it is approved. Approved replays and schedules
+  // skip it (see the approvals module for why schedules may).
+  if (!origin.approved && !origin.scheduleId) {
+    const held = await holdIfApprovalRequired(
+      userId,
+      teamId,
+      input,
+      targets.map((t) => t.deviceId),
+      origin,
+    );
+    if (held) return { batchId: "", dispatched: [], skipped: [], approval: held };
   }
 
   const skipped: { deviceId: string; reason: string }[] = [];
@@ -187,6 +223,12 @@ export async function dispatchCommand(
           deviceIds: finalTargets.map((t) => t.deviceId),
           ...(origin.apiTokenId ? { via: "api", apiTokenId: origin.apiTokenId } : {}),
           ...(origin.script ? { script: { ...origin.script } } : {}),
+          ...(origin.approved
+            ? {
+                approvalRequestId: origin.approved.requestId,
+                approvedBy: origin.approved.approverId,
+              }
+            : {}),
         },
       },
     }),

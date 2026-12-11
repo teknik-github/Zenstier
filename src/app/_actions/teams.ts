@@ -21,6 +21,7 @@ import {
   leaveTeam,
 } from "@/server/modules/teams/team.service";
 import { PERMISSIONS } from "@/server/modules/teams/permissions";
+import { parsePatternList } from "@/server/modules/approvals/policy";
 
 export interface ActionState {
   ok?: boolean;
@@ -157,6 +158,26 @@ export async function updateRolePermissionsAction(
   try {
     await updateRole(ctx.user.id, ctx.role.rank, ctx.team.id, roleId, {
       permissions,
+    });
+    revalidatePath("/dashboard/team/roles");
+    return { ok: true };
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+/** Sets a role's command allowlist from one-pattern-per-line text. */
+export async function updateRoleAllowlistAction(
+  roleId: string,
+  raw: string,
+): Promise<ActionState> {
+  const ctx = await requirePermission("team:manage_roles");
+  if (typeof roleId !== "string" || typeof raw !== "string" || raw.length > 20_000) {
+    return { error: "Invalid input" };
+  }
+  try {
+    await updateRole(ctx.user.id, ctx.role.rank, ctx.team.id, roleId, {
+      commandAllowlist: parsePatternList(raw),
     });
     revalidatePath("/dashboard/team/roles");
     return { ok: true };

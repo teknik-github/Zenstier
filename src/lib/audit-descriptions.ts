@@ -92,6 +92,11 @@ const ACTION_LABELS: Record<string, string> = {
   SCRIPT_UPDATED: "Script updated",
   SCRIPT_ARCHIVED: "Script archived",
   SCRIPT_RESTORED: "Script restored",
+  COMMAND_APPROVAL_REQUESTED: "Approval requested",
+  COMMAND_APPROVAL_APPROVED: "Command approved",
+  COMMAND_APPROVAL_REJECTED: "Command rejected",
+  COMMAND_APPROVAL_EXPIRED: "Approval expired",
+  COMMAND_APPROVAL_CANCELLED: "Approval request cancelled",
 };
 
 /** "script deploy v3 (env=prod)" for a dispatch that ran a saved script. */
@@ -154,12 +159,32 @@ export function auditDetail(entry: AuditEntryLike): string {
       if (command) {
         const shortened =
           command.length > 60 ? `${command.slice(0, 60)}…` : command;
-        const via = m.via === "api" ? " · via API" : "";
+        const via =
+          (m.via === "api" ? " · via API" : "") +
+          (typeof m.approvalRequestId === "string" ? " · approved" : "");
         return targets
           ? `${shortened} · ${targets} device${targets === 1 ? "" : "s"}${via}`
           : `${shortened}${via}`;
       }
       return "a command";
+    }
+
+    case "COMMAND_APPROVAL_REQUESTED":
+    case "COMMAND_APPROVAL_APPROVED":
+    case "COMMAND_APPROVAL_REJECTED":
+    case "COMMAND_APPROVAL_EXPIRED":
+    case "COMMAND_APPROVAL_CANCELLED": {
+      const command = str(m.command);
+      const shortened =
+        command && command.length > 60 ? `${command.slice(0, 60)}…` : command;
+      const targets = Array.isArray(m.deviceIds) ? m.deviceIds.length : 0;
+      const parts = [
+        shortened ?? "a command",
+        targets ? `${targets} device${targets === 1 ? "" : "s"}` : null,
+        str(m.note) ? `“${str(m.note)}”` : null,
+        m.via === "api" ? "via API" : null,
+      ];
+      return parts.filter(Boolean).join(" · ");
     }
 
     case "COMMAND_RATE_LIMITED": {

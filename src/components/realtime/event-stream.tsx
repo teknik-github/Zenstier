@@ -36,6 +36,13 @@ export interface DeviceFactsSummary {
   securityUpdates: number;
 }
 
+export interface ApprovalUpdate {
+  status: Extract<SseEvent, { type: "approval.updated" }>["status"];
+  batchId: string | null;
+  dispatched: { deviceId: string; commandId: string }[];
+  error: string | null;
+}
+
 interface StreamState {
   status: Record<string, { status: "ONLINE" | "OFFLINE"; lastSeenAt: string | null }>;
   metrics: Record<string, DeviceMetrics>;
@@ -44,6 +51,8 @@ interface StreamState {
   /** Latest status per file transfer id. */
   transfers: Record<string, string>;
   runs: Record<string, CommandRun>;
+  /** Latest state per approval request id, as decisions land. */
+  approvals: Record<string, ApprovalUpdate>;
   connected: boolean;
 }
 
@@ -57,6 +66,7 @@ const initialState: StreamState = {
   facts: {},
   transfers: {},
   runs: {},
+  approvals: {},
   connected: false,
 };
 
@@ -109,6 +119,26 @@ function reducer(state: StreamState, action: Action): StreamState {
           },
         },
       };
+
+    case "approval.updated": {
+      // A decision is final: a late or replayed PENDING must not reopen it.
+      const existing = state.approvals[event.requestId];
+      if (existing && existing.status !== "PENDING" && event.status === "PENDING") {
+        return state;
+      }
+      return {
+        ...state,
+        approvals: {
+          ...state.approvals,
+          [event.requestId]: {
+            status: event.status,
+            batchId: event.batchId,
+            dispatched: event.dispatched,
+            error: event.error,
+          },
+        },
+      };
+    }
 
     case "transfer.updated":
       return {
@@ -236,6 +266,7 @@ export function EventStreamProvider({
       "device.metrics",
       "device.facts",
       "transfer.updated",
+      "approval.updated",
       "command.accepted",
       "command.chunk",
       "command.result",

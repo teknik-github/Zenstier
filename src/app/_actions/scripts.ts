@@ -121,6 +121,8 @@ export interface RunScriptResult {
   batchId?: string;
   dispatched: { deviceId: string; commandId: string }[];
   skipped: { deviceId: string; reason: string }[];
+  /** Set when the team's approval policy held the run; nothing was sent. */
+  approval?: { requestId: string; expiresAt: string; reasons: string[] };
 }
 
 /**

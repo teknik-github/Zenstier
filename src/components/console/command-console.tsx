@@ -7,7 +7,10 @@ import { Button } from "@/components/ui/button"
 import { runCommandAction } from "@/app/_actions/commands"
 import { runScriptAction } from "@/app/_actions/scripts"
 import { parseKeyValues, tokenizeArgs } from "@/lib/scripts"
-import { useEventStream } from "@/components/realtime/event-stream"
+import {
+  useEventStream,
+  type ApprovalUpdate,
+} from "@/components/realtime/event-stream"
 import type { DeviceRow } from "@/components/devices/device-manager"
 import { ChevronDownIcon, CheckIcon, TrashIcon } from "lucide-react"
 
@@ -19,6 +22,8 @@ interface Entry {
   targets: { deviceId: string; name: string; commandId: string }[]
   error?: string
   skipped: { deviceId: string; reason: string }[]
+  /** Set when the team's approval policy held the command. */
+  approval?: { requestId: string; expiresAt: string; reasons: string[] }
 }
 
 const BANNER = [
@@ -68,7 +73,7 @@ export function CommandConsole({
   canExecute: boolean
   scripts?: ConsoleScript[]
 }) {
-  const { status: liveStatus, runs } = useEventStream()
+  const { status: liveStatus, runs, approvals } = useEventStream()
   // null means the operator has not chosen yet, so a lone online device can be
   // preselected by derivation rather than by an effect writing state.
   const [chosen, setChosen] = React.useState<string[] | null>(null)
@@ -121,7 +126,7 @@ export function CommandConsole({
   React.useEffect(() => {
     const el = scrollRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [entries, runs, notes])
+  }, [entries, runs, notes, approvals])
 
   const nameOf = React.useCallback(
     (deviceId: string) =>
@@ -307,6 +312,7 @@ export function CommandConsole({
         })),
         error: result.error,
         skipped: result.skipped,
+        approval: result.approval,
       },
     ])
   }
@@ -528,7 +534,23 @@ export function CommandConsole({
                 </div>
               ))}
 
-              {entry.targets.map((target) => {
+              {entry.approval && (
+                <ApprovalStatusLine
+                  approval={entry.approval}
+                  update={approvals[entry.approval.requestId]}
+                />
+              )}
+
+              {(entry.approval
+                ? (approvals[entry.approval.requestId]?.dispatched ?? []).map(
+                    (d) => ({
+                      deviceId: d.deviceId,
+                      name: nameOf(d.deviceId),
+                      commandId: d.commandId,
+                    }),
+                  )
+                : entry.targets
+              ).map((target, _i, targets) => {
                 const run = runs[target.commandId]
                 const text = run?.lines.map((l) => l.data).join("") ?? ""
                 const failed =
@@ -537,7 +559,7 @@ export function CommandConsole({
 
                 return (
                   <div key={target.commandId} className="mt-1">
-                    {entry.targets.length > 1 && (
+                    {targets.length > 1 && (
                       <div className="text-cyan-400">── {target.name}</div>
                     )}
                     {text && (
@@ -615,4 +637,46 @@ export function CommandConsole({
       </p>
     </div>
   )
+}
+
+function ApprovalStatusLine({
+  approval,
+  update,
+}: {
+  approval: { requestId: string; expiresAt: string; reasons: string[] }
+  update: ApprovalUpdate | undefined
+}) {
+  const status = update?.status ?? "PENDING"
+  if (status === "PENDING") {
+    const until = new Date(approval.expiresAt).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+    return (
+      <div className="text-amber-400">
+        <div>
+          <span className="animate-pulse">⧗</span> waiting for approval: nothing
+          has run yet
+        </div>
+        {approval.reasons.map((r) => (
+          <div key={r} className="text-zinc-500">
+            {"  "}reason: {r}
+          </div>
+        ))}
+        <div className="text-zinc-500">
+          {"  "}another member can approve it under Approvals until {until}
+        </div>
+      </div>
+    )
+  }
+  if (status === "APPROVED") {
+    return <div className="text-emerald-400">approved, dispatching</div>
+  }
+  const label: Record<string, string> = {
+    REJECTED: "rejected: the command was not run",
+    EXPIRED: "expired without a decision: the command was not run",
+    CANCELLED: "cancelled: the command was not run",
+    FAILED: `approved, but not dispatched${update?.error ? `: ${update.error}` : ""}`,
+  }
+  return <div className="text-red-400">{label[status] ?? status.toLowerCase()}</div>
 }

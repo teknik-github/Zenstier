@@ -387,6 +387,26 @@ function RunOutput({
   runs: ReturnType<typeof useEventStream>["runs"];
   nameOf: (deviceId: string) => string;
 }) {
+  if (result.approval) {
+    return (
+      <div className="space-y-1 text-sm">
+        <p className="font-medium text-amber-600 dark:text-amber-400">
+          Waiting for approval: nothing has run yet.
+        </p>
+        {result.approval.reasons.map((r) => (
+          <p key={r} className="text-muted-foreground">
+            Reason: {r}
+          </p>
+        ))}
+        <p className="text-muted-foreground">
+          Another member can approve it under Approvals until{" "}
+          {new Date(result.approval.expiresAt).toLocaleTimeString()}. Output then
+          appears in the command history.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-2">
       <p className="text-sm text-muted-foreground">

@@ -131,6 +131,13 @@ async function reap() {
     log.error("terminal reaper failed", { error: String(err) }),
   );
 
+  const { expireApprovalRequests } = await import(
+    "@/server/modules/approvals/approval.service"
+  );
+  await expireApprovalRequests().catch((err) =>
+    log.error("approval expiry failed", { error: String(err) }),
+  );
+
   // Fail commands whose agent never reported back.
   const overdue = await prisma.command.findMany({
     where: {

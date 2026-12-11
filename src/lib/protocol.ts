@@ -377,4 +377,14 @@ export type SseEvent =
     }
   | { type: "terminal.output"; sessionId: string; seq: number; data: string }
   | { type: "terminal.exit"; sessionId: string; code: number | null; reason: string }
+  | {
+      /** An approval request was created or decided. Sent on the team channel. */
+      type: "approval.updated";
+      requestId: string;
+      status: "PENDING" | "APPROVED" | "REJECTED" | "EXPIRED" | "CANCELLED" | "FAILED";
+      /** Set once approved: the dispatched commands, so a console can follow them. */
+      batchId: string | null;
+      dispatched: { deviceId: string; commandId: string }[];
+      error: string | null;
+    }
   | { type: "ping"; ts: string };

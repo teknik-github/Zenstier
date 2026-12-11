@@ -215,7 +215,13 @@ export function AiConsole({
         e.id === entryId
           ? {
               ...e,
-              error: result.error,
+              // Held commands run later, if at all; the Approvals page and
+              // the main console follow them.
+              error:
+                result.error ??
+                (result.approval
+                  ? "held for approval: nothing has run yet. Another member can approve it under Approvals."
+                  : undefined),
               runs: result.dispatched.map((d) => ({
                 commandId: d.commandId,
                 deviceId: d.deviceId,

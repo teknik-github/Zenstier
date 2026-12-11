@@ -35,6 +35,7 @@ import {
   CodeIcon,
   ListChecksIcon,
   FileCodeIcon,
+  StampIcon,
 } from "lucide-react"
 
 const navMain = [
@@ -54,6 +55,12 @@ const navMain = [
     title: "Console",
     url: "/dashboard/console",
     icon: <TerminalIcon />,
+    permission: "command:read",
+  },
+  {
+    title: "Approvals",
+    url: "/dashboard/approvals",
+    icon: <StampIcon />,
     permission: "command:read",
   },
   {
@@ -156,19 +163,26 @@ export function AppSidebar({
   team,
   teams,
   permissions,
+  pendingApprovals = 0,
   ...props
 }: React.ComponentProps<typeof Sidebar> & {
   user: { name: string; email: string; avatar: string }
   team: { id: string; name: string; slug: string; isPersonal: boolean }
   teams: TeamOption[]
   permissions: string[]
+  /** Requests this member could decide; shown as a badge on Approvals. */
+  pendingApprovals?: number
 }) {
   const granted = new Set(permissions)
   // Nav mirrors the permission model: a link is only shown when the member
   // can actually use the page behind it.
-  const visibleMain = navMain.filter(
-    (item) => !item.permission || granted.has(item.permission),
-  )
+  const visibleMain = navMain
+    .filter((item) => !item.permission || granted.has(item.permission))
+    .map((item) =>
+      item.url === "/dashboard/approvals" && pendingApprovals > 0
+        ? { ...item, badge: pendingApprovals }
+        : item,
+    )
   const visibleDocs = documents.filter(
     (item) => !item.permission || granted.has(item.permission),
   )

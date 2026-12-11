@@ -11,6 +11,11 @@ import {
   nextRun,
   setScheduleStatus,
 } from "@/server/modules/schedules/schedule.service";
+import {
+  ApprovalError,
+  assertSchedulable,
+} from "@/server/modules/approvals/approval.service";
+import { prisma } from "@/server/infrastructure/db/prisma";
 
 export interface ScheduleActionState {
   ok?: boolean;
@@ -20,6 +25,7 @@ export interface ScheduleActionState {
 
 function fail(err: unknown): ScheduleActionState {
   if (err instanceof ScheduleError) return { error: err.message };
+  if (err instanceof ApprovalError) return { error: err.message };
   if (err instanceof Error && err.name === "ForbiddenError") {
     return { error: "You do not have permission to do that" };
   }
@@ -62,6 +68,14 @@ export async function createScheduleAction(
   }
 
   try {
+    // Scheduled runs skip the approval gate, so the gate applies here instead.
+    await assertSchedulable(
+      ctx.user.id,
+      ctx.team.id,
+      ctx.can("command:approve"),
+      parsed.data.command,
+      parsed.data,
+    );
     await createSchedule(ctx.user.id, ctx.team.id, parsed.data);
     revalidatePath("/dashboard/schedules");
     return { ok: true };
@@ -76,6 +90,23 @@ export async function toggleScheduleAction(
 ): Promise<ScheduleActionState> {
   const ctx = await requirePermission("command:execute");
   try {
+    if (active) {
+      // Resuming is scheduling again: a schedule paused before the policy
+      // tightened must not come back past it.
+      const schedule = await prisma.schedule.findFirst({
+        where: { id: scheduleId, teamId: ctx.team.id },
+        select: { command: true, groupId: true, deviceIds: true },
+      });
+      if (schedule) {
+        await assertSchedulable(
+          ctx.user.id,
+          ctx.team.id,
+          ctx.can("command:approve"),
+          schedule.command,
+          schedule,
+        );
+      }
+    }
     await setScheduleStatus(
       ctx.user.id,
       ctx.team.id,

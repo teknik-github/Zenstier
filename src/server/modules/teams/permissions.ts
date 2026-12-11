@@ -17,6 +17,7 @@ export const PERMISSIONS = [
   // Execution
   "command:read",
   "command:execute",
+  "command:approve",
   "file:transfer",
   "device:update_agent",
   "terminal:open",
@@ -100,6 +101,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     group: "Commands",
     label: "Run commands",
     description: "Execute shell commands as root on team devices.",
+    sensitive: true,
+  },
+  {
+    key: "command:approve",
+    group: "Commands",
+    label: "Approve commands",
+    description:
+      "Approve or reject commands held by the team's approval policy. Nobody can approve their own request.",
     sensitive: true,
   },
   {

@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { AuditAction } from "@/generated/prisma/enums";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
+import { validatePatternList } from "@/server/modules/approvals/policy";
 import {
   OWNER_ROLE,
   SYSTEM_ROLES,
@@ -185,7 +186,14 @@ export async function updateRole(
   actorRank: number,
   teamId: string,
   roleId: string,
-  input: { name?: string; description?: string; permissions?: string[]; rank?: number },
+  input: {
+    name?: string;
+    description?: string;
+    permissions?: string[];
+    rank?: number;
+    /** Glob patterns; empty clears the restriction. */
+    commandAllowlist?: string[];
+  },
 ) {
   const role = await prisma.role.findFirst({ where: { id: roleId, teamId } });
   if (!role) throw new TeamError("Role not found");
@@ -213,6 +221,10 @@ export async function updateRole(
   const permissions = input.permissions
     ? validatePermissions(input.permissions)
     : undefined;
+  if (input.commandAllowlist) {
+    const invalid = validatePatternList(input.commandAllowlist);
+    if (invalid) throw new TeamError(invalid);
+  }
 
   const updated = await prisma.role.update({
     where: { id: roleId },
@@ -223,6 +235,9 @@ export async function updateRole(
         : {}),
       ...(permissions ? { permissions } : {}),
       ...(input.rank !== undefined ? { rank: input.rank } : {}),
+      ...(input.commandAllowlist
+        ? { commandAllowlist: input.commandAllowlist }
+        : {}),
     },
   });
 
@@ -233,7 +248,13 @@ export async function updateRole(
       action: AuditAction.TEAM_ROLE_UPDATED,
       targetType: "role",
       targetId: roleId,
-      metadata: { name: updated.name, permissions: updated.permissions },
+      metadata: {
+        name: updated.name,
+        permissions: updated.permissions,
+        ...(input.commandAllowlist
+          ? { commandAllowlist: updated.commandAllowlist }
+          : {}),
+      },
     },
   });
   return updated;

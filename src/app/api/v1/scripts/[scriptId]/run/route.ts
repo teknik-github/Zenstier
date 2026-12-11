@@ -78,8 +78,33 @@ export async function POST(
     }
 
     const { outcome, script } = result;
+    // Same shape as POST /api/v1/commands when the approval policy holds it.
+    if (outcome.approval) {
+      return Response.json(
+        {
+          status: "pending_approval",
+          approvalRequestId: outcome.approval.requestId,
+          expiresAt: outcome.approval.expiresAt,
+          reasons: outcome.approval.reasons,
+          batchId: null,
+          dispatched: [],
+          skipped: [],
+          script,
+        },
+        {
+          status: 202,
+          headers: { Location: `/api/v1/approvals/${outcome.approval.requestId}` },
+        },
+      );
+    }
     return Response.json(
-      { ...outcome, script },
+      {
+        status: "dispatched",
+        batchId: outcome.batchId,
+        dispatched: outcome.dispatched,
+        skipped: outcome.skipped,
+        script,
+      },
       { status: 202, headers: { Location: `/api/v1/batches/${outcome.batchId}` } },
     );
   } catch (err) {

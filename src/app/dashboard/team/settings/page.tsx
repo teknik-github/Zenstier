@@ -3,17 +3,27 @@ import { prisma } from "@/server/infrastructure/db/prisma";
 import { TeamSettings } from "@/components/teams/team-settings";
 import { AuditSinks } from "@/components/teams/audit-sinks";
 import { listSinks } from "@/server/modules/audit/audit-sink.service";
+import { ApprovalPolicySettings } from "@/components/approvals/approval-policy-settings";
+import { getApprovalPolicy } from "@/server/modules/approvals/approval.service";
 
 export default async function TeamSettingsPage() {
   const ctx = await requirePermissionPage("team:read");
   const canManageSettings = ctx.can("team:manage_settings");
 
-  const [deviceCount, memberCount, sinks] = await Promise.all([
-    prisma.device.count({ where: { teamId: ctx.team.id } }),
-    prisma.teamMember.count({ where: { teamId: ctx.team.id } }),
-    // Endpoint URLs can embed collector tokens, so only settings managers see them.
-    canManageSettings ? listSinks(ctx.team.id) : Promise.resolve([]),
-  ]);
+  const [deviceCount, memberCount, sinks, approvalPolicy, approverCount] =
+    await Promise.all([
+      prisma.device.count({ where: { teamId: ctx.team.id } }),
+      prisma.teamMember.count({ where: { teamId: ctx.team.id } }),
+      // Endpoint URLs can embed collector tokens, so only settings managers see them.
+      canManageSettings ? listSinks(ctx.team.id) : Promise.resolve([]),
+      getApprovalPolicy(ctx.team.id),
+      prisma.teamMember.count({
+        where: {
+          teamId: ctx.team.id,
+          role: { permissions: { has: "command:approve" } },
+        },
+      }),
+    ]);
 
   return (
     <div className="flex flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
@@ -26,6 +36,11 @@ export default async function TeamSettingsPage() {
         memberCount={memberCount}
         canManageSettings={canManageSettings}
       >
+        <ApprovalPolicySettings
+          policy={approvalPolicy}
+          approverCount={approverCount}
+          canManage={canManageSettings}
+        />
         {canManageSettings && (
           <AuditSinks
             sinks={sinks.map((s) => ({

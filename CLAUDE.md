@@ -35,9 +35,11 @@ make -C agent test           # Go tests (also vet, tidy), all run in Docker; no 
 pnpm dynsec:verify     # broker ACL isolation + live revocation
 pnpm rbac:verify       # privilege escalation + team isolation
 pnpm ssrf:verify       # webhook URL guard
+pnpm approvals:verify  # four-eyes gate, self-approval, expiry, role allowlists
 pnpm dynsec:reconcile  # broker/DB drift (--fix removes orphaned credentials)
 node --experimental-strip-types src/server/modules/auth/totp.test.mjs   # RFC 6238 vectors
 node --experimental-strip-types src/lib/scripts.test.mjs                # saved-script quoting/wrapper, runs real sh/bash
+node --experimental-strip-types src/server/modules/approvals/policy.test.mjs   # allowlist/approval globs
 ```
 
 `dynsec:seed` reconciles role ACLs on an existing broker (`createRole` alone is a no-op for roles that exist), so new topics only need adding to `roles.ts`. Run `dynsec:verify` and `rbac:verify` after touching `infra/mosquitto/`, `server/infrastructure/mqtt/`, or the permission model. `e2e:*` scripts exercise dispatch, broadcast and revocation end to end. `./scripts/spawn-test-device.sh <name> [owner-email]` enrolls a Docker container as a throwaway device.
@@ -81,6 +83,7 @@ The MQTT contract is defined twice: `src/lib/protocol.ts` (zod) and `agent/inter
 - All data is team-owned. Every query must be scoped by `ctx.team.id`, and ids from the client (e.g. SSE `?devices=`) must be re-resolved against the team.
 - Permissions are slugs in `modules/teams/permissions.ts`. Role rank is the authority rule: a member may only act on roles and members ranked below them, and `team.service.ts` enforces this. Adding a permission does not grant it to existing seeded roles, so ship an additive SQL migration as `prisma/migrations/*_grant_ai_use_to_system_roles` does.
 - The login brute-force limit lives in the Auth.js `authorize()` callback in `src/auth.ts` and fails closed when Redis is down.
+- Four-eyes approval (`modules/approvals/`): `dispatchCommand` enforces the requester's role `commandAllowlist` for every caller, then, unless `origin.approved` or `origin.scheduleId` is set, holds policy-matching commands as a `CommandApprovalRequest` and returns `outcome.approval` without publishing. Only `approval.service.ts` sets `origin.approved`, after claiming the request PENDING→APPROVED. Schedules bypass the gate, so `assertSchedulable` gates creating and resuming them instead. New dispatch paths must go through `dispatchCommand` to be covered.
 
 ### Broker security (Mosquitto Dynamic Security)
 

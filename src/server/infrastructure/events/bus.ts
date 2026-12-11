@@ -11,6 +11,8 @@ export const deviceChannel = (deviceId: string) => `zenstier:dev:${deviceId}`;
 export const CONTROL_CHANNEL = "zenstier:control";
 /** One terminal session's output; only its owner's stream subscribes. */
 export const terminalChannel = (sessionId: string) => `zenstier:pty:${sessionId}`;
+/** Team-wide events that belong to no single device (approval requests). */
+export const teamChannel = (teamId: string) => `zenstier:team:${teamId}`;
 
 interface BusCore {
   sub: Redis;

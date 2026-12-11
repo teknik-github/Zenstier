@@ -258,9 +258,12 @@ curl -H "Authorization: Bearer $ZENSTIER_TOKEN" ${baseUrl}/api/v1/batches/<batch
             <code>GET /api/v1/devices/&#123;deviceId&#125;</code>,{" "}
             <code>POST /api/v1/commands</code> (body: <code>command</code>,{" "}
             <code>deviceIds</code> or <code>groupId</code>, optional{" "}
-            <code>timeoutMs</code>, <code>broadcast</code>),{" "}
+            <code>timeoutMs</code>, <code>broadcast</code>, <code>reason</code>),{" "}
             <code>GET /api/v1/commands/&#123;commandId&#125;</code>,{" "}
             <code>GET /api/v1/batches/&#123;batchId&#125;</code>,{" "}
+            <code>GET /api/v1/approvals/&#123;requestId&#125;</code> (when the
+            team&apos;s approval policy holds a command, the dispatch returns{" "}
+            <code>status: &quot;pending_approval&quot;</code>),{" "}
             <code>GET /api/v1/audit</code> (optional <code>since</code>,{" "}
             <code>until</code>, <code>action</code>, <code>actor</code>,{" "}
             <code>order</code>, <code>limit</code>; follow{" "}
