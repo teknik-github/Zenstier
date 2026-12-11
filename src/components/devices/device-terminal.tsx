@@ -16,6 +16,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { closeTerminalAction, openTerminalAction } from "@/app/_actions/terminal";
+import {
+  ApprovalHeldNotice,
+  type HeldRequest,
+} from "@/components/approvals/approval-held-notice";
+import { TERMINAL_GRANT_MINUTES } from "@/server/modules/approvals/request-payload";
 
 export interface TerminalRow {
   id: string;
@@ -59,12 +64,18 @@ export function DeviceTerminal({
   idleMinutes,
   sessions,
   canAudit,
+  approval,
 }: {
   deviceId: string;
   online: boolean;
   idleMinutes: number;
   sessions: TerminalRow[];
   canAudit: boolean;
+  /**
+   * The caller's terminal request on this device under the approval policy:
+   * one waiting for a decision, or an approved grant not yet spent.
+   */
+  approval?: { pending: HeldRequest | null; grantUntil: string | null };
 }) {
   const router = useRouter();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -76,6 +87,8 @@ export function DeviceTerminal({
   const [phase, setPhase] = useState<Phase>("idle");
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [held, setHeld] = useState<HeldRequest | null>(approval?.pending ?? null);
+  const [grantSpent, setGrantSpent] = useState(false);
   const [closing, startClosing] = useTransition();
 
   // Keystrokes are batched briefly and sent strictly in order: a fast typist
@@ -206,6 +219,14 @@ export function DeviceTerminal({
       setPhase("idle");
       return;
     }
+    if ("approval" in res) {
+      // Held: a second member must grant access before a shell opens.
+      setHeld(res.approval);
+      setPhase("idle");
+      return;
+    }
+    setHeld(null);
+    setGrantSpent(true);
     await attach(res.sessionId);
     router.refresh();
   }
@@ -260,6 +281,30 @@ export function DeviceTerminal({
         </span>
       </div>
       {!online && <p className="text-sm text-muted-foreground">The device is offline.</p>}
+      {held ? (
+        <ApprovalHeldNotice
+          held={held}
+          what="Opening a terminal"
+          approved={
+            <p className="text-emerald-600">
+              Approved: open the terminal now. The approval covers one session and lapses after{" "}
+              {TERMINAL_GRANT_MINUTES} minutes.
+            </p>
+          }
+        />
+      ) : (
+        approval?.grantUntil &&
+        !grantSpent && (
+          <p role="status" className="text-sm text-emerald-600">
+            Access approved until{" "}
+            {new Date(approval.grantUntil).toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+            : open the terminal now. The approval covers one session.
+          </p>
+        )
+      )}
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}

@@ -10,6 +10,7 @@ import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
 import { publishCommand } from "@/server/infrastructure/mqtt/publisher";
 import { PROTOCOL_VERSION, topics } from "@/lib/protocol";
+import { holdAgentUpdateIfRequired } from "@/server/modules/approvals/agent-update.gate";
 
 const log = logger.child({ module: "agent-update" });
 
@@ -81,11 +82,19 @@ export async function openReleaseBinary(arch: string) {
   return { stream: createReadStream(binaryPath(arch)), size: release.size };
 }
 
-/** Sends update_agent to one team device. */
+/**
+ * Sends update_agent to one team device, unless the approval policy holds it.
+ * `approvedRequestId` is server-internal: only the approval service sets it.
+ */
 export async function requestAgentUpdate(
   actor: { userId: string; teamId: string },
   publicDeviceId: string,
+  opts: { approvedRequestId?: string } = {},
 ) {
+  if (!opts.approvedRequestId) {
+    const held = await holdAgentUpdateIfRequired(actor, publicDeviceId);
+    if (held) return { approval: held };
+  }
   const device = await prisma.device.findFirst({
     where: { teamId: actor.teamId, deviceId: publicDeviceId },
     select: { id: true, deviceId: true, status: true, arch: true, agentVersion: true },

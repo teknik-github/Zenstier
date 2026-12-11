@@ -9,6 +9,7 @@ import {
 } from "@/server/modules/tokens/token.service";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
+import type { HeldForApproval } from "@/server/modules/approvals/approval.gate";
 
 const log = logger.child({ module: "device-actions" });
 
@@ -120,7 +121,7 @@ export async function refreshFactsAction(
 export async function pullFileAction(
   deviceId: string,
   remotePath: string,
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; approval?: HeldForApproval }> {
   const ctx = await requirePermission("file:transfer");
   const parsed = z
     .object({ deviceId: z.string().min(1).max(128), remotePath: z.string().min(1).max(4096) })
@@ -131,8 +132,8 @@ export async function pullFileAction(
     "@/server/modules/transfers/transfer.service"
   );
   try {
-    await startPull({ userId: ctx.user.id, teamId: ctx.team.id }, parsed.data);
-    return { ok: true };
+    const res = await startPull({ userId: ctx.user.id, teamId: ctx.team.id }, parsed.data);
+    return "approval" in res ? { ok: true, approval: res.approval } : { ok: true };
   } catch (err) {
     if (err instanceof TransferError) return { ok: false, error: err.message };
     log.error("file pull failed", { error: String(err) });
@@ -143,7 +144,7 @@ export async function pullFileAction(
 /** Asks a device to install the newest signed agent release. */
 export async function updateAgentAction(
   deviceId: string,
-): Promise<{ ok: boolean; error?: string; version?: string }> {
+): Promise<{ ok: boolean; error?: string; version?: string; approval?: HeldForApproval }> {
   const ctx = await requirePermission("device:update_agent");
   const parsed = z.string().min(1).max(128).safeParse(deviceId);
   if (!parsed.success) return { ok: false, error: "Invalid device" };
@@ -153,6 +154,7 @@ export async function updateAgentAction(
   );
   try {
     const res = await requestAgentUpdate({ userId: ctx.user.id, teamId: ctx.team.id }, parsed.data);
+    if ("approval" in res) return { ok: true, approval: res.approval };
     return { ok: true, version: res.version };
   } catch (err) {
     log.warn("agent update rejected", { error: String(err) });

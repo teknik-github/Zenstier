@@ -93,11 +93,31 @@ const ACTION_LABELS: Record<string, string> = {
   SCRIPT_ARCHIVED: "Script archived",
   SCRIPT_RESTORED: "Script restored",
   COMMAND_APPROVAL_REQUESTED: "Approval requested",
-  COMMAND_APPROVAL_APPROVED: "Command approved",
-  COMMAND_APPROVAL_REJECTED: "Command rejected",
+  COMMAND_APPROVAL_APPROVED: "Request approved",
+  COMMAND_APPROVAL_REJECTED: "Request rejected",
   COMMAND_APPROVAL_EXPIRED: "Approval expired",
   COMMAND_APPROVAL_CANCELLED: "Approval request cancelled",
+  APPROVAL_POLICY_UNREVIEWED: "Approval policy weakened without a second approver",
+  SCHEDULE_PAUSED_BY_POLICY: "Schedule paused by approval policy",
 };
+
+const APPROVAL_KIND_NAMES: Record<string, string> = {
+  TERMINAL: "terminal",
+  FILE_PUSH: "file push",
+  FILE_PULL: "file pull",
+  AGENT_UPDATE: "agent update",
+  POLICY_CHANGE: "policy change",
+};
+
+/** "CONDITIONAL → ALL" for an approval policy change, or null. */
+function policyChange(m: Record<string, unknown>): string | null {
+  const mode = (v: unknown) =>
+    v && typeof v === "object" ? str((v as Record<string, unknown>).mode) : null;
+  const before = mode(m.before);
+  const after = mode(m.after);
+  if (!before || !after) return null;
+  return before === after ? `approval policy (${after})` : `approval policy ${before} → ${after}`;
+}
 
 /** "script deploy v3 (env=prod)" for a dispatch that ran a saved script. */
 function scriptRun(value: unknown): string | null {
@@ -183,8 +203,9 @@ export function auditDetail(entry: AuditEntryLike): string {
       const shortened =
         command && command.length > 60 ? `${command.slice(0, 60)}…` : command;
       const targets = Array.isArray(m.deviceIds) ? m.deviceIds.length : 0;
+      const kind = typeof m.kind === "string" ? APPROVAL_KIND_NAMES[m.kind] : undefined;
       const parts = [
-        shortened ?? "a command",
+        kind ? `${kind}: ${shortened ?? "a request"}` : (shortened ?? "a command"),
         targets ? `${targets} device${targets === 1 ? "" : "s"}` : null,
         str(m.note) ? `“${str(m.note)}”` : null,
         m.via === "api" ? "via API" : null,
@@ -226,8 +247,23 @@ export function auditDetail(entry: AuditEntryLike): string {
     case "AGENT_UPDATE_REQUESTED":
       return `${str(m.from) ?? "?"} → ${str(m.to) ?? "?"}`;
 
+    case "TEAM_SETTINGS_UPDATED": {
+      const change = policyChange(m);
+      const approved = typeof m.approvalRequestId === "string" ? " · approved" : "";
+      return change ? `${change}${approved}` : (str(m.name) ?? "the team");
+    }
+
+    case "APPROVAL_POLICY_UNREVIEWED": {
+      const weakenings = Array.isArray(m.weakenings)
+        ? m.weakenings.filter((w): w is string => typeof w === "string")
+        : [];
+      return [policyChange(m) ?? "approval policy", ...weakenings].join(" · ");
+    }
+
+    case "SCHEDULE_PAUSED_BY_POLICY":
+      return str(m.name) ?? "a schedule";
+
     case "TEAM_CREATED":
-    case "TEAM_SETTINGS_UPDATED":
     case "TEAM_DELETED":
       return str(m.name) ?? "the team";
 

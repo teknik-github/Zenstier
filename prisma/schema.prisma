@@ -125,6 +125,8 @@ enum AuditAction {
   COMMAND_APPROVAL_REJECTED
   COMMAND_APPROVAL_EXPIRED
   COMMAND_APPROVAL_CANCELLED
+  APPROVAL_POLICY_UNREVIEWED
+  SCHEDULE_PAUSED_BY_POLICY
 }
 
 enum ScriptInterpreter {
@@ -152,6 +154,19 @@ enum ApprovalStatus {
   /// Approved, but the dispatch itself failed (devices offline, rate limit,
   /// requester lost access). Nothing ran.
   FAILED
+}
+
+/// What an approval request holds. COMMAND is a dispatch; the others are the
+/// paths that bypass `dispatchCommand` (see src/server/modules/approvals).
+enum ApprovalKind {
+  COMMAND
+  /// Just-in-time access: approval grants the requester one terminal.
+  TERMINAL
+  FILE_PUSH
+  FILE_PULL
+  AGENT_UPDATE
+  /// A change that weakens the approval policy itself.
+  POLICY_CHANGE
 }
 
 enum TransferDirection {
@@ -290,6 +305,9 @@ model Team {
   approvalDeviceThreshold Int?         @map("approval_device_threshold")
   /// How long a request waits for a decision before it expires.
   approvalTtlMinutes      Int          @default(60) @map("approval_ttl_minutes")
+  /// CONDITIONAL also holds terminals and file pushes, unless turned off.
+  approvalForTerminal     Boolean      @default(true) @map("approval_for_terminal")
+  approvalForFilePush     Boolean      @default(true) @map("approval_for_file_push")
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
@@ -960,7 +978,9 @@ model CommandApprovalRequest {
   id          String @id @default(cuid())
   teamId      String @map("team_id")
   requesterId String @map("requester_id")
+  kind        ApprovalKind @default(COMMAND)
 
+  /// The command, or for other kinds a one-line summary of the action.
   command           String
   /// Replayed as given: public device ids, or a group.
   deviceIds         String[] @default([]) @map("device_ids")
@@ -979,6 +999,14 @@ model CommandApprovalRequest {
   /// What the dispatch was beyond its command (saved script run, patch run),
   /// replayed on approval so history and post-patch refresh stay intact.
   dispatchOrigin    Json?    @map("dispatch_origin")
+  /// Kind-specific data for the non-COMMAND kinds (path, staged file, versions,
+  /// policy before/after). See approvals/request-payload.ts.
+  payload           Json?
+
+  /// TERMINAL only: the requester may open one terminal until this time,
+  /// once. Consumed by a conditional update on `grantUsedAt`.
+  grantExpiresAt DateTime? @map("grant_expires_at")
+  grantUsedAt    DateTime? @map("grant_used_at")
 
   status       ApprovalStatus @default(PENDING)
   expiresAt    DateTime       @map("expires_at")

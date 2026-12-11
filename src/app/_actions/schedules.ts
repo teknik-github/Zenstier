@@ -95,7 +95,7 @@ export async function toggleScheduleAction(
       // tightened must not come back past it.
       const schedule = await prisma.schedule.findFirst({
         where: { id: scheduleId, teamId: ctx.team.id },
-        select: { command: true, groupId: true, deviceIds: true },
+        select: { command: true, groupId: true, deviceIds: true, patchScope: true },
       });
       if (schedule) {
         await assertSchedulable(

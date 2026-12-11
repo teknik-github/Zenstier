@@ -36,6 +36,8 @@ export async function POST(request: Request) {
       { userId: ctx.user.id, teamId: ctx.team.id },
       { deviceId, remotePath, fileName, mode, body: request.body },
     );
+    // 202 either way: issued, or staged and held for a second member's
+    // approval (`approval.requestId`), in which case nothing was sent yet.
     return json(202, result);
   } catch (err) {
     return transferErrorResponse(err);

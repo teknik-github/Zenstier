@@ -1,18 +1,27 @@
 import "server-only";
-import { AuditAction, ApprovalStatus } from "@/generated/prisma/enums";
+import type { Prisma } from "@/generated/prisma/client";
+import { AuditAction, ApprovalKind, ApprovalStatus } from "@/generated/prisma/enums";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
 import { publish, teamChannel } from "@/server/infrastructure/events/bus";
 import type { DispatchCommandInput } from "@/server/modules/commands/command.schema";
-import { evaluatePolicy, isAllowedByAllowlist } from "./policy";
+import {
+  evaluateActionPolicy,
+  evaluatePolicy,
+  isActionAllowedForRole,
+  isAllowedByAllowlist,
+  type ApprovalPolicy,
+  type GatedAction,
+} from "./policy";
 // Type-only: erased at runtime, so it does not reintroduce the import cycle.
 import type { DispatchOrigin } from "@/server/modules/commands/command.service";
 
 /**
- * The two checks `dispatchCommand` runs before anything is published.
+ * The checks `dispatchCommand`, and the terminal, transfer and agent update
+ * services, run before anything is published.
  *
- * Kept apart from approval.service.ts, which calls `dispatchCommand` on
- * approval, so the command service can import this without an import cycle.
+ * Kept apart from approval.service.ts, which calls those services on
+ * approval, so they can import this without an import cycle.
  */
 
 const log = logger.child({ module: "approvals" });
@@ -53,6 +62,61 @@ export async function assertCommandAllowed(
   }
 }
 
+const ACTION_VERBS: Record<GatedAction, string> = {
+  TERMINAL: "open terminals",
+  FILE_PUSH: "send files to devices",
+  FILE_PULL: "fetch files from devices",
+  AGENT_UPDATE: "update agents",
+};
+
+/**
+ * Enforces the role restriction for actions outside `dispatchCommand`: a role
+ * with a command allowlist cannot open a shell or move files, which would
+ * escape the allowlist. Read fresh, like `assertCommandAllowed`.
+ */
+export async function assertActionAllowed(
+  userId: string,
+  teamId: string,
+  action: GatedAction,
+): Promise<void> {
+  const membership = await prisma.teamMember.findFirst({
+    where: { teamId, userId },
+    select: { role: { select: { name: true, commandAllowlist: true } } },
+  });
+  if (!membership) {
+    throw new CommandNotAllowedError("Not a member of this team");
+  }
+  if (!isActionAllowedForRole(action, membership.role.commandAllowlist)) {
+    throw new CommandNotAllowedError(
+      `The ${membership.role.name} role has a command allowlist, so it cannot ${ACTION_VERBS[action]}`,
+    );
+  }
+}
+
+/** The team's approval policy, as stored. */
+export async function loadApprovalPolicy(teamId: string): Promise<ApprovalPolicy> {
+  const team = await prisma.team.findUnique({
+    where: { id: teamId },
+    select: {
+      approvalMode: true,
+      approvalPatterns: true,
+      approvalDeviceThreshold: true,
+      approvalTtlMinutes: true,
+      approvalForTerminal: true,
+      approvalForFilePush: true,
+    },
+  });
+  if (!team) throw new Error("Team not found");
+  return {
+    mode: team.approvalMode,
+    patterns: team.approvalPatterns,
+    deviceThreshold: team.approvalDeviceThreshold,
+    ttlMinutes: team.approvalTtlMinutes,
+    requireForTerminal: team.approvalForTerminal,
+    requireForFilePush: team.approvalForFilePush,
+  };
+}
+
 export interface HeldForApproval {
   requestId: string;
   expiresAt: string;
@@ -70,29 +134,110 @@ export async function holdIfApprovalRequired(
   targetDeviceIds: string[],
   origin: Pick<DispatchOrigin, "apiTokenId" | "reason" | "script" | "patch">,
 ): Promise<HeldForApproval | null> {
-  const team = await prisma.team.findUnique({
-    where: { id: teamId },
-    select: {
-      approvalMode: true,
-      approvalPatterns: true,
-      approvalDeviceThreshold: true,
-      approvalTtlMinutes: true,
-    },
-  });
-  if (!team) throw new Error("Team not found");
-
-  const decision = evaluatePolicy(
-    {
-      mode: team.approvalMode,
-      patterns: team.approvalPatterns,
-      deviceThreshold: team.approvalDeviceThreshold,
-      ttlMinutes: team.approvalTtlMinutes,
-    },
-    input.command,
-    targetDeviceIds.length,
-  );
+  const policy = await loadApprovalPolicy(teamId);
+  const decision = evaluatePolicy(policy, input.command, targetDeviceIds.length);
   if (!decision.required) return null;
 
+  const reason = origin.reason?.trim().slice(0, 500) || null;
+  return recordRequest(userId, teamId, policy.ttlMinutes, {
+    data: {
+      kind: ApprovalKind.COMMAND,
+      command: input.command,
+      deviceIds: input.deviceIds,
+      groupId: input.groupId ?? null,
+      useBroadcastTopic: input.useBroadcastTopic,
+      timeoutMs: input.timeoutMs,
+      targetDeviceIds,
+      reasons: decision.reasons,
+      reason,
+      apiTokenId: origin.apiTokenId ?? null,
+      dispatchOrigin:
+        origin.script || origin.patch
+          ? {
+              ...(origin.script ? { script: { ...origin.script } } : {}),
+              ...(origin.patch ? { patch: origin.patch } : {}),
+            }
+          : undefined,
+    },
+    audit: {
+      command: input.command,
+      deviceIds: targetDeviceIds,
+      reasons: decision.reasons,
+      ...(reason ? { reason } : {}),
+      ...(origin.apiTokenId ? { via: "api", apiTokenId: origin.apiTokenId } : {}),
+    },
+  });
+}
+
+/**
+ * Holds a terminal, file transfer or agent update when the policy says so.
+ * Returns null when it may go ahead. `payload` is the kind-specific data the
+ * approval replays (see request-payload.ts); `summary` is what the approver
+ * and the audit log read.
+ *
+ * A second identical terminal or agent update request on the same device
+ * returns the one already waiting instead of piling up duplicates.
+ */
+export async function holdActionIfRequired(
+  userId: string,
+  teamId: string,
+  action: GatedAction,
+  request: {
+    deviceId: string;
+    summary: string;
+    payload: Prisma.InputJsonObject;
+    reason?: string | null;
+  },
+): Promise<HeldForApproval | null> {
+  const policy = await loadApprovalPolicy(teamId);
+  const decision = evaluateActionPolicy(policy, action);
+  if (!decision.required) return null;
+
+  if (action === "TERMINAL" || action === "AGENT_UPDATE") {
+    const waiting = await prisma.commandApprovalRequest.findFirst({
+      where: {
+        teamId,
+        requesterId: userId,
+        kind: action,
+        status: ApprovalStatus.PENDING,
+        expiresAt: { gt: new Date() },
+        targetDeviceIds: { has: request.deviceId },
+      },
+      select: { id: true, expiresAt: true, reasons: true },
+    });
+    if (waiting) {
+      return {
+        requestId: waiting.id,
+        expiresAt: waiting.expiresAt.toISOString(),
+        reasons: waiting.reasons,
+      };
+    }
+  }
+
+  const reason = request.reason?.trim().slice(0, 500) || null;
+  return recordRequest(userId, teamId, policy.ttlMinutes, {
+    data: {
+      kind: action,
+      command: request.summary,
+      deviceIds: [request.deviceId],
+      targetDeviceIds: [request.deviceId],
+      timeoutMs: 0,
+      reasons: decision.reasons,
+      reason,
+      payload: request.payload,
+    },
+    audit: {
+      kind: action,
+      command: request.summary,
+      deviceIds: [request.deviceId],
+      reasons: decision.reasons,
+      ...(reason ? { reason } : {}),
+    },
+  });
+}
+
+/** Throws when the requester already has too many requests waiting. */
+export async function assertPendingCapacity(userId: string, teamId: string): Promise<void> {
   const waiting = await prisma.commandApprovalRequest.count({
     where: {
       teamId,
@@ -102,35 +247,39 @@ export async function holdIfApprovalRequired(
     },
   });
   if (waiting >= MAX_PENDING_PER_REQUESTER) {
-    throw new Error(
-      `You already have ${waiting} commands waiting for approval. Cancel some, or wait for a decision`,
+    throw new CommandNotAllowedError(
+      `You already have ${waiting} requests waiting for approval. Cancel some, or wait for a decision`,
     );
   }
+}
 
-  const expiresAt = new Date(Date.now() + team.approvalTtlMinutes * 60_000);
-  const reason = origin.reason?.trim().slice(0, 500) || null;
+/**
+ * Writes a PENDING request and its audit entry, and tells open dashboards.
+ * Shared by every kind, so the cap, expiry and events cannot drift apart.
+ */
+export async function recordRequest(
+  userId: string,
+  teamId: string,
+  ttlMinutes: number,
+  request: {
+    data: Omit<
+      Prisma.CommandApprovalRequestUncheckedCreateInput,
+      "teamId" | "requesterId" | "status" | "expiresAt"
+    >;
+    audit: Prisma.InputJsonObject;
+  },
+): Promise<HeldForApproval> {
+  await assertPendingCapacity(userId, teamId);
 
-  const request = await prisma.$transaction(async (tx) => {
-    const created = await tx.commandApprovalRequest.create({
+  const expiresAt = new Date(Date.now() + ttlMinutes * 60_000);
+  const reasons = Array.isArray(request.data.reasons) ? request.data.reasons : [];
+
+  const created = await prisma.$transaction(async (tx) => {
+    const row = await tx.commandApprovalRequest.create({
       data: {
+        ...request.data,
         teamId,
         requesterId: userId,
-        command: input.command,
-        deviceIds: input.deviceIds,
-        groupId: input.groupId ?? null,
-        useBroadcastTopic: input.useBroadcastTopic,
-        timeoutMs: input.timeoutMs,
-        targetDeviceIds,
-        reasons: decision.reasons,
-        reason,
-        apiTokenId: origin.apiTokenId ?? null,
-        dispatchOrigin:
-          origin.script || origin.patch
-            ? {
-                ...(origin.script ? { script: { ...origin.script } } : {}),
-                ...(origin.patch ? { patch: origin.patch } : {}),
-              }
-            : undefined,
         status: ApprovalStatus.PENDING,
         expiresAt,
       },
@@ -142,31 +291,56 @@ export async function holdIfApprovalRequired(
         teamId,
         action: AuditAction.COMMAND_APPROVAL_REQUESTED,
         targetType: "approval",
-        targetId: created.id,
-        metadata: {
-          command: input.command,
-          deviceIds: targetDeviceIds,
-          reasons: decision.reasons,
-          ...(reason ? { reason } : {}),
-          ...(origin.apiTokenId ? { via: "api", apiTokenId: origin.apiTokenId } : {}),
-        },
+        targetId: row.id,
+        metadata: request.audit,
       },
     });
-    return created;
+    return row;
   });
 
-  await publishApprovalEvent(teamId, request.id, "PENDING");
-  log.info("command held for approval", {
-    requestId: request.id,
-    targets: targetDeviceIds.length,
-    reasons: decision.reasons,
+  await publishApprovalEvent(teamId, created.id, "PENDING");
+  log.info("held for approval", {
+    requestId: created.id,
+    kind: request.data.kind ?? ApprovalKind.COMMAND,
+    reasons,
   });
 
-  return {
-    requestId: request.id,
-    expiresAt: expiresAt.toISOString(),
-    reasons: decision.reasons,
-  };
+  return { requestId: created.id, expiresAt: expiresAt.toISOString(), reasons };
+}
+
+/**
+ * Spends an approved terminal grant for this user and device, if one is
+ * live. The conditional update is the lock: of two concurrent opens, exactly
+ * one gets the grant. Returns the request id, or null when there is none.
+ */
+export async function consumeTerminalGrant(
+  userId: string,
+  teamId: string,
+  publicDeviceId: string,
+): Promise<string | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const now = new Date();
+    const grant = await prisma.commandApprovalRequest.findFirst({
+      where: {
+        teamId,
+        requesterId: userId,
+        kind: ApprovalKind.TERMINAL,
+        status: ApprovalStatus.APPROVED,
+        targetDeviceIds: { has: publicDeviceId },
+        grantUsedAt: null,
+        grantExpiresAt: { gt: now },
+      },
+      orderBy: { grantExpiresAt: "asc" },
+      select: { id: true },
+    });
+    if (!grant) return null;
+    const { count } = await prisma.commandApprovalRequest.updateMany({
+      where: { id: grant.id, grantUsedAt: null, grantExpiresAt: { gt: now } },
+      data: { grantUsedAt: now },
+    });
+    if (count === 1) return grant.id;
+  }
+  return null;
 }
 
 export async function publishApprovalEvent(

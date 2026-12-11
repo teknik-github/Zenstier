@@ -8,6 +8,13 @@ import { logger } from "@/server/infrastructure/logger/logger";
 import { publishCommand } from "@/server/infrastructure/mqtt/publisher";
 import { publish, terminalChannel } from "@/server/infrastructure/events/bus";
 import { PROTOCOL_VERSION, ptyFrameSchema, topics } from "@/lib/protocol";
+import {
+  assertActionAllowed,
+  CommandNotAllowedError,
+  consumeTerminalGrant,
+  holdActionIfRequired,
+  type HeldForApproval,
+} from "@/server/modules/approvals/approval.gate";
 
 const log = logger.child({ module: "terminal" });
 
@@ -39,23 +46,52 @@ interface Actor {
 const idleMs = () => env.TERMINAL_IDLE_MINUTES * 60_000;
 const maxMs = () => env.TERMINAL_MAX_HOURS * 3_600_000;
 
-export async function openTerminal(actor: Actor, publicDeviceId: string, cols: number, rows: number) {
+/**
+ * Opens a root shell, or holds the request for a second member when the
+ * team's approval policy covers terminals.
+ *
+ * Approval is just-in-time access, not a replay: an approved request leaves a
+ * single-use grant for the requester on this device, which the next call here
+ * spends. The approver never gets a shell.
+ */
+export async function openTerminal(
+  actor: Actor,
+  publicDeviceId: string,
+  cols: number,
+  rows: number,
+  opts: { reason?: string } = {},
+): Promise<{ sessionId: string } | { approval: HeldForApproval }> {
   const device = await prisma.device.findFirst({
     where: { teamId: actor.teamId, deviceId: publicDeviceId },
-    select: { id: true, deviceId: true, status: true },
+    select: { id: true, deviceId: true, name: true, status: true },
   });
   if (!device) throw new TerminalError("Device not found", 404);
-  if (device.status !== DeviceStatus.ONLINE) throw new TerminalError("Device is offline", 409);
-
-  const [onDevice, byUser] = await Promise.all([
-    prisma.terminalSession.count({ where: { deviceId: device.id, closedAt: null } }),
-    prisma.terminalSession.count({ where: { userId: actor.userId, closedAt: null } }),
-  ]);
-  if (onDevice >= MAX_PER_DEVICE) {
-    throw new TerminalError(`This device already has ${MAX_PER_DEVICE} open terminals`, 429);
+  // A shell escapes any command allowlist, so restricted roles never get one.
+  try {
+    await assertActionAllowed(actor.userId, actor.teamId, "TERMINAL");
+  } catch (err) {
+    if (err instanceof CommandNotAllowedError) throw new TerminalError(err.message, 403);
+    throw err;
   }
-  if (byUser >= MAX_PER_USER) {
-    throw new TerminalError(`You already have ${MAX_PER_USER} open terminals; close one first`, 429);
+
+  // A live grant is spent only once the open can go ahead, so an offline
+  // device or a full session table does not burn it.
+  const grantId = await consumeTerminalGrantIfOpenable(actor, device);
+  if (!grantId) {
+    let held: HeldForApproval | null;
+    try {
+      held = await holdActionIfRequired(actor.userId, actor.teamId, "TERMINAL", {
+        deviceId: device.deviceId,
+        summary: `[terminal] open a shell on ${device.name}`,
+        payload: { deviceId: device.deviceId, deviceName: device.name },
+        reason: opts.reason,
+      });
+    } catch (err) {
+      if (err instanceof CommandNotAllowedError) throw new TerminalError(err.message, 429);
+      throw err;
+    }
+    if (held) return { approval: held };
+    await assertOpenable(actor, device);
   }
 
   const sessionId = randomUUID();
@@ -71,7 +107,7 @@ export async function openTerminal(actor: Actor, publicDeviceId: string, cols: n
         action: AuditAction.TERMINAL_OPENED,
         targetType: "device",
         targetId: device.deviceId,
-        metadata: { sessionId },
+        metadata: { sessionId, ...(grantId ? { approvalRequestId: grantId } : {}) },
       },
     }),
   ]);
@@ -93,6 +129,45 @@ export async function openTerminal(actor: Actor, publicDeviceId: string, cols: n
   });
   log.info("terminal opened", { sessionId, deviceId: device.deviceId, userId: actor.userId });
   return { sessionId };
+}
+
+async function assertOpenable(actor: Actor, device: { id: string; status: DeviceStatus }) {
+  if (device.status !== DeviceStatus.ONLINE) throw new TerminalError("Device is offline", 409);
+  const [onDevice, byUser] = await Promise.all([
+    prisma.terminalSession.count({ where: { deviceId: device.id, closedAt: null } }),
+    prisma.terminalSession.count({ where: { userId: actor.userId, closedAt: null } }),
+  ]);
+  if (onDevice >= MAX_PER_DEVICE) {
+    throw new TerminalError(`This device already has ${MAX_PER_DEVICE} open terminals`, 429);
+  }
+  if (byUser >= MAX_PER_USER) {
+    throw new TerminalError(`You already have ${MAX_PER_USER} open terminals; close one first`, 429);
+  }
+}
+
+/**
+ * Returns the id of the approved request whose grant was just spent, or null
+ * when the caller holds no live grant for this device. With a grant, the open
+ * checks run first so a failure leaves the grant unspent.
+ */
+async function consumeTerminalGrantIfOpenable(
+  actor: Actor,
+  device: { id: string; deviceId: string; status: DeviceStatus },
+): Promise<string | null> {
+  const live = await prisma.commandApprovalRequest.count({
+    where: {
+      teamId: actor.teamId,
+      requesterId: actor.userId,
+      kind: "TERMINAL",
+      status: "APPROVED",
+      targetDeviceIds: { has: device.deviceId },
+      grantUsedAt: null,
+      grantExpiresAt: { gt: new Date() },
+    },
+  });
+  if (live === 0) return null;
+  await assertOpenable(actor, device);
+  return consumeTerminalGrant(actor.userId, actor.teamId, device.deviceId);
 }
 
 /**

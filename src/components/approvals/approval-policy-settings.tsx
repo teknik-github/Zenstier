@@ -2,7 +2,9 @@
 
 import { useActionState, useState } from "react";
 import { useFormStatus } from "react-dom";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
@@ -22,12 +24,14 @@ export interface ApprovalPolicyView {
   patterns: string[];
   deviceThreshold: number | null;
   ttlMinutes: number;
+  requireForTerminal: boolean;
+  requireForFilePush: boolean;
 }
 
 const MODE_LABELS: Record<ApprovalPolicyView["mode"], string> = {
   OFF: "Off",
-  CONDITIONAL: "Risky commands and large fan-outs",
-  ALL: "Every command",
+  CONDITIONAL: "Risky commands, terminals and file pushes",
+  ALL: "Every command and action",
 };
 
 const SUGGESTED_PATTERNS = [
@@ -40,6 +44,56 @@ const SUGGESTED_PATTERNS = [
   "userdel *",
   "passwd *",
 ].join("\n");
+
+function PolicyResult({ state }: { state: ApprovalActionState }) {
+  const r = state.policy;
+  if (!state.ok || !r) return null;
+  if (r.status === "unchanged") {
+    return <p className="text-sm text-muted-foreground">Nothing changed.</p>;
+  }
+  if (r.status === "pending") {
+    return (
+      <div role="status" className="space-y-1 text-sm">
+        <p className="font-medium text-amber-600 dark:text-amber-400">
+          Not applied yet: this change weakens the policy, so another member
+          who can both manage settings and approve must approve it.
+        </p>
+        <ul className="list-inside list-disc text-xs text-muted-foreground">
+          {r.weakenings.map((w) => (
+            <li key={w}>{w}</li>
+          ))}
+        </ul>
+        <Link
+          href={`/dashboard/approvals#request-${r.requestId}`}
+          className="underline underline-offset-2"
+        >
+          View the request
+        </Link>
+      </div>
+    );
+  }
+  return (
+    <div role="status" className="space-y-1 text-sm">
+      <p className="text-emerald-600">Saved.</p>
+      {r.unreviewed && (
+        <p className="text-amber-600 dark:text-amber-400">
+          This change weakens the policy and was applied without a second
+          approver because none exists. It is recorded in the audit log.
+        </p>
+      )}
+      {r.pausedSchedules > 0 && (
+        <p className="text-amber-600 dark:text-amber-400">
+          {r.pausedSchedules} schedule{r.pausedSchedules === 1 ? " was" : "s were"} paused:
+          the new policy would hold {r.pausedSchedules === 1 ? "its" : "their"} command, and{" "}
+          {r.pausedSchedules === 1 ? "its creator" : "their creators"} cannot approve.{" "}
+          <Link href="/dashboard/schedules" className="underline underline-offset-2">
+            Review schedules
+          </Link>
+        </p>
+      )}
+    </div>
+  );
+}
 
 function SaveButton() {
   const { pending } = useFormStatus();
@@ -77,8 +131,11 @@ export function ApprovalPolicySettings({
             Hold commands until a second member with <em>Approve commands</em>{" "}
             signs off, so one compromised account cannot run root commands
             across the fleet alone. The requester can never approve their own
-            command. Scheduled runs are not held, but members who cannot
-            approve may not schedule a command this policy would hold.
+            command. Terminals, file transfers and agent updates are held the
+            same way. Scheduled runs are not held, but members who cannot
+            approve may not schedule a command this policy would hold, and
+            tightening the policy pauses such schedules. Weakening the policy
+            needs a second member who can both manage settings and approve.
           </p>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -149,6 +206,30 @@ export function ApprovalPolicySettings({
               />
               <span className="text-sm">devices. Leave empty to ignore fan-out.</span>
             </div>
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox
+                  name="requireForTerminal"
+                  value="on"
+                  defaultChecked={policy.requireForTerminal}
+                  disabled={!canManage}
+                />
+                Hold terminal sessions: approval lets the requester open one shell
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox
+                  name="requireForFilePush"
+                  value="on"
+                  defaultChecked={policy.requireForFilePush}
+                  disabled={!canManage}
+                />
+                Hold file pushes: the upload waits on the server until approved
+              </label>
+              <p className="text-xs text-muted-foreground">
+                File pulls and agent updates are only held under{" "}
+                <em>Every command and action</em>.
+              </p>
+            </div>
           </div>
 
           {mode !== "OFF" && (
@@ -181,7 +262,7 @@ export function ApprovalPolicySettings({
             </p>
           )}
           {state.error && <p className="text-sm text-destructive">{state.error}</p>}
-          {state.ok && <p className="text-sm text-emerald-600">Saved.</p>}
+          <PolicyResult state={state} />
         </form>
       </CardContent>
     </Card>
