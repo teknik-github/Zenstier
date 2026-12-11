@@ -1,0 +1,18 @@
+# Managed by Zenstier. Do not edit: changes from the dashboard replace
+# this file, and a hand edit makes the next change from the dashboard
+# refuse to run. Put local settings in jail.local instead.
+
+[DEFAULT]
+ignoreip = 127.0.0.1/8 ::1 203.0.113.0/24
+
+[recidive]
+enabled = true
+maxretry = 3
+findtime = 86400
+bantime = 604800
+
+[sshd]
+enabled = true
+maxretry = 3
+findtime = 900
+bantime = 7200
