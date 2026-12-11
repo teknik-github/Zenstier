@@ -3,7 +3,13 @@
  *
  * This is the contract between the Next.js backend and the Go agent
  * (mirrored in agent/internal/protocol). Any change here MUST be mirrored
- * there and the version bumped.
+ * there.
+ *
+ * Bump the version only for a change an older peer would misread. Both sides
+ * reject any other version outright, so a bump strands every agent not yet
+ * upgraded. Adding an optional field or a new command type does not need one:
+ * an old agent ignores unknown fields and answers an unknown type with a
+ * `rejected` result, which the server records as a failed command.
  */
 import { z } from "zod";
 
@@ -89,6 +95,58 @@ export const resultErrorCodeSchema = z.enum([
   "internal",
 ]);
 
+/**
+ * Host inventory returned by `collect_facts`. Every section is best-effort and
+ * bounded: the agent trims it to fit the broker's message size limit and says
+ * so in `truncated`.
+ */
+export const factsSchema = z.object({
+  package_manager: z.string().max(32).optional(),
+  packages_total: z.number().int().nonnegative().default(0),
+  packages: z
+    .array(z.object({ name: z.string().max(256), version: z.string().max(256) }))
+    .max(20_000)
+    .default([]),
+  updates: z
+    .array(
+      z.object({
+        name: z.string().max(256),
+        current: z.string().max(256).optional(),
+        available: z.string().max(256).optional(),
+        security: z.boolean().optional(),
+      }),
+    )
+    .max(20_000)
+    .default([]),
+  services: z
+    .array(
+      z.object({
+        name: z.string().max(256),
+        active: z.string().max(64),
+        sub: z.string().max(64),
+        description: z.string().max(512).optional(),
+      }),
+    )
+    .max(5_000)
+    .default([]),
+  listeners: z
+    .array(
+      z.object({
+        proto: z.string().max(16),
+        address: z.string().max(64),
+        port: z.number().int().min(0).max(65535),
+        process: z.string().max(128).optional(),
+      }),
+    )
+    .max(5_000)
+    .default([]),
+  truncated: z.boolean().optional(),
+  errors: z.record(z.string(), z.string().max(1024)).optional(),
+  collected_at: z.string().optional(),
+});
+
+export type Facts = z.infer<typeof factsSchema>;
+
 export const resultPayloadSchema = z.object({
   v: z.literal(PROTOCOL_VERSION),
   id: z.string().min(1),
@@ -115,6 +173,9 @@ export const resultPayloadSchema = z.object({
   stream: z.enum(["stdout", "stderr"]).optional(),
   data: z.string().optional(),
   eof: z.boolean().optional(),
+
+  // collect_facts only
+  facts: factsSchema.optional(),
 });
 
 export type ResultPayload = z.infer<typeof resultPayloadSchema>;
@@ -212,5 +273,12 @@ export type SseEvent =
       uptimeSec: number;
       processes: number;
       recordedAt: string;
+    }
+  | {
+      type: "device.facts";
+      deviceId: string;
+      collectedAt: string;
+      pendingUpdates: number;
+      securityUpdates: number;
     }
   | { type: "ping"; ts: string };

@@ -30,9 +30,17 @@ export interface DeviceMetrics {
   recordedAt: string;
 }
 
+export interface DeviceFactsSummary {
+  collectedAt: string;
+  pendingUpdates: number;
+  securityUpdates: number;
+}
+
 interface StreamState {
   status: Record<string, { status: "ONLINE" | "OFFLINE"; lastSeenAt: string | null }>;
   metrics: Record<string, DeviceMetrics>;
+  /** Latest inventory collection per device, as it lands. */
+  facts: Record<string, DeviceFactsSummary>;
   runs: Record<string, CommandRun>;
   connected: boolean;
 }
@@ -44,6 +52,7 @@ type Action =
 const initialState: StreamState = {
   status: {},
   metrics: {},
+  facts: {},
   runs: {},
   connected: false,
 };
@@ -81,6 +90,19 @@ function reducer(state: StreamState, action: Action): StreamState {
             uptimeSec: event.uptimeSec,
             processes: event.processes,
             recordedAt: event.recordedAt,
+          },
+        },
+      };
+
+    case "device.facts":
+      return {
+        ...state,
+        facts: {
+          ...state.facts,
+          [event.deviceId]: {
+            collectedAt: event.collectedAt,
+            pendingUpdates: event.pendingUpdates,
+            securityUpdates: event.securityUpdates,
           },
         },
       };
@@ -203,6 +225,7 @@ export function EventStreamProvider({
     for (const type of [
       "device.status",
       "device.metrics",
+      "device.facts",
       "command.accepted",
       "command.chunk",
       "command.result",

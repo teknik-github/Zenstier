@@ -9,7 +9,10 @@ export default async function DevicesPage() {
   const devices = await prisma.device.findMany({
     where: { teamId: ctx.team.id },
     orderBy: [{ createdAt: "desc" }],
-    include: { tokens: { select: { status: true } } },
+    include: {
+      tokens: { select: { status: true } },
+      facts: { select: { securityUpdates: true, collectedAt: true } },
+    },
   });
 
   // `headers()` is async in Next 16.
@@ -31,6 +34,7 @@ export default async function DevicesPage() {
     agentVersion: d.agentVersion,
     enrolled: d.tokens.some((t) => t.status === "CONSUMED"),
     groupId: d.groupId,
+    securityUpdates: d.facts?.collectedAt ? d.facts.securityUpdates : null,
   }));
 
   return (

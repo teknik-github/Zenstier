@@ -1,8 +1,9 @@
 // Package protocol defines the Zenstier MQTT wire format.
 //
 // This is the contract with the Next.js backend (mirrored in
-// src/lib/protocol.ts). Any change here must be mirrored there and the
-// version bumped.
+// src/lib/protocol.ts). Any change here must be mirrored there. See that file
+// for when the version needs a bump: additive optional fields and new command
+// types do not.
 package protocol
 
 import (
@@ -128,16 +129,66 @@ type Result struct {
 	Stream string `json:"stream,omitempty"`
 	Data   string `json:"data,omitempty"`
 	EOF    bool   `json:"eof,omitempty"`
+
+	// collect_facts only.
+	Facts *Facts `json:"facts,omitempty"`
+}
+
+// Package is one installed package.
+type Package struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// Update is a package with a newer version available from configured repos.
+type Update struct {
+	Name      string `json:"name"`
+	Current   string `json:"current,omitempty"`
+	Available string `json:"available,omitempty"`
+	Security  bool   `json:"security,omitempty"`
+}
+
+// Service is one systemd service unit.
+type Service struct {
+	Name        string `json:"name"`
+	Active      string `json:"active"`
+	Sub         string `json:"sub"`
+	Description string `json:"description,omitempty"`
+}
+
+// Listener is a socket accepting connections.
+type Listener struct {
+	Proto   string `json:"proto"`
+	Address string `json:"address"`
+	Port    int    `json:"port"`
+	Process string `json:"process,omitempty"`
+}
+
+// Facts is the inventory returned by collect_facts. Every section is
+// best-effort: a host without systemd still reports packages and ports, and
+// the failure is named in Errors rather than failing the whole collection.
+type Facts struct {
+	PackageManager string     `json:"package_manager,omitempty"`
+	PackagesTotal  int        `json:"packages_total"`
+	Packages       []Package  `json:"packages,omitempty"`
+	Updates        []Update   `json:"updates,omitempty"`
+	Services       []Service  `json:"services,omitempty"`
+	Listeners      []Listener `json:"listeners,omitempty"`
+	// Set when a section was cut to keep the message under the broker's size
+	// limit. PackagesTotal still reports the real count.
+	Truncated   bool              `json:"truncated,omitempty"`
+	Errors      map[string]string `json:"errors,omitempty"`
+	CollectedAt time.Time         `json:"collected_at"`
 }
 
 // OSInfo describes the host, reported at enrollment and on every connect.
 type OSInfo struct {
-	Distro   string `json:"distro,omitempty"`
+	Distro    string `json:"distro,omitempty"`
 	VersionID string `json:"version,omitempty"`
-	Kernel   string `json:"kernel,omitempty"`
-	Arch     string `json:"arch,omitempty"`
-	Pretty   string `json:"pretty,omitempty"`
-	Hostname string `json:"hostname,omitempty"`
+	Kernel    string `json:"kernel,omitempty"`
+	Arch      string `json:"arch,omitempty"`
+	Pretty    string `json:"pretty,omitempty"`
+	Hostname  string `json:"hostname,omitempty"`
 }
 
 // Metrics is the resource snapshot attached to heartbeats.

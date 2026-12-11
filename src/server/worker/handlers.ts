@@ -11,6 +11,11 @@ import {
   type ResultPayload,
   type StatusPayload,
 } from "@/lib/protocol";
+import {
+  isFactsRequestId,
+  requestFactsIfDue,
+  storeFacts,
+} from "@/server/modules/devices/facts.service";
 
 const log = logger.child({ module: "worker" });
 
@@ -62,7 +67,13 @@ export async function handleStatus(deviceId: string, raw: Buffer) {
 
   const device = await prisma.device.findUnique({
     where: { deviceId },
-    select: { id: true, currentSessionId: true, groupId: true },
+    select: {
+      id: true,
+      deviceId: true,
+      currentSessionId: true,
+      groupId: true,
+      facts: { select: { collectedAt: true, requestedAt: true } },
+    },
   });
   if (!device) {
     log.warn("status for unknown device", { deviceId });
@@ -138,6 +149,10 @@ export async function handleStatus(deviceId: string, raw: Buffer) {
   // subscriptions converge on the database no matter how it got out of step.
   await pushGroups(deviceId, device.groupId ? [device.groupId] : []);
 
+  // Keep the inventory fresh without a separate poller: a live device is
+  // asked when its facts are older than FACTS_MAX_AGE_MS.
+  await requestFactsIfDue(device);
+
   // Heartbeats carry a resource sample; persist and fan it out.
   if (payload.metrics) {
     const m = payload.metrics;
@@ -211,6 +226,22 @@ export async function handleResult(deviceId: string, raw: Buffer) {
     payload = resultPayloadSchema.parse(JSON.parse(raw.toString()));
   } catch (err) {
     log.warn("invalid result payload", { deviceId, error: String(err) });
+    return;
+  }
+
+  // Inventory collections are not user commands and have no history row.
+  if (isFactsRequestId(payload.id)) {
+    if (payload.kind !== "result") return;
+    if (payload.facts) {
+      await storeFacts(deviceId, payload.facts);
+    } else {
+      // An agent older than collect_facts support answers `rejected`.
+      log.info("device returned no inventory", {
+        deviceId,
+        status: payload.status,
+        error: payload.error,
+      });
+    }
     return;
   }
 

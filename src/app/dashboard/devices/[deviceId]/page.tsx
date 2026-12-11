@@ -1,0 +1,108 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { requirePermissionPage } from "@/server/modules/teams/context";
+import { prisma } from "@/server/infrastructure/db/prisma";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  DeviceInventory,
+  type InventoryData,
+} from "@/components/devices/device-inventory";
+
+export default async function DeviceDetailPage({
+  params,
+}: {
+  params: Promise<{ deviceId: string }>;
+}) {
+  const ctx = await requirePermissionPage("device:read");
+  const { deviceId } = await params;
+
+  // Scoped to the team: another team's device id is a 404, not a 403, so the
+  // page does not confirm that it exists.
+  const device = await prisma.device.findFirst({
+    where: { teamId: ctx.team.id, deviceId },
+    include: { facts: true },
+  });
+  if (!device) notFound();
+
+  const f = device.facts;
+  const inventory: InventoryData | null = f
+    ? {
+        packageManager: f.packageManager,
+        packagesTotal: f.packagesTotal,
+        pendingUpdates: f.pendingUpdates,
+        securityUpdates: f.securityUpdates,
+        packages: f.packages as InventoryData["packages"],
+        updates: f.updates as InventoryData["updates"],
+        services: f.services as InventoryData["services"],
+        listeners: f.listeners as InventoryData["listeners"],
+        errors: (f.errors as InventoryData["errors"]) ?? null,
+        truncated: f.truncated,
+        collectedAt: f.collectedAt?.toISOString() ?? null,
+        requestedAt: f.requestedAt?.toISOString() ?? null,
+      }
+    : null;
+
+  const online = device.status === "ONLINE";
+
+  return (
+    <div className="flex flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
+      <Link
+        href="/dashboard/devices"
+        className="text-sm text-muted-foreground hover:text-foreground"
+      >
+        ← All devices
+      </Link>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+            <span
+              className={`size-2.5 rounded-full ${online ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
+              aria-hidden
+            />
+            {device.name}
+            <Badge variant="outline">{online ? "online" : "offline"}</Badge>
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-3 lg:grid-cols-4">
+            {[
+              ["Device ID", device.deviceId],
+              ["Hostname", device.hostname],
+              ["OS", [device.osName, device.osVersion].filter(Boolean).join(" ")],
+              ["Kernel", device.kernel],
+              ["Architecture", device.arch],
+              ["Agent", device.agentVersion],
+              ["Last seen", device.lastSeenAt?.toLocaleString()],
+            ].map(([label, value]) => (
+              <div key={label}>
+                <dt className="text-xs text-muted-foreground">{label}</dt>
+                <dd className="truncate font-mono text-xs">{value || "—"}</dd>
+              </div>
+            ))}
+          </dl>
+        </CardContent>
+      </Card>
+
+      <Tabs defaultValue="inventory">
+        <TabsList>
+          <TabsTrigger value="inventory">Inventory</TabsTrigger>
+        </TabsList>
+        <TabsContent value="inventory">
+          <Card>
+            <CardContent className="pt-6">
+              <DeviceInventory
+                deviceId={device.deviceId}
+                online={online}
+                inventory={inventory}
+                canRefresh={ctx.can("device:update")}
+              />
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}

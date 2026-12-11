@@ -91,3 +91,27 @@ export async function deleteDeviceAction(deviceId: string): Promise<void> {
   await prisma.device.delete({ where: { id: device.id } });
   revalidatePath("/dashboard/devices");
 }
+
+/**
+ * Asks a device for a fresh inventory. The agent's queries are read-only, but
+ * they still run on the host, so this needs more than device:read.
+ */
+export async function refreshFactsAction(
+  deviceId: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const ctx = await requirePermission("device:update");
+  const parsed = z.string().min(1).max(128).safeParse(deviceId);
+  if (!parsed.success) return { ok: false, error: "Invalid device" };
+
+  const { refreshFacts } = await import("@/server/modules/devices/facts.service");
+  try {
+    await refreshFacts(ctx.team.id, parsed.data);
+    return { ok: true };
+  } catch (err) {
+    log.warn("inventory refresh rejected", { error: String(err) });
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Refresh failed",
+    };
+  }
+}

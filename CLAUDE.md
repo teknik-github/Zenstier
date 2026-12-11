@@ -56,9 +56,13 @@ The worker runs as a separate process with a fixed MQTT client id (`zenstier-wor
 
 Messages can arrive out of order. A late `accepted/running` must never overwrite a terminal status. The worker enforces this with conditional `updateMany`, and the browser reducer enforces it again. Presence is fenced by `session_id`.
 
+### Beyond exec: inventory
+
+- **Inventory**: the worker sends `collect_facts` (id prefix `facts-`, no history row) when a device's facts are older than 6h. Results land in `DeviceFacts`.
+
 ### Wire protocol
 
-The MQTT contract is defined twice: `src/lib/protocol.ts` (zod) and `agent/internal/protocol` (Go). The two must change together, and `PROTOCOL_VERSION` must be bumped. Broadcast command ids are `uuidv5("{batchId}:{deviceId}")`, pinned by golden tests on both sides (`agent/internal/protocol/uuid_test.go`).
+The MQTT contract is defined twice: `src/lib/protocol.ts` (zod) and `agent/internal/protocol` (Go). The two must change together. Bump `PROTOCOL_VERSION` only for breaking changes: new optional fields and new command types are additive. Note that `resultErrorCodeSchema` is a strict enum, so a new agent error code must be added there or results carrying it are dropped. Broadcast command ids are `uuidv5("{batchId}:{deviceId}")`, pinned by golden tests on both sides (`agent/internal/protocol/uuid_test.go`).
 
 ### Server layout
 

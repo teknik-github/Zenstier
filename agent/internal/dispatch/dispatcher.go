@@ -16,6 +16,7 @@ import (
 	"github.com/zenstier/agent/internal/config"
 	"github.com/zenstier/agent/internal/dedupe"
 	"github.com/zenstier/agent/internal/executor"
+	"github.com/zenstier/agent/internal/facts"
 	"github.com/zenstier/agent/internal/protocol"
 )
 
@@ -203,10 +204,15 @@ func (d *Dispatcher) run(parent context.Context, j job) {
 		})
 		return
 	case protocol.TypeCollectFacts:
+		startedAt := time.Now()
+		collected := facts.Collect(ctx)
+		finishedAt := time.Now()
+		duration := finishedAt.Sub(startedAt).Milliseconds()
 		d.finish(&protocol.Result{
 			V: protocol.Version, ID: j.cmd.ID, DeviceID: d.deviceID,
 			Kind: protocol.KindResult, Status: protocol.StatusCompleted,
-			AgentVersion: buildinfo.Version,
+			StartedAt: &startedAt, FinishedAt: &finishedAt, DurationMS: &duration,
+			AgentVersion: buildinfo.Version, Facts: collected,
 		})
 		return
 	}

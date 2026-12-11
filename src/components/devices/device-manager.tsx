@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useState, useTransition } from "react";
 import { useFormStatus } from "react-dom";
 import { Button } from "@/components/ui/button";
@@ -39,6 +40,8 @@ export interface DeviceRow {
   enrolled: boolean;
   /** Broadcast group membership, used to expand a group into its devices. */
   groupId?: string | null;
+  /** From the last inventory collection; null until one has landed. */
+  securityUpdates?: number | null;
   /** Most recent stored sample; live SSE updates supersede it. */
   metrics?: {
     cpuPercent: number;
@@ -151,7 +154,7 @@ function DeviceList({
   canRevoke: boolean;
   canDelete: boolean;
 }) {
-  const { status: liveStatus } = useEventStream();
+  const { status: liveStatus, facts: liveFacts } = useEventStream();
   const [pending, startTransition] = useTransition();
 
   if (devices.length === 0) {
@@ -183,7 +186,21 @@ function DeviceList({
             />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <p className="truncate font-medium">{device.name}</p>
+                <Link
+                  href={`/dashboard/devices/${encodeURIComponent(device.deviceId)}`}
+                  className="truncate font-medium hover:underline"
+                >
+                  {device.name}
+                </Link>
+                {(() => {
+                  const security =
+                    liveFacts[device.deviceId]?.securityUpdates ?? device.securityUpdates;
+                  return security ? (
+                    <Badge variant="destructive" className="text-xs">
+                      {security} security update{security === 1 ? "" : "s"}
+                    </Badge>
+                  ) : null;
+                })()}
                 {!device.enrolled && (
                   <Badge variant="outline" className="text-xs">
                     awaiting enrollment

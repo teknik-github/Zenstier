@@ -350,6 +350,7 @@ model Device {
   hourlyMetrics   DeviceMetricHourly[]
   team            Team                 @relation(fields: [teamId], references: [id], onDelete: Cascade)
   alertRuleStates AlertRuleState[]
+  facts           DeviceFacts?
 
   @@index([userId])
   @@index([teamId])
@@ -487,6 +488,36 @@ model CommandOutput {
   @@unique([commandId, seq])
   @@index([deviceId, id])
   @@map("command_output")
+}
+
+/// Latest host inventory reported by the agent's collect_facts command. One
+/// row per device, overwritten on every collection: history lives in the
+/// audit trail of whoever changed the host, not here.
+model DeviceFacts {
+  deviceId String @id @map("device_id")
+
+  packageManager  String? @map("package_manager")
+  packagesTotal   Int     @default(0) @map("packages_total")
+  pendingUpdates  Int     @default(0) @map("pending_updates")
+  securityUpdates Int     @default(0) @map("security_updates")
+
+  packages  Json    @default("[]")
+  updates   Json    @default("[]")
+  services  Json    @default("[]")
+  listeners Json    @default("[]")
+  /// Sections the agent could not collect, keyed by section name.
+  errors    Json?
+  /// The agent cut a section to fit the broker's message size limit.
+  truncated Boolean @default(false)
+
+  collectedAt DateTime? @map("collected_at")
+  /// Last time the server asked for a collection. Stops a device that never
+  /// answers from being asked again on every heartbeat.
+  requestedAt DateTime? @map("requested_at")
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@map("device_facts")
 }
 
 /// Rolling resource samples reported on each agent heartbeat.
