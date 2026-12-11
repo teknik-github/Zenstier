@@ -37,6 +37,11 @@ export interface DispatchOutcome {
 export interface DispatchOrigin {
   /** Set for REST API calls; the audit row names the token that was used. */
   apiTokenId?: string;
+  /**
+   * Set by the patches module for the install commands it builds. Marks the
+   * batch so the worker refreshes inventory when each command finishes.
+   */
+  patch?: "security" | "all";
 }
 
 export async function dispatchCommand(
@@ -148,6 +153,7 @@ export async function dispatchCommand(
         teamId,
         command: input.command,
         groupId: input.groupId ?? null,
+        patchScope: origin.patch ?? null,
       },
     }),
     prisma.command.createMany({
@@ -174,6 +180,7 @@ export async function dispatchCommand(
           command: input.command,
           deviceIds: finalTargets.map((t) => t.deviceId),
           ...(origin.apiTokenId ? { via: "api", apiTokenId: origin.apiTokenId } : {}),
+          ...(origin.patch ? { patch: origin.patch } : {}),
         },
       },
     }),

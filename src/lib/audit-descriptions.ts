@@ -115,6 +115,11 @@ export function auditDetail(entry: AuditEntryLike): string {
     case "COMMAND_DISPATCHED": {
       const command = str(m.command);
       const targets = Array.isArray(m.deviceIds) ? m.deviceIds.length : 0;
+      // Patch runs carry a generated script; name what it does instead.
+      if (m.patch === "security" || m.patch === "all") {
+        const what = m.patch === "security" ? "security updates" : "all updates";
+        return `patch: ${what} · ${targets} device${targets === 1 ? "" : "s"}`;
+      }
       if (command) {
         const shortened =
           command.length > 60 ? `${command.slice(0, 60)}…` : command;

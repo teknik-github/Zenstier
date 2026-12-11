@@ -480,6 +480,10 @@ model CommandBatch {
   groupId   String?  @map("group_id")
   createdAt DateTime @default(now()) @map("created_at")
 
+  /// "security" or "all" for a patch run built by the patches module. The
+  /// worker refreshes the device's inventory when such a command finishes.
+  patchScope String? @map("patch_scope")
+
   user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   team     Team      @relation(fields: [teamId], references: [id], onDelete: Cascade)
   commands Command[]
@@ -660,6 +664,9 @@ model DeviceFacts {
   pendingUpdates  Int     @default(0) @map("pending_updates")
   securityUpdates Int     @default(0) @map("security_updates")
 
+  /// Null when the host gives no reliable signal (see agent internal/facts).
+  rebootRequired Boolean? @map("reboot_required")
+
   packages  Json    @default("[]")
   updates   Json    @default("[]")
   services  Json    @default("[]")
@@ -753,6 +760,10 @@ model Schedule {
   deviceIds String[] @default([]) @map("device_ids")
 
   timeoutMs Int @default(60000) @map("timeout_ms")
+
+  /// Set for a patch schedule: each run builds the install command per
+  /// device package manager, and `command` is only a label.
+  patchScope String? @map("patch_scope")
 
   lastRunAt  DateTime? @map("last_run_at")
   lastStatus String?   @map("last_status")

@@ -1,5 +1,6 @@
 // Package facts collects a read-only inventory of the host: installed
-// packages, pending updates, systemd services and listening sockets.
+// packages, pending updates, whether a reboot is required, systemd services
+// and listening sockets.
 //
 // Nothing here changes system state. The package-manager queries read the
 // local cache only (`apt list` without `apt update`, `dnf -C`), so a
@@ -45,6 +46,7 @@ func Collect(ctx context.Context) *protocol.Facts {
 	if err := collectListeners(ctx, f); err != nil {
 		f.Errors["listeners"] = err.Error()
 	}
+	f.RebootRequired = rebootRequired(ctx, f.PackageManager)
 	if len(f.Errors) == 0 {
 		f.Errors = nil
 	}
@@ -374,6 +376,125 @@ func ParseApkVersion(out []byte) []protocol.Update {
 	}
 	return updates
 }
+
+// ── Reboot required ──────────────────────────────────────────────────────────
+
+// Paths are variables so tests can point them at a temporary directory.
+var (
+	// Written by Debian/Ubuntu package hooks (kernel, libc, dbus, ...) and
+	// removed at boot, since /var/run is a tmpfs.
+	rebootRequiredFile = "/var/run/reboot-required"
+	// update-notifier-common's hook that writes the file. Ubuntu installs it
+	// by default, Debian does not; only where it exists does a missing file
+	// mean "no reboot needed" rather than "nobody would have said".
+	rebootNotifyHook = "/usr/share/update-notifier/notify-reboot-required"
+)
+
+// rebootRequired reports whether installed updates need a reboot to take
+// effect. It returns nil when the host has no reliable way to tell, so the
+// dashboard can show "unknown" instead of a false "no".
+func rebootRequired(ctx context.Context, packageManager string) *bool {
+	if fileExists(rebootRequiredFile) {
+		return boolPtr(true)
+	}
+	switch packageManager {
+	case "dpkg":
+		if fileExists(rebootNotifyHook) {
+			return boolPtr(false)
+		}
+		if have("needrestart") {
+			// -b batch output, -k kernel check only, -r l never restart
+			// anything: this must stay read-only.
+			out, err := run(ctx, "needrestart", "-b", "-k", "-r", "l")
+			if err != nil {
+				return nil
+			}
+			return ParseNeedrestartKernel(out)
+		}
+	case "rpm":
+		// needs-restarting ships with yum-utils / dnf-utils.
+		if have("needs-restarting") {
+			out, err := run(ctx, "needs-restarting", "-r")
+			return InterpretNeedsRestarting(exitCode(err), out)
+		}
+		if have("zypper") {
+			_, err := run(ctx, "zypper", "--non-interactive", "needs-rebooting")
+			return InterpretZypperNeedsRebooting(exitCode(err))
+		}
+	}
+	return nil
+}
+
+// ParseNeedrestartKernel reads `needrestart -b -k`:
+//
+//	NEEDRESTART-KCUR: 5.15.0-91-generic
+//	NEEDRESTART-KEXP: 5.15.0-94-generic
+//	NEEDRESTART-KSTA: 3
+//
+// KSTA is 0 when unknown, 1 when the running kernel is current, and 2 or 3
+// when a newer kernel (ABI-compatible or not) is installed.
+func ParseNeedrestartKernel(out []byte) *bool {
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	for sc.Scan() {
+		value, ok := strings.CutPrefix(strings.TrimSpace(sc.Text()), "NEEDRESTART-KSTA:")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(value) {
+		case "1":
+			return boolPtr(false)
+		case "2", "3":
+			return boolPtr(true)
+		}
+		return nil
+	}
+	return nil
+}
+
+// InterpretNeedsRestarting reads `needs-restarting -r`, which exits 1 when a
+// reboot is needed. Exit 1 is also how a missing dnf plugin fails, so the
+// verdict must be confirmed by the message as well.
+func InterpretNeedsRestarting(code int, out []byte) *bool {
+	switch {
+	case code == 0:
+		return boolPtr(false)
+	case code == 1 && bytes.Contains(out, []byte("Reboot is required")):
+		return boolPtr(true)
+	}
+	return nil
+}
+
+// InterpretZypperNeedsRebooting maps `zypper needs-rebooting` exit codes:
+// 0 none needed, 102 (ZYPPER_EXIT_INF_REBOOT_NEEDED) needed. Anything else,
+// including an older zypper without the command, is unknown.
+func InterpretZypperNeedsRebooting(code int) *bool {
+	switch code {
+	case 0:
+		return boolPtr(false)
+	case 102:
+		return boolPtr(true)
+	}
+	return nil
+}
+
+// exitCode returns 0 for success, the process's exit code for a non-zero
+// exit, and -1 when the command could not run at all.
+func exitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	if ee, ok := err.(*exitError); ok {
+		return ee.code
+	}
+	return -1
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func boolPtr(b bool) *bool { return &b }
 
 // ── Services ─────────────────────────────────────────────────────────────────
 

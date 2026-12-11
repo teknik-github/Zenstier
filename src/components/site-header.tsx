@@ -10,6 +10,7 @@ const TITLES: Record<string, string> = {
   "/dashboard": "Overview",
   "/dashboard/devices": "Devices",
   "/dashboard/console": "Console",
+  "/dashboard/patches": "Patches",
   "/dashboard/security": "Security",
   "/dashboard/alerts": "Alerts",
   "/dashboard/schedules": "Schedules",

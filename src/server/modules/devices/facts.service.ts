@@ -82,12 +82,15 @@ export async function storeFacts(publicDeviceId: string, facts: Facts) {
 
   const pendingUpdates = facts.updates.length;
   const securityUpdates = facts.updates.filter((u) => u.security).length;
+  // Absent means unknown (or an agent from before the field), never "no".
+  const rebootRequired = facts.reboot_required ?? null;
   const collectedAt = new Date();
   const data = {
     packageManager: facts.package_manager ?? null,
     packagesTotal: facts.packages_total,
     pendingUpdates,
     securityUpdates,
+    rebootRequired,
     packages: facts.packages,
     updates: facts.updates,
     services: facts.services,
@@ -110,6 +113,7 @@ export async function storeFacts(publicDeviceId: string, facts: Facts) {
     collectedAt: collectedAt.toISOString(),
     pendingUpdates,
     securityUpdates,
+    rebootRequired,
   });
 }
 

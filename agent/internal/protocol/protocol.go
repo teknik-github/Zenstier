@@ -258,6 +258,9 @@ type Facts struct {
 	Updates        []Update   `json:"updates,omitempty"`
 	Services       []Service  `json:"services,omitempty"`
 	Listeners      []Listener `json:"listeners,omitempty"`
+	// RebootRequired is nil when the host gives no reliable signal either way
+	// (no reboot-required hook, no needs-restarting), rather than a guess.
+	RebootRequired *bool `json:"reboot_required,omitempty"`
 	// Set when a section was cut to keep the message under the broker's size
 	// limit. PackagesTotal still reports the real count.
 	Truncated   bool              `json:"truncated,omitempty"`
