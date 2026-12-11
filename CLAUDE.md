@@ -56,9 +56,10 @@ The worker runs as a separate process with a fixed MQTT client id (`zenstier-wor
 
 Messages can arrive out of order. A late `accepted/running` must never overwrite a terminal status. The worker enforces this with conditional `updateMany`, and the browser reducer enforces it again. Presence is fenced by `session_id`.
 
-### Beyond exec: inventory
+### Beyond exec: inventory, transfers
 
 - **Inventory**: the worker sends `collect_facts` (id prefix `facts-`, no history row) when a device's facts are older than 6h. Results land in `DeviceFacts`.
+- **File transfer**: file contents never cross MQTT. `file_get`/`file_put` carry a server-relative URL plus a single-use token, and the agent moves bytes over HTTP to `/api/v1/agent/transfers/{id}`. The SHA-256 is checked against the value sent over MQTT. Staging lives in `FILE_STORAGE_DIR`.
 
 ### Wire protocol
 

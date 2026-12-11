@@ -16,6 +16,7 @@ import {
   requestFactsIfDue,
   storeFacts,
 } from "@/server/modules/devices/facts.service";
+import { completeTransfer } from "@/server/modules/transfers/transfer.service";
 
 const log = logger.child({ module: "worker" });
 
@@ -354,6 +355,9 @@ export async function handleResult(deviceId: string, raw: Buffer) {
     durationMs: payload.duration_ms ?? null,
     error: payload.error ?? null,
   });
+
+  // file_get / file_put: settle the transfer record and verify the digest.
+  await completeTransfer(deviceId, payload);
 }
 
 function mapStatus(status?: string): CommandStatus {

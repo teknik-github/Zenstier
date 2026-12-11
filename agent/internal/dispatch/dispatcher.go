@@ -18,6 +18,7 @@ import (
 	"github.com/zenstier/agent/internal/executor"
 	"github.com/zenstier/agent/internal/facts"
 	"github.com/zenstier/agent/internal/protocol"
+	"github.com/zenstier/agent/internal/transfer"
 )
 
 // Publisher sends a result message back to the broker.
@@ -47,7 +48,11 @@ type Dispatcher struct {
 	// Set after construction: the MQTT client needs this dispatcher's handler,
 	// so the dependency has to be closed afterwards.
 	onUpdateGroups GroupUpdater
+	transfers      *transfer.Client
 }
+
+// SetTransferClient enables file_get / file_put against the enrolled server.
+func (d *Dispatcher) SetTransferClient(c *transfer.Client) { d.transfers = c }
 
 // SetGroupUpdater wires the resubscribe hook used by update_groups commands.
 func (d *Dispatcher) SetGroupUpdater(fn GroupUpdater) { d.onUpdateGroups = fn }
@@ -215,6 +220,9 @@ func (d *Dispatcher) run(parent context.Context, j job) {
 			AgentVersion: buildinfo.Version, Facts: collected,
 		})
 		return
+	case protocol.TypeFileGet, protocol.TypeFilePut:
+		d.runTransfer(ctx, j.cmd)
+		return
 	}
 
 	d.publish(&protocol.Result{
@@ -306,4 +314,62 @@ func (d *Dispatcher) publish(r *protocol.Result) {
 	if err := d.pub.PublishResult(r); err != nil {
 		d.log.Error("publish result failed", "command_id", r.ID, "err", err)
 	}
+}
+
+// runTransfer moves one file. The command's timeout bounds the whole HTTP
+// exchange, defaulting to ten minutes.
+func (d *Dispatcher) runTransfer(parent context.Context, cmd protocol.Command) {
+	d.publish(&protocol.Result{
+		V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
+		Kind: protocol.KindAccepted, Status: protocol.StatusRunning,
+	})
+
+	timeout := 10 * time.Minute
+	if cmd.TimeoutSec > 0 {
+		timeout = time.Duration(cmd.TimeoutSec) * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+
+	startedAt := time.Now()
+	var (
+		res *transfer.Result
+		err error
+	)
+	switch {
+	case d.transfers == nil:
+		err = fmt.Errorf("file transfers are not available on this agent")
+	case cmd.Type == protocol.TypeFileGet:
+		res, err = d.transfers.Get(ctx, cmd.Transfer)
+	default:
+		res, err = d.transfers.Put(ctx, cmd.Transfer)
+	}
+	finishedAt := time.Now()
+	duration := finishedAt.Sub(startedAt).Milliseconds()
+
+	out := &protocol.Result{
+		V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
+		Kind:      protocol.KindResult,
+		StartedAt: &startedAt, FinishedAt: &finishedAt, DurationMS: &duration,
+		AgentVersion: buildinfo.Version,
+	}
+	switch {
+	case err != nil && ctx.Err() == context.DeadlineExceeded:
+		out.Status, out.ErrorCode, out.Error = protocol.StatusTimeout, protocol.ErrTimeout, err.Error()
+	case err != nil:
+		out.Status, out.ErrorCode, out.Error = protocol.StatusFailed, protocol.ErrTransferFailed, err.Error()
+	default:
+		exit := 0
+		out.Status, out.ExitCode = protocol.StatusCompleted, &exit
+		out.SHA256, out.Bytes = res.SHA256, res.Bytes
+		verb := "wrote"
+		if cmd.Type == protocol.TypeFilePut {
+			verb = "sent"
+		}
+		out.Stdout = fmt.Sprintf("%s %d bytes, sha256 %s\n", verb, res.Bytes, res.SHA256)
+	}
+	if err != nil {
+		d.log.Warn("file transfer failed", "id", cmd.ID, "type", cmd.Type, "err", err)
+	}
+	d.finish(out)
 }

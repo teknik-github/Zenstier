@@ -211,6 +211,16 @@ async function main() {
   retain(); // once at startup, so an upgrade drains any backlog immediately
   const retention = setInterval(retain, RETENTION_INTERVAL_MS);
 
+  const { pruneTransfers } = await import(
+    "@/server/modules/transfers/transfer.service"
+  );
+  const pruneFiles = () =>
+    void pruneTransfers().catch((err) =>
+      log.error("file transfer pruning failed", { error: String(err) }),
+    );
+  pruneFiles();
+  const filePruner = setInterval(pruneFiles, 5 * 60_000);
+
   const { runDueSchedules } = await import(
     "@/server/modules/schedules/schedule.service"
   );
@@ -233,6 +243,7 @@ async function main() {
     log.info("shutting down", { signal });
     clearInterval(reaper);
     clearInterval(retention);
+    clearInterval(filePruner);
     clearInterval(scheduler);
     clearInterval(alerts);
     try {

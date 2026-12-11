@@ -41,6 +41,8 @@ interface StreamState {
   metrics: Record<string, DeviceMetrics>;
   /** Latest inventory collection per device, as it lands. */
   facts: Record<string, DeviceFactsSummary>;
+  /** Latest status per file transfer id. */
+  transfers: Record<string, string>;
   runs: Record<string, CommandRun>;
   connected: boolean;
 }
@@ -53,6 +55,7 @@ const initialState: StreamState = {
   status: {},
   metrics: {},
   facts: {},
+  transfers: {},
   runs: {},
   connected: false,
 };
@@ -105,6 +108,12 @@ function reducer(state: StreamState, action: Action): StreamState {
             securityUpdates: event.securityUpdates,
           },
         },
+      };
+
+    case "transfer.updated":
+      return {
+        ...state,
+        transfers: { ...state.transfers, [event.transferId]: event.status },
       };
 
     case "command.accepted": {
@@ -226,6 +235,7 @@ export function EventStreamProvider({
       "device.status",
       "device.metrics",
       "device.facts",
+      "transfer.updated",
       "command.accepted",
       "command.chunk",
       "command.result",

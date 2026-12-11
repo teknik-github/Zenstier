@@ -115,3 +115,27 @@ export async function refreshFactsAction(
     };
   }
 }
+
+/** Starts copying a file from a device to the dashboard. */
+export async function pullFileAction(
+  deviceId: string,
+  remotePath: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const ctx = await requirePermission("file:transfer");
+  const parsed = z
+    .object({ deviceId: z.string().min(1).max(128), remotePath: z.string().min(1).max(4096) })
+    .safeParse({ deviceId, remotePath });
+  if (!parsed.success) return { ok: false, error: "Invalid input" };
+
+  const { startPull, TransferError } = await import(
+    "@/server/modules/transfers/transfer.service"
+  );
+  try {
+    await startPull({ userId: ctx.user.id, teamId: ctx.team.id }, parsed.data);
+    return { ok: true };
+  } catch (err) {
+    if (err instanceof TransferError) return { ok: false, error: err.message };
+    log.error("file pull failed", { error: String(err) });
+    return { ok: false, error: "Could not start the transfer" };
+  }
+}

@@ -16,6 +16,7 @@ export const PERMISSIONS = [
   // Execution
   "command:read",
   "command:execute",
+  "file:transfer",
   // Assistance
   "ai:use",
   // Governance
@@ -88,6 +89,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     group: "Commands",
     label: "Run commands",
     description: "Execute shell commands as root on team devices.",
+    sensitive: true,
+  },
+  {
+    key: "file:transfer",
+    group: "Commands",
+    label: "Transfer files",
+    description:
+      "Copy files to and from team devices. Files are written as root, anywhere on the host.",
     sensitive: true,
   },
   {
@@ -186,6 +195,7 @@ export const SYSTEM_ROLES: SystemRoleSpec[] = [
       "device:update",
       "command:read",
       "command:execute",
+      "file:transfer",
       "ai:use",
       "audit:read",
       "team:read",

@@ -9,6 +9,8 @@ import {
   DeviceInventory,
   type InventoryData,
 } from "@/components/devices/device-inventory";
+import { DeviceFiles } from "@/components/devices/device-files";
+import { env } from "@/server/config/env";
 
 export default async function DeviceDetailPage({
   params,
@@ -45,6 +47,20 @@ export default async function DeviceDetailPage({
     : null;
 
   const online = device.status === "ONLINE";
+
+  const canTransfer = ctx.can("file:transfer");
+  const transfers = canTransfer
+    ? await (async () => {
+        const { listTransfers } = await import(
+          "@/server/modules/transfers/transfer.service"
+        );
+        const rows = await listTransfers(ctx.team.id, device.id);
+        return rows.map((r) => ({
+          ...r,
+          createdAt: r.createdAt.toISOString(),
+        }));
+      })()
+    : [];
 
   return (
     <div className="flex flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
@@ -89,6 +105,7 @@ export default async function DeviceDetailPage({
       <Tabs defaultValue="inventory">
         <TabsList>
           <TabsTrigger value="inventory">Inventory</TabsTrigger>
+          {canTransfer && <TabsTrigger value="files">Files</TabsTrigger>}
         </TabsList>
         <TabsContent value="inventory">
           <Card>
@@ -102,6 +119,20 @@ export default async function DeviceDetailPage({
             </CardContent>
           </Card>
         </TabsContent>
+        {canTransfer && (
+          <TabsContent value="files">
+            <Card>
+              <CardContent className="pt-6">
+                <DeviceFiles
+                  deviceId={device.deviceId}
+                  online={online}
+                  maxMb={env.FILE_TRANSFER_MAX_MB}
+                  transfers={transfers}
+                />
+              </CardContent>
+            </Card>
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   );

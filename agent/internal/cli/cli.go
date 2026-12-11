@@ -19,6 +19,7 @@ import (
 	"github.com/zenstier/agent/internal/mqttc"
 	"github.com/zenstier/agent/internal/osinfo"
 	"github.com/zenstier/agent/internal/protocol"
+	"github.com/zenstier/agent/internal/transfer"
 )
 
 // publisherFunc adapts a function to dispatch.Publisher. It exists to break the
@@ -126,6 +127,7 @@ func Run(args []string) error {
 	})
 
 	d := dispatch.New(cfg.DeviceID, cfg.Exec, pub, log)
+	d.SetTransferClient(transfer.New(cfg.ServerURL))
 
 	client, err = mqttc.New(cfg, d.HandleMessage, log)
 	if err != nil {

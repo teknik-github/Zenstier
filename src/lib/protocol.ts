@@ -45,7 +45,31 @@ export const commandTypeSchema = z.enum([
   "collect_facts",
   /** Pushes a new broadcast-group membership list to the agent. */
   "update_groups",
+  /** Download a staged file from the dashboard and write it on the host. */
+  "file_get",
+  /** Upload a file from the host to the dashboard. */
+  "file_put",
 ]);
+
+/**
+ * The HTTP leg of a file transfer. `token` is single-use and short-lived; it
+ * authorises only this transfer's URL.
+ */
+export const transferSpecSchema = z.object({
+  id: z.string().min(1),
+  url: z.string().min(1),
+  token: z.string().min(1),
+  path: z.string().min(1),
+  /** file_get: expected size and digest of the staged file. */
+  size: z.number().int().nonnegative().optional(),
+  sha256: z.string().optional(),
+  /** file_get: permission bits for the written file. */
+  mode: z.number().int().min(0).max(0o7777).optional(),
+  /** file_put: refuse files larger than this. */
+  max_bytes: z.number().int().positive().optional(),
+});
+
+export type TransferSpec = z.infer<typeof transferSpecSchema>;
 
 export const commandPayloadSchema = z.object({
   v: z.literal(PROTOCOL_VERSION),
@@ -66,6 +90,8 @@ export const commandPayloadSchema = z.object({
   target_id: z.string().optional(),
   /** Present only for type = "update_groups". */
   groups: z.array(z.string()).optional(),
+  /** Present only for type = "file_get" | "file_put". */
+  transfer: transferSpecSchema.optional(),
 });
 
 export type CommandPayload = z.infer<typeof commandPayloadSchema>;
@@ -93,6 +119,7 @@ export const resultErrorCodeSchema = z.enum([
   "run_as_failed",
   "timeout",
   "internal",
+  "transfer_failed",
 ]);
 
 /**
@@ -176,6 +203,11 @@ export const resultPayloadSchema = z.object({
 
   // collect_facts only
   facts: factsSchema.optional(),
+
+  // file_get / file_put only: what the agent actually wrote or sent. The
+  // digest arrives over the broker's TLS, so it vouches for the HTTP leg.
+  sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  bytes: z.number().int().nonnegative().optional(),
 });
 
 export type ResultPayload = z.infer<typeof resultPayloadSchema>;
@@ -280,5 +312,11 @@ export type SseEvent =
       collectedAt: string;
       pendingUpdates: number;
       securityUpdates: number;
+    }
+  | {
+      type: "transfer.updated";
+      deviceId: string;
+      transferId: string;
+      status: string;
     }
   | { type: "ping"; ts: string };

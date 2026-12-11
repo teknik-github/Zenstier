@@ -63,3 +63,6 @@ agent/build/
 # ── Local scratch ───────────────────────────────────────────────────────────
 *.local
 .claude/
+
+# File transfer staging (FILE_STORAGE_DIR default)
+/data/

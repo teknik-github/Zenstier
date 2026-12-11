@@ -14,10 +14,12 @@ import (
 const Version = 1
 
 // Topics.
-func CommandTopic(deviceID string) string   { return fmt.Sprintf("zenstier/%s/command", deviceID) }
-func ResultTopic(deviceID string) string    { return fmt.Sprintf("zenstier/%s/result", deviceID) }
-func StatusTopic(deviceID string) string     { return fmt.Sprintf("zenstier/%s/status", deviceID) }
-func BroadcastTopic(groupID string) string  { return fmt.Sprintf("zenstier/broadcast/%s/command", groupID) }
+func CommandTopic(deviceID string) string { return fmt.Sprintf("zenstier/%s/command", deviceID) }
+func ResultTopic(deviceID string) string  { return fmt.Sprintf("zenstier/%s/result", deviceID) }
+func StatusTopic(deviceID string) string  { return fmt.Sprintf("zenstier/%s/status", deviceID) }
+func BroadcastTopic(groupID string) string {
+	return fmt.Sprintf("zenstier/broadcast/%s/command", groupID)
+}
 
 // Command types.
 const (
@@ -26,6 +28,8 @@ const (
 	TypePing         = "ping"
 	TypeCollectFacts = "collect_facts"
 	TypeUpdateGroups = "update_groups"
+	TypeFileGet      = "file_get"
+	TypeFilePut      = "file_put"
 )
 
 // Result kinds.
@@ -56,7 +60,21 @@ const (
 	ErrRunAsFailed     = "run_as_failed"
 	ErrTimeout         = "timeout"
 	ErrInternal        = "internal"
+	ErrTransferFailed  = "transfer_failed"
 )
+
+// Transfer is the HTTP leg of a file_get or file_put. Token is single-use and
+// authorises only URL.
+type Transfer struct {
+	ID       string `json:"id"`
+	URL      string `json:"url"`
+	Token    string `json:"token"`
+	Path     string `json:"path"`
+	Size     int64  `json:"size,omitempty"`
+	SHA256   string `json:"sha256,omitempty"`
+	Mode     uint32 `json:"mode,omitempty"`
+	MaxBytes int64  `json:"max_bytes,omitempty"`
+}
 
 // Command is published by the backend to a device's command topic.
 type Command struct {
@@ -77,6 +95,7 @@ type Command struct {
 	MaxOutput  int               `json:"max_output_bytes,omitempty"`
 	TargetID   string            `json:"target_id,omitempty"` // for type=cancel
 	Groups     []string          `json:"groups,omitempty"`    // for type=update_groups
+	Transfer   *Transfer         `json:"transfer,omitempty"`  // for type=file_get|file_put
 }
 
 // Validate applies the checks that must pass before a command is queued.
@@ -95,6 +114,10 @@ func (c *Command) Validate() error {
 	case TypeCancel:
 		if c.TargetID == "" {
 			return fmt.Errorf("cancel requires target_id")
+		}
+	case TypeFileGet, TypeFilePut:
+		if c.Transfer == nil || c.Transfer.URL == "" || c.Transfer.Token == "" || c.Transfer.Path == "" {
+			return fmt.Errorf("%s requires transfer.url, transfer.token and transfer.path", c.Type)
 		}
 	case TypeUpdateGroups, TypePing, TypeCollectFacts:
 	default:
@@ -132,6 +155,10 @@ type Result struct {
 
 	// collect_facts only.
 	Facts *Facts `json:"facts,omitempty"`
+
+	// file_get / file_put only: what was actually written or sent.
+	SHA256 string `json:"sha256,omitempty"`
+	Bytes  int64  `json:"bytes,omitempty"`
 }
 
 // Package is one installed package.

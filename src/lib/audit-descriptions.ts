@@ -76,6 +76,8 @@ const ACTION_LABELS: Record<string, string> = {
   API_TOKEN_CREATED: "API token created",
   API_TOKEN_REVOKED: "API token revoked",
   USER_SSO_LINKED: "Single sign-on linked",
+  FILE_TRANSFER_REQUESTED: "File transfer",
+  FILE_DOWNLOADED: "File downloaded",
 };
 
 export function auditLabel(action: string): string {
@@ -137,6 +139,14 @@ export function auditDetail(entry: AuditEntryLike): string {
 
     case "USER_SSO_LINKED":
       return str(m.provider) ?? "SSO";
+
+    case "FILE_TRANSFER_REQUESTED": {
+      const p = str(m.path) ?? "a file";
+      return m.direction === "PUSH" ? `→ ${p}` : `← ${p}`;
+    }
+
+    case "FILE_DOWNLOADED":
+      return str(m.path) ?? "a file";
 
     case "TEAM_CREATED":
     case "TEAM_SETTINGS_UPDATED":

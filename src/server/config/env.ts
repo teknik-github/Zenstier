@@ -115,6 +115,16 @@ const envSchema = z.object({
     .default("false")
     .transform((v) => v === "true"),
 
+  /**
+   * File transfers. Pushed files are staged here until the agent fetches
+   * them, and pulled files are kept here for download. Relative paths resolve
+   * against the working directory; the directory is created with 0700.
+   */
+  FILE_STORAGE_DIR: z.string().min(1).default("./data/transfers"),
+  FILE_TRANSFER_MAX_MB: z.coerce.number().int().positive().max(4096).default(100),
+  /** Stored copies are deleted this long after the transfer was requested. */
+  FILE_TRANSFER_RETENTION_HOURS: z.coerce.number().int().positive().default(24),
+
   /** Disables the MQTT worker; useful for `next build` and unit tests. */
   ZENSTIER_DISABLE_WORKER: z
     .union([z.literal("1"), z.literal("true")])

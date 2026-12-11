@@ -256,6 +256,12 @@ The default setup is a **development** one. Before exposing it:
   `pnpm user:create`; everyone after that arrives by invite.
 - **Turn on 2FA** for every account that can run commands. After the broker
   ACLs and RBAC, a password is the weakest remaining link.
+- **File transfers** are staged in `FILE_STORAGE_DIR` (default
+  `./data/transfers`, mode 0700) and deleted after
+  `FILE_TRANSFER_RETENTION_HOURS`. The per-file limit is
+  `FILE_TRANSFER_MAX_MB`. Raise your reverse proxy's body limit to match
+  (nginx `client_max_body_size`) for `/api/v1/transfers` and
+  `/api/v1/agent/transfers/`.
 - **Tune retention** with `METRICS_RAW_RETENTION_HOURS` (default 48) and
   `METRICS_HOURLY_RETENTION_DAYS` (default 90) to taste.
 
