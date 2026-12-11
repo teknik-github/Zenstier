@@ -305,16 +305,14 @@ export function DeviceTerminal({
                 )}
               </TableCell>
               <TableCell>
-                {canAudit && s.transcriptBytes > 0 && (
+                {canAudit && s.closedAt && s.transcriptBytes > 0 && (
                   <div className="flex gap-3">
-                    {s.closedAt && (
-                      <Link
-                        href={`/dashboard/terminals/${s.id}`}
-                        className="text-xs underline underline-offset-2"
-                      >
-                        Replay
-                      </Link>
-                    )}
+                    <Link
+                      href={`/dashboard/terminals/${s.id}`}
+                      className="text-xs underline underline-offset-2"
+                    >
+                      Replay
+                    </Link>
                     <a
                       href={`/api/terminal/${s.id}/transcript`}
                       className="text-xs underline underline-offset-2"

@@ -289,11 +289,17 @@ export async function transcript(teamId: string, sessionId: string) {
     select: {
       id: true,
       openedAt: true,
+      closedAt: true,
       user: { select: { name: true, email: true } },
       device: { select: { name: true, deviceId: true } },
     },
   });
   if (!s) throw new TerminalError("Terminal not found", 404);
+  // Same rule as recordings: polling an open session's transcript would let
+  // an auditor follow someone else's live shell.
+  if (!s.closedAt) {
+    throw new TerminalError("This session is still open; its transcript is available after it closes", 409);
+  }
   const rows = await prisma.terminalOutput.findMany({
     where: { sessionId },
     orderBy: { seq: "asc" },
