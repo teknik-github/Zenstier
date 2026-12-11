@@ -20,6 +20,7 @@ export const PERMISSIONS = [
   "file:transfer",
   "device:update_agent",
   "terminal:open",
+  "script:manage",
   // Assistance
   "ai:use",
   // Governance
@@ -126,6 +127,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     sensitive: true,
   },
   {
+    key: "script:manage",
+    group: "Commands",
+    label: "Manage scripts",
+    description:
+      "Create, edit and archive saved scripts. Anyone who can run commands can run them, so editing a script changes what they execute as root.",
+    sensitive: true,
+  },
+  {
     key: "ai:use",
     group: "Commands",
     label: "Use the AI console",
@@ -222,6 +231,7 @@ export const SYSTEM_ROLES: SystemRoleSpec[] = [
       "command:read",
       "command:execute",
       "file:transfer",
+      "script:manage",
       "ai:use",
       "audit:read",
       "team:read",

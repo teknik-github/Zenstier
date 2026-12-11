@@ -2,17 +2,19 @@ import { requirePermissionPage } from "@/server/modules/teams/context";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { CommandConsole } from "@/components/console/command-console";
 import { listGroups } from "@/server/modules/devices/group.service";
+import { listScripts, storedParams } from "@/server/modules/scripts/script.service";
 import type { DeviceRow } from "@/components/devices/device-manager";
 
 export default async function ConsolePage() {
   const ctx = await requirePermissionPage("command:read");
 
-  const [devices, groups] = await Promise.all([
+  const [devices, groups, scripts] = await Promise.all([
     prisma.device.findMany({
       where: { teamId: ctx.team.id },
       orderBy: [{ status: "asc" }, { name: "asc" }],
     }),
     listGroups(ctx.team.id),
+    listScripts(ctx.team.id),
   ]);
 
   const rows: DeviceRow[] = devices.map((d) => ({
@@ -39,6 +41,16 @@ export default async function ConsolePage() {
         deviceCount: g.devices.length,
       }))}
       canExecute={ctx.can("command:execute")}
+      scripts={scripts.map((s) => ({
+        name: s.name,
+        version: s.latestVersion,
+        parameters: s.versions[0]
+          ? storedParams(s.versions[0].parameters).map((p) => ({
+              name: p.name,
+              required: p.required && p.default === undefined,
+            }))
+          : [],
+      }))}
     />
   );
 }

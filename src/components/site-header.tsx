@@ -21,6 +21,8 @@ const TITLES: Record<string, string> = {
   "/dashboard/team/settings": "Team settings",
   "/dashboard/team/api-tokens": "API tokens",
   "/dashboard/devices/groups": "Broadcast groups",
+  "/dashboard/scripts": "Scripts",
+  "/dashboard/scripts/new": "New script",
 }
 
 export function SiteHeader() {
@@ -28,7 +30,11 @@ export function SiteHeader() {
   const { connected } = useEventStream()
   const title =
     TITLES[pathname] ??
-    (pathname.startsWith("/dashboard/devices/") ? "Device" : "Dashboard")
+    (pathname.startsWith("/dashboard/devices/")
+      ? "Device"
+      : pathname.startsWith("/dashboard/scripts/")
+        ? "Script"
+        : "Dashboard")
 
   return (
     <header className="flex h-(--header-height) shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-(--header-height)">

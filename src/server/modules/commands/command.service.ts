@@ -37,6 +37,18 @@ export interface DispatchOutcome {
 export interface DispatchOrigin {
   /** Set for REST API calls; the audit row names the token that was used. */
   apiTokenId?: string;
+  /** Set when the command is a saved script; the audit row names it. */
+  script?: DispatchScriptRef;
+}
+
+/** The script version a dispatch ran, as recorded in the audit metadata. */
+export interface DispatchScriptRef {
+  id: string;
+  name: string;
+  version: number;
+  versionId: string;
+  /** Validated values, exactly as exported to the script. */
+  parameters: Record<string, string>;
 }
 
 export async function dispatchCommand(
@@ -174,6 +186,7 @@ export async function dispatchCommand(
           command: input.command,
           deviceIds: finalTargets.map((t) => t.deviceId),
           ...(origin.apiTokenId ? { via: "api", apiTokenId: origin.apiTokenId } : {}),
+          ...(origin.script ? { script: { ...origin.script } } : {}),
         },
       },
     }),

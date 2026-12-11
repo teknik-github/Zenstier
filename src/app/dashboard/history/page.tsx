@@ -8,6 +8,7 @@ import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { auditDetail, auditLabel } from "@/lib/audit-descriptions";
 import { AUDIT_ACTIONS } from "@/server/modules/audit/audit-log";
 import { AuditExportForm } from "@/components/audit/audit-export-form";
+import { CommandText } from "@/components/scripts/command-text";
 
 const PAGE_SIZE = 10;
 
@@ -137,9 +138,7 @@ export default async function HistoryPage({
                         {c.device.name}
                       </td>
                       <td className="max-w-md py-2 pr-3">
-                        <code className="block truncate font-mono text-xs">
-                          {c.command}
-                        </code>
+                        <CommandText command={c.command} />
                       </td>
                       <td className="py-2 pr-3">
                         <Badge
