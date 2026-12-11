@@ -49,7 +49,21 @@ export const commandTypeSchema = z.enum([
   "file_get",
   /** Upload a file from the host to the dashboard. */
   "file_put",
+  /** Install a signed agent release and restart. */
+  "update_agent",
 ]);
+
+/**
+ * A signed agent release. The agent verifies `signature` against the key
+ * compiled into it, so this payload grants nothing on its own.
+ */
+export const agentUpdateSpecSchema = z.object({
+  version: z.string().min(1),
+  arch: z.string().min(1),
+  url: z.string().min(1),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  signature: z.string().min(1),
+});
 
 /**
  * The HTTP leg of a file transfer. `token` is single-use and short-lived; it
@@ -92,6 +106,8 @@ export const commandPayloadSchema = z.object({
   groups: z.array(z.string()).optional(),
   /** Present only for type = "file_get" | "file_put". */
   transfer: transferSpecSchema.optional(),
+  /** Present only for type = "update_agent". */
+  update: agentUpdateSpecSchema.optional(),
 });
 
 export type CommandPayload = z.infer<typeof commandPayloadSchema>;
@@ -120,6 +136,7 @@ export const resultErrorCodeSchema = z.enum([
   "timeout",
   "internal",
   "transfer_failed",
+  "update_refused",
 ]);
 
 /**

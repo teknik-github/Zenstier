@@ -19,6 +19,7 @@ import (
 	"github.com/zenstier/agent/internal/facts"
 	"github.com/zenstier/agent/internal/protocol"
 	"github.com/zenstier/agent/internal/transfer"
+	"github.com/zenstier/agent/internal/update"
 )
 
 // Publisher sends a result message back to the broker.
@@ -49,6 +50,14 @@ type Dispatcher struct {
 	// so the dependency has to be closed afterwards.
 	onUpdateGroups GroupUpdater
 	transfers      *transfer.Client
+	serverURL      string
+	onRestart      func()
+}
+
+// SetUpdater enables update_agent. restart is called once a new binary is in
+// place; it must stop the agent so the service manager starts the new one.
+func (d *Dispatcher) SetUpdater(serverURL string, restart func()) {
+	d.serverURL, d.onRestart = serverURL, restart
 }
 
 // SetTransferClient enables file_get / file_put against the enrolled server.
@@ -223,6 +232,9 @@ func (d *Dispatcher) run(parent context.Context, j job) {
 	case protocol.TypeFileGet, protocol.TypeFilePut:
 		d.runTransfer(ctx, j.cmd)
 		return
+	case protocol.TypeUpdateAgent:
+		d.runUpdate(ctx, j.cmd)
+		return
 	}
 
 	d.publish(&protocol.Result{
@@ -372,4 +384,42 @@ func (d *Dispatcher) runTransfer(parent context.Context, cmd protocol.Command) {
 		d.log.Warn("file transfer failed", "id", cmd.ID, "type", cmd.Type, "err", err)
 	}
 	d.finish(out)
+}
+
+// runUpdate installs a signed release, reports, then asks for a restart. The
+// result is published before the restart so the dashboard sees the outcome;
+// the new version shows up in the next status message.
+func (d *Dispatcher) runUpdate(parent context.Context, cmd protocol.Command) {
+	d.publish(&protocol.Result{
+		V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
+		Kind: protocol.KindAccepted, Status: protocol.StatusRunning,
+	})
+	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
+	defer cancel()
+
+	startedAt := time.Now()
+	err := update.Apply(ctx, d.serverURL, cmd.Update)
+	finishedAt := time.Now()
+	duration := finishedAt.Sub(startedAt).Milliseconds()
+
+	out := &protocol.Result{
+		V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
+		Kind:      protocol.KindResult,
+		StartedAt: &startedAt, FinishedAt: &finishedAt, DurationMS: &duration,
+		AgentVersion: buildinfo.Version,
+	}
+	if err != nil {
+		d.log.Warn("agent update refused", "id", cmd.ID, "err", err)
+		out.Status, out.ErrorCode, out.Error = protocol.StatusFailed, protocol.ErrUpdateRefused, err.Error()
+		d.finish(out)
+		return
+	}
+	exit := 0
+	out.Status, out.ExitCode = protocol.StatusCompleted, &exit
+	out.Stdout = fmt.Sprintf("installed %s (was %s); restarting\n", cmd.Update.Version, buildinfo.Version)
+	d.log.Info("agent updated, restarting", "from", buildinfo.Version, "to", cmd.Update.Version)
+	d.finish(out)
+	if d.onRestart != nil {
+		d.onRestart()
+	}
 }

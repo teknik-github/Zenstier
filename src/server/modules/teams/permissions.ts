@@ -17,6 +17,7 @@ export const PERMISSIONS = [
   "command:read",
   "command:execute",
   "file:transfer",
+  "device:update_agent",
   // Assistance
   "ai:use",
   // Governance
@@ -97,6 +98,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     label: "Transfer files",
     description:
       "Copy files to and from team devices. Files are written as root, anywhere on the host.",
+    sensitive: true,
+  },
+  {
+    key: "device:update_agent",
+    group: "Commands",
+    label: "Update agents",
+    description:
+      "Install a newer signed agent release on team devices. Only releases signed with the operator's key are accepted.",
     sensitive: true,
   },
   {

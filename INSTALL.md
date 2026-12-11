@@ -219,6 +219,31 @@ Who may sign in:
 Zenstier's TOTP is not asked for on SSO logins: enforce MFA at the provider.
 Provider tokens are not stored, only the account link.
 
+## Optional: signed agent self-update
+
+Agents can be updated from the dashboard (**Devices → device → Update
+agent**), but only to a release signed with **your** key. The dashboard and
+broker cannot sign, so compromising them does not let anyone push code to your
+hosts. An agent built without a key refuses every remote update.
+
+```bash
+pnpm agent:release keygen                  # private key -> ~/.zenstier/agent-release.key
+                                           # public key  -> agent/keys/agent-release.pub (commit it)
+pnpm agent:build                           # embeds agent/keys/agent-release.pub
+# install these agents on your hosts once, the usual way
+
+# for each later release:
+make -C agent build-all VERSION=0.2.0
+pnpm agent:release sign --key ~/.zenstier/agent-release.key
+```
+
+Keep the private key offline and backed up. Losing it means reinstalling
+agents by hand to roll over to a new key. The agent refuses downgrades and
+keeps the previous binary as `zenstier.prev` beside the new one. Releases are
+served from `AGENT_RELEASES_DIR` (default `agent/dist`). Granting the
+`device:update_agent` permission (Owner and Admin by default) controls who may
+trigger an update.
+
 ## Optional: alert delivery
 
 Alerts are recorded regardless; these just decide where they are *sent*.

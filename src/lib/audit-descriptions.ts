@@ -78,6 +78,7 @@ const ACTION_LABELS: Record<string, string> = {
   USER_SSO_LINKED: "Single sign-on linked",
   FILE_TRANSFER_REQUESTED: "File transfer",
   FILE_DOWNLOADED: "File downloaded",
+  AGENT_UPDATE_REQUESTED: "Agent update",
 };
 
 export function auditLabel(action: string): string {
@@ -147,6 +148,9 @@ export function auditDetail(entry: AuditEntryLike): string {
 
     case "FILE_DOWNLOADED":
       return str(m.path) ?? "a file";
+
+    case "AGENT_UPDATE_REQUESTED":
+      return `${str(m.from) ?? "?"} → ${str(m.to) ?? "?"}`;
 
     case "TEAM_CREATED":
     case "TEAM_SETTINGS_UPDATED":

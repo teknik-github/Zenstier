@@ -139,3 +139,23 @@ export async function pullFileAction(
     return { ok: false, error: "Could not start the transfer" };
   }
 }
+
+/** Asks a device to install the newest signed agent release. */
+export async function updateAgentAction(
+  deviceId: string,
+): Promise<{ ok: boolean; error?: string; version?: string }> {
+  const ctx = await requirePermission("device:update_agent");
+  const parsed = z.string().min(1).max(128).safeParse(deviceId);
+  if (!parsed.success) return { ok: false, error: "Invalid device" };
+
+  const { requestAgentUpdate } = await import(
+    "@/server/modules/devices/agent-update.service"
+  );
+  try {
+    const res = await requestAgentUpdate({ userId: ctx.user.id, teamId: ctx.team.id }, parsed.data);
+    return { ok: true, version: res.version };
+  } catch (err) {
+    log.warn("agent update rejected", { error: String(err) });
+    return { ok: false, error: err instanceof Error ? err.message : "Update failed" };
+  }
+}

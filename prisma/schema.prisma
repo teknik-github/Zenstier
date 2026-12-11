@@ -103,6 +103,7 @@ enum AuditAction {
   USER_SSO_LINKED
   FILE_TRANSFER_REQUESTED
   FILE_DOWNLOADED
+  AGENT_UPDATE_REQUESTED
 }
 
 enum TransferDirection {

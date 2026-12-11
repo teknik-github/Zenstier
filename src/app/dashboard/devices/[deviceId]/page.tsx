@@ -10,6 +10,7 @@ import {
   type InventoryData,
 } from "@/components/devices/device-inventory";
 import { DeviceFiles } from "@/components/devices/device-files";
+import { AgentUpdateButton } from "@/components/devices/agent-update-button";
 import { env } from "@/server/config/env";
 
 export default async function DeviceDetailPage({
@@ -47,6 +48,15 @@ export default async function DeviceDetailPage({
     : null;
 
   const online = device.status === "ONLINE";
+
+  const update = ctx.can("device:update_agent")
+    ? await (async () => {
+        const { availableUpdate } = await import(
+          "@/server/modules/devices/agent-update.service"
+        );
+        return availableUpdate(device);
+      })()
+    : null;
 
   const canTransfer = ctx.can("file:transfer");
   const transfers = canTransfer
@@ -99,6 +109,15 @@ export default async function DeviceDetailPage({
               </div>
             ))}
           </dl>
+          {update && (
+            <div className="mt-4">
+              <AgentUpdateButton
+                deviceId={device.deviceId}
+                version={update.version}
+                online={online}
+              />
+            </div>
+          )}
         </CardContent>
       </Card>
 

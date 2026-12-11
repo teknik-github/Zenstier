@@ -30,6 +30,7 @@ const (
 	TypeUpdateGroups = "update_groups"
 	TypeFileGet      = "file_get"
 	TypeFilePut      = "file_put"
+	TypeUpdateAgent  = "update_agent"
 )
 
 // Result kinds.
@@ -61,7 +62,18 @@ const (
 	ErrTimeout         = "timeout"
 	ErrInternal        = "internal"
 	ErrTransferFailed  = "transfer_failed"
+	ErrUpdateRefused   = "update_refused"
 )
+
+// AgentUpdate describes a signed release. Signature is base64 ed25519 over
+// update.Manifest(Version, Arch, SHA256).
+type AgentUpdate struct {
+	Version   string `json:"version"`
+	Arch      string `json:"arch"`
+	URL       string `json:"url"`
+	SHA256    string `json:"sha256"`
+	Signature string `json:"signature"`
+}
 
 // Transfer is the HTTP leg of a file_get or file_put. Token is single-use and
 // authorises only URL.
@@ -96,6 +108,7 @@ type Command struct {
 	TargetID   string            `json:"target_id,omitempty"` // for type=cancel
 	Groups     []string          `json:"groups,omitempty"`    // for type=update_groups
 	Transfer   *Transfer         `json:"transfer,omitempty"`  // for type=file_get|file_put
+	Update     *AgentUpdate      `json:"update,omitempty"`    // for type=update_agent
 }
 
 // Validate applies the checks that must pass before a command is queued.
@@ -118,6 +131,10 @@ func (c *Command) Validate() error {
 	case TypeFileGet, TypeFilePut:
 		if c.Transfer == nil || c.Transfer.URL == "" || c.Transfer.Token == "" || c.Transfer.Path == "" {
 			return fmt.Errorf("%s requires transfer.url, transfer.token and transfer.path", c.Type)
+		}
+	case TypeUpdateAgent:
+		if c.Update == nil || c.Update.URL == "" || c.Update.Signature == "" {
+			return fmt.Errorf("update_agent requires update.url and update.signature")
 		}
 	case TypeUpdateGroups, TypePing, TypeCollectFacts:
 	default:

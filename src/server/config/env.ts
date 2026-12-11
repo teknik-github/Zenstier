@@ -125,6 +125,12 @@ const envSchema = z.object({
   /** Stored copies are deleted this long after the transfer was requested. */
   FILE_TRANSFER_RETENTION_HOURS: z.coerce.number().int().positive().default(24),
 
+  /**
+   * Signed agent releases offered for remote update: zenstier-linux-<arch>
+   * plus its .release.json from `pnpm agent:release sign`.
+   */
+  AGENT_RELEASES_DIR: z.string().min(1).default("./agent/dist"),
+
   /** Disables the MQTT worker; useful for `next build` and unit tests. */
   ZENSTIER_DISABLE_WORKER: z
     .union([z.literal("1"), z.literal("true")])

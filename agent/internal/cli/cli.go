@@ -3,11 +3,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -118,6 +120,9 @@ func Run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(),
 		syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// Set by a successful self-update; makes the exit non-zero so even a
+	// Restart=on-failure unit brings the new binary up.
+	var restartRequested atomic.Bool
 
 	// The dispatcher needs the client to publish; the client needs the
 	// dispatcher's handler. Break the cycle with an indirection.
@@ -128,6 +133,10 @@ func Run(args []string) error {
 
 	d := dispatch.New(cfg.DeviceID, cfg.Exec, pub, log)
 	d.SetTransferClient(transfer.New(cfg.ServerURL))
+	d.SetUpdater(cfg.ServerURL, func() {
+		restartRequested.Store(true)
+		stop()
+	})
 
 	client, err = mqttc.New(cfg, d.HandleMessage, log)
 	if err != nil {
@@ -163,6 +172,9 @@ func Run(args []string) error {
 				log.Warn("timed out waiting for running commands")
 			}
 			client.Disconnect()
+			if restartRequested.Load() {
+				return errors.New("exiting to restart into the updated binary")
+			}
 			return nil
 		case <-heartbeat.C:
 			if client.IsConnected() {
