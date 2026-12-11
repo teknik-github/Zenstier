@@ -98,6 +98,12 @@ const ACTION_LABELS: Record<string, string> = {
   COMMAND_APPROVAL_EXPIRED: "Approval expired",
   COMMAND_APPROVAL_CANCELLED: "Approval request cancelled",
   TERMINAL_REPLAYED: "Terminal recording viewed",
+  AGENT_ROLLOUT_CREATED: "Agent rollout started",
+  AGENT_ROLLOUT_PAUSED: "Agent rollout paused",
+  AGENT_ROLLOUT_RESUMED: "Agent rollout resumed",
+  AGENT_ROLLOUT_CANCELLED: "Agent rollout cancelled",
+  AGENT_ROLLOUT_COMPLETED: "Agent rollout completed",
+  AGENT_ROLLOUT_FAILED: "Agent rollout halted",
 };
 
 /** "script deploy v3 (env=prod)" for a dispatch that ran a saved script. */
@@ -234,6 +240,44 @@ export function auditDetail(entry: AuditEntryLike): string {
 
     case "AGENT_UPDATE_REQUESTED":
       return `${str(m.from) ?? "?"} → ${str(m.to) ?? "?"}`;
+
+    case "AGENT_ROLLOUT_CREATED": {
+      const all =
+        m.versions && typeof m.versions === "object"
+          ? Object.values(m.versions as Record<string, unknown>)
+          : [];
+      const versions = [...new Set(all.filter((v) => typeof v === "string"))].join(", ");
+      const n = typeof m.devices === "number" ? m.devices : null;
+      return [
+        versions ? `to ${versions}` : null,
+        str(m.scope),
+        n !== null ? `${n} device${n === 1 ? "" : "s"}` : null,
+        typeof m.canary === "number" ? `canary ${m.canary}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ") || "a rollout";
+    }
+
+    case "AGENT_ROLLOUT_PAUSED":
+    case "AGENT_ROLLOUT_RESUMED":
+      return str(m.scope) ?? "a rollout";
+
+    case "AGENT_ROLLOUT_CANCELLED": {
+      const n = typeof m.notSent === "number" ? m.notSent : null;
+      return [str(m.scope), n ? `${n} not sent` : null].filter(Boolean).join(" · ") || "a rollout";
+    }
+
+    case "AGENT_ROLLOUT_COMPLETED":
+    case "AGENT_ROLLOUT_FAILED": {
+      const n = (k: string) => (typeof m[k] === "number" ? (m[k] as number) : 0);
+      return [
+        str(m.scope),
+        `${n("succeeded")} updated, ${n("failed")} failed, ${n("skipped")} skipped`,
+        str(m.reason),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    }
 
     case "TEAM_CREATED":
     case "TEAM_SETTINGS_UPDATED":

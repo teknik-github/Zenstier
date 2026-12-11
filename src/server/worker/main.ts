@@ -49,6 +49,8 @@ const ALERT_INTERVAL_MS = 60_000;
 const AUDIT_SINK_INTERVAL_MS = 15_000;
 /** Freshness rules and group moves; facts arrive at most every few hours. */
 const COMPLIANCE_INTERVAL_MS = 10 * 60_000;
+/** Staged agent rollouts; soak and wave timings are minutes. */
+const ROLLOUT_INTERVAL_MS = 15_000;
 
 let graceUntil = 0;
 let client: MqttClient | null = null;
@@ -295,6 +297,17 @@ async function main() {
     );
   }, COMPLIANCE_INTERVAL_MS);
 
+  // advanceRollouts guards itself, so a slow tick makes the next a no-op.
+  const { advanceRollouts } = await import(
+    "@/server/modules/rollouts/rollout.driver"
+  );
+  const runRollouts = timed("rollouts", () => advanceRollouts());
+  const rollouts = setInterval(() => {
+    void runRollouts().catch((err) =>
+      log.error("rollout driver failed", { error: String(err) }),
+    );
+  }, ROLLOUT_INTERVAL_MS);
+
   const shutdown = async (signal: string) => {
     log.info("shutting down", { signal });
     clearInterval(reaper);
@@ -305,6 +318,7 @@ async function main() {
     clearInterval(auditSinks);
     clearInterval(compliance);
     stopHeartbeat();
+    clearInterval(rollouts);
     try {
       await client?.endAsync();
       await prisma.$disconnect();

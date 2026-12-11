@@ -399,7 +399,7 @@ sink id (`sink`).
 | `zenstier_worker_up` | | 1 while the worker's heartbeat is under 45s old |
 | `zenstier_worker_mqtt_connected` | | 1 while the worker is connected to the broker |
 | `zenstier_worker_start_time_seconds` | | Worker process start time |
-| `zenstier_worker_timer_last_run_timestamp_seconds` | `timer` | Last error-free run of `reaper`, `retention`, `scheduler`, `alerts`, `audit_sinks`, `compliance`, `file_pruner` |
+| `zenstier_worker_timer_last_run_timestamp_seconds` | `timer` | Last error-free run of `reaper`, `retention`, `scheduler`, `alerts`, `audit_sinks`, `compliance`, `file_pruner`, `rollouts` |
 | `zenstier_metrics_scrape_duration_seconds` | | Time the last uncached scrape took |
 
 The worker is a separate process, so it reports through a heartbeat it writes

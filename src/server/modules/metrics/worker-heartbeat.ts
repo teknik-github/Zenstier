@@ -28,6 +28,7 @@ export const WORKER_TIMERS = [
   "audit_sinks",
   "compliance",
   "file_pruner",
+  "rollouts",
 ] as const;
 export type WorkerTimer = (typeof WORKER_TIMERS)[number];
 
