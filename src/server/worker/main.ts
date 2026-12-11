@@ -41,6 +41,8 @@ const RETENTION_INTERVAL_MS = 60 * 60_000;
 const SCHEDULER_INTERVAL_MS = 30_000;
 /** Agents heartbeat every 30s; evaluating each minute is enough resolution. */
 const ALERT_INTERVAL_MS = 60_000;
+/** Audit sinks only send rows older than their 30s settle window anyway. */
+const AUDIT_SINK_INTERVAL_MS = 15_000;
 
 let graceUntil = 0;
 let client: MqttClient | null = null;
@@ -253,6 +255,15 @@ async function main() {
     );
   }, ALERT_INTERVAL_MS);
 
+  const { deliverAuditSinks } = await import(
+    "@/server/modules/audit/audit-sink.service"
+  );
+  const auditSinks = setInterval(() => {
+    void deliverAuditSinks().catch((err) =>
+      log.error("audit sink delivery failed", { error: String(err) }),
+    );
+  }, AUDIT_SINK_INTERVAL_MS);
+
   const shutdown = async (signal: string) => {
     log.info("shutting down", { signal });
     clearInterval(reaper);
@@ -260,6 +271,7 @@ async function main() {
     clearInterval(filePruner);
     clearInterval(scheduler);
     clearInterval(alerts);
+    clearInterval(auditSinks);
     try {
       await client?.endAsync();
       await prisma.$disconnect();

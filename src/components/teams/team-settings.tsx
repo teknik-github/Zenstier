@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState, useTransition } from "react";
+import { useActionState, useState, useTransition, type ReactNode } from "react";
 import { useFormStatus } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -82,11 +82,14 @@ export function TeamSettings({
   deviceCount,
   memberCount,
   canManageSettings,
+  children,
 }: {
   team: { id: string; name: string; slug: string; isPersonal: boolean };
   deviceCount: number;
   memberCount: number;
   canManageSettings: boolean;
+  /** Further settings sections, rendered above the danger zone. */
+  children?: ReactNode;
 }) {
   const [renameState, renameFormAction] = useActionState<ActionState, FormData>(
     renameTeamAction,
@@ -158,6 +161,8 @@ export function TeamSettings({
           </div>
         </CardContent>
       </Card>
+
+      {children}
 
       <Card className="border-destructive/40">
         <CardHeader>

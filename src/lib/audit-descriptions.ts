@@ -81,6 +81,10 @@ const ACTION_LABELS: Record<string, string> = {
   AGENT_UPDATE_REQUESTED: "Agent update",
   TERMINAL_OPENED: "Terminal opened",
   TERMINAL_CLOSED: "Terminal closed",
+  AUDIT_EXPORTED: "Audit log exported",
+  AUDIT_SINK_CREATED: "Audit stream added",
+  AUDIT_SINK_UPDATED: "Audit stream changed",
+  AUDIT_SINK_DELETED: "Audit stream removed",
 };
 
 export function auditLabel(action: string): string {
@@ -224,6 +228,23 @@ export function auditDetail(entry: AuditEntryLike): string {
 
     case "TEAM_INVITE_REVOKED":
       return str(m.email) ?? "an invite";
+
+    case "AUDIT_EXPORTED": {
+      const format = typeof m.format === "string" ? m.format.toUpperCase() : null;
+      const from = str(m.from);
+      const to = str(m.to);
+      const range = from || to ? `${from ?? "start"} → ${to ?? "now"}` : "all time";
+      return [format, range, str(m.action), str(m.actor)].filter(Boolean).join(" · ");
+    }
+
+    case "AUDIT_SINK_CREATED":
+      return [str(m.name), str(m.host)].filter(Boolean).join(" · ") || "a stream";
+
+    case "AUDIT_SINK_UPDATED":
+      return [str(m.name), str(m.change)].filter(Boolean).join(" · ") || "a stream";
+
+    case "AUDIT_SINK_DELETED":
+      return str(m.name) ?? "a stream";
 
     default:
       // Never fall back to a bare cuid: it is noise to a reader.

@@ -260,7 +260,11 @@ curl -H "Authorization: Bearer $ZENSTIER_TOKEN" ${baseUrl}/api/v1/batches/<batch
             <code>deviceIds</code> or <code>groupId</code>, optional{" "}
             <code>timeoutMs</code>, <code>broadcast</code>),{" "}
             <code>GET /api/v1/commands/&#123;commandId&#125;</code>,{" "}
-            <code>GET /api/v1/batches/&#123;batchId&#125;</code>. 120 requests
+            <code>GET /api/v1/batches/&#123;batchId&#125;</code>,{" "}
+            <code>GET /api/v1/audit</code> (optional <code>since</code>,{" "}
+            <code>until</code>, <code>action</code>, <code>actor</code>,{" "}
+            <code>order</code>, <code>limit</code>; follow{" "}
+            <code>nextCursor</code> with <code>cursor</code>). 120 requests
             per minute per token; commands also count against your own command
             rate limit.
           </p>

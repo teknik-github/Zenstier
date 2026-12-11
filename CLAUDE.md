@@ -53,7 +53,7 @@ Scripts that import server code use `tsx --conditions=react-server --tsconfig ts
 4. The **worker** (`src/server/worker/`) is the only process that writes inbound facts to Postgres. It republishes them to Redis pub/sub (`infrastructure/events/bus.ts`).
 5. `/api/events` (SSE) subscribes to Redis for the team's devices and streams `SseEvent`s to the browser.
 
-The worker runs as a separate process with a fixed MQTT client id (`zenstier-worker`), so starting a second worker evicts the first. It also runs the timers for the stale-device/command reaper, metric retention roll-up, cron schedules and alert evaluation. Do not move MQTT subscription into Next.js, because each server instance would write duplicate rows and HMR would leak connections.
+The worker runs as a separate process with a fixed MQTT client id (`zenstier-worker`), so starting a second worker evicts the first. It also runs the timers for the stale-device/command reaper, metric retention roll-up, cron schedules, alert evaluation and audit-sink delivery (`modules/audit/`, cursor-based, at-least-once). Do not move MQTT subscription into Next.js, because each server instance would write duplicate rows and HMR would leak connections.
 
 Messages can arrive out of order. A late `accepted/running` must never overwrite a terminal status. The worker enforces this with conditional `updateMany`, and the browser reducer enforces it again. Presence is fenced by `session_id`.
 
