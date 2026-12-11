@@ -18,6 +18,8 @@ const bodySchema = z.object({
   timeoutMs: z.number().int().optional(),
   /** Send one message to the group's broadcast topic instead of per device. */
   broadcast: z.boolean().optional(),
+  /** Shown to approvers if the team's approval policy holds the command. */
+  reason: z.string().max(500).optional(),
 });
 
 /**
@@ -25,7 +27,9 @@ const bodySchema = z.object({
  *
  * Dispatches exactly as the console does: same validation, rate limit, and
  * audit row (attributed to the token's creator and naming the token).
- * Returns 202 with the command ids to poll.
+ * Returns 202 with the command ids to poll, or, when the team's approval
+ * policy holds the command, 202 with `status: "pending_approval"` and the
+ * request to poll at /api/v1/approvals/{id}.
  */
 export async function POST(request: Request) {
   try {
@@ -57,6 +61,7 @@ export async function POST(request: Request) {
     try {
       outcome = await dispatchCommand(ctx.userId, ctx.team.id, input.data, {
         apiTokenId: ctx.tokenId,
+        reason: body.data.reason,
       });
     } catch (err) {
       // Dispatch failures are the caller's to fix (offline, rate limited,
@@ -64,8 +69,27 @@ export async function POST(request: Request) {
       throw new ApiError(409, "not_dispatched", err instanceof Error ? err.message : "Dispatch failed");
     }
 
+    if (outcome.approval) {
+      return Response.json(
+        {
+          status: "pending_approval",
+          approvalRequestId: outcome.approval.requestId,
+          expiresAt: outcome.approval.expiresAt,
+          reasons: outcome.approval.reasons,
+          batchId: null,
+          dispatched: [],
+          skipped: [],
+        },
+        {
+          status: 202,
+          headers: { Location: `/api/v1/approvals/${outcome.approval.requestId}` },
+        },
+      );
+    }
+
     return Response.json(
       {
+        status: "dispatched",
         batchId: outcome.batchId,
         dispatched: outcome.dispatched,
         skipped: outcome.skipped,

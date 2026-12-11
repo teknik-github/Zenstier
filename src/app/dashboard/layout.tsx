@@ -5,6 +5,7 @@ import { AppSidebar } from "@/components/app-sidebar";
 import { SiteHeader } from "@/components/site-header";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { EventStreamProvider } from "@/components/realtime/event-stream";
+import { countPendingApprovals } from "@/server/modules/approvals/approval.service";
 
 export default async function DashboardLayout({
   children,
@@ -13,12 +14,13 @@ export default async function DashboardLayout({
 
   // One SSE connection for the whole dashboard: HTTP/1.1 allows only six
   // connections per origin, so a stream per page would starve navigation.
-  const [devices, memberships] = await Promise.all([
+  const [devices, memberships, pendingApprovals] = await Promise.all([
     prisma.device.findMany({
       where: { teamId: ctx.team.id },
       select: { deviceId: true },
     }),
     listTeamsForUser(ctx.user.id),
+    ctx.can("command:approve") ? countPendingApprovals(ctx.team.id, ctx.user.id) : 0,
   ]);
 
   return (
@@ -46,6 +48,7 @@ export default async function DashboardLayout({
             isPersonal: m.team.isPersonal,
           }))}
           permissions={[...ctx.permissions]}
+          pendingApprovals={pendingApprovals}
         />
         <SidebarInset>
           <SiteHeader />

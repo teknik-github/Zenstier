@@ -14,6 +14,8 @@ export interface DispatchState {
   batchId?: string;
   dispatched?: { deviceId: string; commandId: string }[];
   skipped?: { deviceId: string; reason: string }[];
+  /** Set when the team's approval policy held the command. */
+  approval?: { requestId: string; expiresAt: string; reasons: string[] };
 }
 
 export async function dispatchCommandAction(
@@ -35,13 +37,16 @@ export async function dispatchCommandAction(
   }
 
   try {
-    const result = await dispatchCommand(ctx.user.id, ctx.team.id, parsed.data);
+    const result = await dispatchCommand(ctx.user.id, ctx.team.id, parsed.data, {
+      reason: formData.get("reason")?.toString() || undefined,
+    });
     revalidatePath("/dashboard/console");
     return {
       ok: true,
       batchId: result.batchId,
       dispatched: result.dispatched,
       skipped: result.skipped,
+      approval: result.approval,
     };
   } catch (err) {
     log.warn("dispatch rejected", { error: String(err) });
@@ -55,6 +60,8 @@ export interface RunResult {
   batchId?: string;
   dispatched: { deviceId: string; commandId: string }[];
   skipped: { deviceId: string; reason: string }[];
+  /** Set when the team's approval policy held the command. */
+  approval?: { requestId: string; expiresAt: string; reasons: string[] };
 }
 
 /**
@@ -68,7 +75,7 @@ export async function runCommandAction(
   command: string,
   deviceIds: string[],
   timeoutMs = 60_000,
-  target: { groupId?: string | null; broadcast?: boolean } = {},
+  target: { groupId?: string | null; broadcast?: boolean; reason?: string } = {},
 ): Promise<RunResult> {
   const ctx = await requirePermission("command:execute");
 
@@ -90,12 +97,15 @@ export async function runCommandAction(
   }
 
   try {
-    const result = await dispatchCommand(ctx.user.id, ctx.team.id, parsed.data);
+    const result = await dispatchCommand(ctx.user.id, ctx.team.id, parsed.data, {
+      reason: typeof target.reason === "string" ? target.reason : undefined,
+    });
     return {
       ok: true,
       batchId: result.batchId,
       dispatched: result.dispatched,
       skipped: result.skipped,
+      approval: result.approval,
     };
   } catch (err) {
     log.warn("console dispatch rejected", { error: String(err) });

@@ -221,7 +221,7 @@ export async function runDueSchedules(now: Date = new Date()): Promise<number> {
         groupId: schedule.groupId,
         timeoutMs: schedule.timeoutMs,
         useBroadcastTopic: false,
-      });
+      }, { scheduleId: schedule.id });
 
       await prisma.schedule.update({
         where: { id: schedule.id },

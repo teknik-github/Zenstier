@@ -1,7 +1,11 @@
 import type { NextRequest } from "next/server";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { getTeamContext } from "@/server/modules/teams/context";
-import { subscribe, deviceChannel } from "@/server/infrastructure/events/bus";
+import {
+  subscribe,
+  deviceChannel,
+  teamChannel,
+} from "@/server/infrastructure/events/bus";
 import type { SseEvent } from "@/lib/protocol";
 
 export const runtime = "nodejs";
@@ -45,6 +49,7 @@ export async function GET(request: NextRequest) {
   }
 
   const publicIds = owned.map((d) => d.deviceId);
+  const teamId = ctx.team.id;
   const internalIds = owned.map((d) => d.id);
 
   const lastEventId = request.headers.get("last-event-id");
@@ -96,7 +101,9 @@ export async function GET(request: NextRequest) {
       // replay query and going live.
       let replaying = true;
       const pending: SseEvent[] = [];
-      unsubscribe = subscribe(publicIds.map(deviceChannel), (event) => {
+      // The team channel carries approval updates, which name no device.
+      const channels = [...publicIds.map(deviceChannel), teamChannel(teamId)];
+      unsubscribe = subscribe(channels, (event) => {
         if (!replaying) return send(event);
         if (pending.length >= MAX_REPLAY_BUFFER) return;
         pending.push(event);

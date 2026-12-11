@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import {
   createRoleAction,
   deleteRoleAction,
+  updateRoleAllowlistAction,
   updateRolePermissionsAction,
   type ActionState,
 } from "@/app/_actions/teams";
@@ -20,6 +21,8 @@ export interface RoleRow {
   name: string;
   description: string | null;
   permissions: string[];
+  /** Glob patterns; empty means unrestricted. */
+  commandAllowlist: string[];
   rank: number;
   isSystem: boolean;
   memberCount: number;
@@ -162,8 +165,83 @@ function RoleCard({
             </div>
           ))}
         </div>
+        <AllowlistEditor role={role} editable={editable} onError={onError} />
       </CardContent>
     </Card>
+  );
+}
+
+function AllowlistEditor({
+  role,
+  editable,
+  onError,
+}: {
+  role: RoleRow;
+  editable: boolean;
+  onError: (message: string | null) => void;
+}) {
+  const initial = role.commandAllowlist.join("\n");
+  const [text, setText] = useState(initial);
+  const [pending, startTransition] = useTransition();
+  const [saved, setSaved] = useState(false);
+
+  const save = () =>
+    startTransition(async () => {
+      const result = await updateRoleAllowlistAction(role.id, text);
+      onError(result.error ?? null);
+      if (result.ok) {
+        setSaved(true);
+        setTimeout(() => setSaved(false), 2000);
+      }
+    });
+
+  // Read-only roles with no allowlist have nothing worth showing.
+  if (!editable && role.commandAllowlist.length === 0) return null;
+
+  return (
+    <div className="mt-5 space-y-2 border-t pt-4">
+      <div className="flex items-center justify-between gap-2">
+        <label
+          htmlFor={`allowlist-${role.id}`}
+          className="text-sm font-medium"
+        >
+          Command allowlist
+          {role.commandAllowlist.length > 0 && (
+            <Badge variant="outline" className="ml-2">
+              {role.commandAllowlist.length} pattern
+              {role.commandAllowlist.length === 1 ? "" : "s"}
+            </Badge>
+          )}
+        </label>
+        <div className="flex items-center gap-2">
+          {saved && <span className="text-xs text-emerald-600">Saved</span>}
+          {editable && text !== initial && (
+            <Button size="sm" onClick={save} disabled={pending}>
+              Save allowlist
+            </Button>
+          )}
+        </div>
+      </div>
+      <textarea
+        id={`allowlist-${role.id}`}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        readOnly={!editable}
+        rows={Math.min(8, Math.max(3, role.commandAllowlist.length + 1))}
+        spellCheck={false}
+        placeholder={"uptime\nsystemctl status *\njournalctl -u * -n *"}
+        className="w-full rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 read-only:opacity-70 dark:bg-input/30"
+      />
+      <p className="text-xs text-muted-foreground">
+        One pattern per line. When the list is not empty, members with this
+        role can only run commands that match a pattern in full, from the
+        console, the API or a schedule. <code>*</code> matches any text except
+        shell operators (<code>; &amp; | &lt; &gt; $ ` ( )</code>), so{" "}
+        <code>systemctl status *</code> cannot be chained into a second
+        command. <code>?</code> matches one character. Leave it empty for no
+        restriction.
+      </p>
+    </div>
   );
 }
 

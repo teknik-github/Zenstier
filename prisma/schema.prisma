@@ -106,6 +106,33 @@ enum AuditAction {
   AGENT_UPDATE_REQUESTED
   TERMINAL_OPENED
   TERMINAL_CLOSED
+  COMMAND_APPROVAL_REQUESTED
+  COMMAND_APPROVAL_APPROVED
+  COMMAND_APPROVAL_REJECTED
+  COMMAND_APPROVAL_EXPIRED
+  COMMAND_APPROVAL_CANCELLED
+}
+
+/// When a team's commands need a second member's approval.
+enum ApprovalMode {
+  OFF
+  /// Commands matching a risky pattern, or reaching more devices than the
+  /// threshold.
+  CONDITIONAL
+  ALL
+}
+
+enum ApprovalStatus {
+  PENDING
+  /// Approved and dispatched.
+  APPROVED
+  REJECTED
+  EXPIRED
+  /// Withdrawn by the requester.
+  CANCELLED
+  /// Approved, but the dispatch itself failed (devices offline, rate limit,
+  /// requester lost access). Nothing ran.
+  FAILED
 }
 
 enum TransferDirection {
@@ -164,6 +191,8 @@ model User {
   apiTokens    ApiToken[]
   transfers    FileTransfer[]
   terminals    TerminalSession[]
+  approvalRequests  CommandApprovalRequest[] @relation("ApprovalRequester")
+  approvalDecisions CommandApprovalRequest[] @relation("ApprovalDecider")
 
   @@map("users")
 }
@@ -231,6 +260,14 @@ model Team {
   /// UI and never rendered back.
   telegramBotToken String?  @map("telegram_bot_token")
   telegramChatId   String?  @map("telegram_chat_id")
+  /// Four-eyes approval policy. See src/server/modules/approvals.
+  approvalMode            ApprovalMode @default(OFF) @map("approval_mode")
+  /// Glob patterns that mark a command as risky (CONDITIONAL mode).
+  approvalPatterns        String[]     @default([]) @map("approval_patterns")
+  /// Commands reaching more devices than this need approval (CONDITIONAL).
+  approvalDeviceThreshold Int?         @map("approval_device_threshold")
+  /// How long a request waits for a decision before it expires.
+  approvalTtlMinutes      Int          @default(60) @map("approval_ttl_minutes")
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
@@ -249,6 +286,7 @@ model Team {
   apiTokens    ApiToken[]
   transfers    FileTransfer[]
   terminals    TerminalSession[]
+  approvalRequests CommandApprovalRequest[]
 
   @@map("teams")
 }
@@ -269,6 +307,9 @@ model Role {
   /// Higher rank wins when comparing authority; used to stop a member editing
   /// or removing someone above them.
   rank        Int      @default(0)
+  /// Glob patterns every command from a member must match (see
+  /// src/server/modules/approvals/patterns.ts). Empty means unrestricted.
+  commandAllowlist String[] @default([]) @map("command_allowlist")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
@@ -820,6 +861,52 @@ model AlertRuleState {
   @@unique([ruleId, deviceId])
   @@index([state])
   @@map("alert_rule_states")
+}
+
+/// A command held by the team's approval policy instead of being published.
+///
+/// Holds everything needed to replay the dispatch on approval. The command is
+/// then dispatched as the requester, never the approver.
+model CommandApprovalRequest {
+  id          String @id @default(cuid())
+  teamId      String @map("team_id")
+  requesterId String @map("requester_id")
+
+  command           String
+  /// Replayed as given: public device ids, or a group.
+  deviceIds         String[] @default([]) @map("device_ids")
+  groupId           String?  @map("group_id")
+  useBroadcastTopic Boolean  @default(false) @map("use_broadcast_topic")
+  timeoutMs         Int      @map("timeout_ms")
+  /// Public ids of the devices the request resolved to when it was made, for
+  /// the approver to read. Group targets re-resolve at dispatch.
+  targetDeviceIds   String[] @default([]) @map("target_device_ids")
+  /// Why the policy held it, e.g. "matches rm -rf *".
+  reasons           String[] @default([])
+  /// The requester's justification.
+  reason            String?
+  /// Set when the request came through the REST API.
+  apiTokenId        String?  @map("api_token_id")
+
+  status       ApprovalStatus @default(PENDING)
+  expiresAt    DateTime       @map("expires_at")
+  decidedById  String?        @map("decided_by_id")
+  decidedAt    DateTime?      @map("decided_at")
+  decisionNote String?        @map("decision_note")
+  /// The dispatched batch, once approved.
+  batchId      String?        @map("batch_id")
+  error        String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  team      Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  requester User  @relation("ApprovalRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  decidedBy User? @relation("ApprovalDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@index([teamId, status, createdAt])
+  @@index([status, expiresAt])
+  @@map("command_approval_requests")
 }
 
 model AuditLog {

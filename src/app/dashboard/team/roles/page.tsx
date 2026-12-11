@@ -16,6 +16,7 @@ export default async function RolesPage() {
     name: r.name,
     description: r.description,
     permissions: r.permissions,
+    commandAllowlist: r.commandAllowlist,
     rank: r.rank,
     isSystem: r.isSystem,
     memberCount: r._count.members,
