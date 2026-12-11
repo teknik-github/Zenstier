@@ -17,6 +17,7 @@ export const API_TOKEN_PERMISSIONS = [
   "device:read",
   "command:read",
   "command:execute",
+  "audit:read",
 ] as const satisfies readonly Permission[];
 
 export type ApiTokenPermission = (typeof API_TOKEN_PERMISSIONS)[number];

@@ -1,13 +1,18 @@
 import { requirePermissionPage } from "@/server/modules/teams/context";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { TeamSettings } from "@/components/teams/team-settings";
+import { AuditSinks } from "@/components/teams/audit-sinks";
+import { listSinks } from "@/server/modules/audit/audit-sink.service";
 
 export default async function TeamSettingsPage() {
   const ctx = await requirePermissionPage("team:read");
+  const canManageSettings = ctx.can("team:manage_settings");
 
-  const [deviceCount, memberCount] = await Promise.all([
+  const [deviceCount, memberCount, sinks] = await Promise.all([
     prisma.device.count({ where: { teamId: ctx.team.id } }),
     prisma.teamMember.count({ where: { teamId: ctx.team.id } }),
+    // Endpoint URLs can embed collector tokens, so only settings managers see them.
+    canManageSettings ? listSinks(ctx.team.id) : Promise.resolve([]),
   ]);
 
   return (
@@ -19,8 +24,26 @@ export default async function TeamSettingsPage() {
         team={ctx.team}
         deviceCount={deviceCount}
         memberCount={memberCount}
-        canManageSettings={ctx.can("team:manage_settings")}
-      />
+        canManageSettings={canManageSettings}
+      >
+        {canManageSettings && (
+          <AuditSinks
+            sinks={sinks.map((s) => ({
+              id: s.id,
+              name: s.name,
+              url: s.url,
+              enabled: s.enabled,
+              cursorAt: s.cursorAt.toISOString(),
+              deliveredCount: s.deliveredCount,
+              lastAttemptAt: s.lastAttemptAt?.toISOString() ?? null,
+              lastSuccessAt: s.lastSuccessAt?.toISOString() ?? null,
+              lastError: s.lastError,
+              consecutiveFailures: s.consecutiveFailures,
+              nextAttemptAt: s.nextAttemptAt?.toISOString() ?? null,
+            }))}
+          />
+        )}
+      </TeamSettings>
     </div>
   );
 }

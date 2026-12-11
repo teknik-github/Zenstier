@@ -6,6 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { auditDetail, auditLabel } from "@/lib/audit-descriptions";
+import { AUDIT_ACTIONS } from "@/server/modules/audit/audit-log";
+import { AuditExportForm } from "@/components/audit/audit-export-form";
 
 const PAGE_SIZE = 10;
 
@@ -77,7 +79,7 @@ export default async function HistoryPage({
   const cmdPage = parsePage(params.cmd);
   const auditPage = parsePage(params.audit);
 
-  const [commands, commandCount, audit, auditCount] = await Promise.all([
+  const [commands, commandCount, audit, auditCount, members] = await Promise.all([
     prisma.command.findMany({
       where: { teamId: ctx.team.id },
       orderBy: { createdAt: "desc" },
@@ -93,6 +95,11 @@ export default async function HistoryPage({
       take: PAGE_SIZE,
     }),
     prisma.auditLog.count({ where: { teamId: ctx.team.id } }),
+    prisma.teamMember.findMany({
+      where: { teamId: ctx.team.id },
+      select: { user: { select: { email: true } } },
+      orderBy: { user: { email: "asc" } },
+    }),
   ]);
 
   return (
@@ -160,6 +167,18 @@ export default async function HistoryPage({
             param="cmd"
             otherParam="audit"
             otherValue={auditPage}
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Export audit log</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <AuditExportForm
+            actions={AUDIT_ACTIONS.map((value) => ({ value, label: auditLabel(value) }))}
+            actors={members.map((m) => m.user.email)}
           />
         </CardContent>
       </Card>

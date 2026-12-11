@@ -106,6 +106,10 @@ enum AuditAction {
   AGENT_UPDATE_REQUESTED
   TERMINAL_OPENED
   TERMINAL_CLOSED
+  AUDIT_EXPORTED
+  AUDIT_SINK_CREATED
+  AUDIT_SINK_UPDATED
+  AUDIT_SINK_DELETED
 }
 
 enum TransferDirection {
@@ -249,6 +253,7 @@ model Team {
   apiTokens    ApiToken[]
   transfers    FileTransfer[]
   terminals    TerminalSession[]
+  auditSinks   AuditSink[]
 
   @@map("teams")
 }
@@ -842,4 +847,44 @@ model AuditLog {
   @@index([teamId, createdAt])
   @@index([action, createdAt])
   @@map("audit_logs")
+}
+
+/// Streams the team's audit log to an external collector (a SIEM) as signed
+/// JSON batches. Delivery runs in the worker.
+///
+/// The cursor is the (createdAt, id) of the last row the receiver
+/// acknowledged with a 2xx. It only moves after a successful POST, so a crash
+/// or restart re-sends the in-flight batch rather than skipping it: delivery
+/// is at-least-once and receivers deduplicate on the event id.
+model AuditSink {
+  id     String @id @default(cuid())
+  teamId String @map("team_id")
+
+  name    String
+  url     String
+  /// HMAC-SHA256 key for the signature header. Shown once at creation (and on
+  /// rotation) and never rendered back, like the Telegram bot token.
+  secret  String
+  enabled Boolean @default(true)
+
+  cursorAt DateTime @map("cursor_at")
+  /// Tie-break within cursorAt. Empty means "nothing delivered at cursorAt".
+  cursorId String   @default("") @map("cursor_id")
+
+  deliveredCount      Int       @default(0) @map("delivered_count")
+  lastAttemptAt       DateTime? @map("last_attempt_at")
+  lastSuccessAt       DateTime? @map("last_success_at")
+  lastError           String?   @map("last_error")
+  /// Drives the retry backoff; reset by any successful delivery.
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+  nextAttemptAt       DateTime? @map("next_attempt_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@index([teamId])
+  @@index([enabled, nextAttemptAt])
+  @@map("audit_sinks")
 }

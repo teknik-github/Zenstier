@@ -259,6 +259,91 @@ alert** to confirm before relying on it.
 If the official Telegram host is blocked where you run Zenstier, point
 `TELEGRAM_API_BASE` at a mirror.
 
+## Optional: audit log export and SIEM streaming
+
+The audit log leaves Zenstier in three ways. All need `audit:read` to read,
+and all emit the same event object (`id`, `time`, `action`, `summary`,
+`detail`, `actor`, `target`, `metadata`, `ipAddress`, `userAgent`).
+
+- **Download.** **History → Export audit log** gives CSV or JSON Lines,
+  filtered by UTC date range, action and actor. Cells that a spreadsheet
+  would treat as a formula are prefixed with `'`. Each export is itself
+  recorded as *Audit log exported*.
+- **REST API.** `GET /api/v1/audit` with a token holding `audit:read`.
+  Filters: `since`, `until` (ISO 8601), `action`, `actor` (email), `order`
+  (`desc` by default, or `asc`), `limit` (up to 500). Pass `nextCursor` back as
+  `cursor` until it is `null`. To tail with `order=asc`, also set `until` to
+  about a minute ago, so a row still being committed is not stepped over.
+- **Streaming.** Under **Team → Settings → Audit log streaming**, members
+  with `team:manage_settings` add an HTTPS endpoint. The worker POSTs signed
+  JSON batches to it.
+
+The endpoint must use `https://` and goes through the same SSRF guard as alert
+webhooks. Private addresses and plain `http://` are accepted only with
+`ALLOW_PRIVATE_WEBHOOKS=true`. No custom headers are sent apart from the
+signature, so a collector that needs its own token can take it in the URL.
+Syslog is not supported. Point the stream at an HTTP input on your collector
+instead, such as the `http` input of Logstash or Fluent Bit, or Vector.
+
+### Delivery
+
+- Up to 100 events per POST, oldest first. Events go out about 30 seconds
+  after they are recorded, and each stream is checked every 15 seconds.
+- **At-least-once.** A stream's position only advances after a `2xx`. If the
+  worker stops between your `2xx` and saving the position, the batch is sent
+  again. Deduplicate on the event `id`. Nothing is skipped.
+- Any other response fails the batch, redirects included (they are not
+  followed). Retries back off from 30 seconds, doubling up to once an hour,
+  and the failure count, last error and next retry are shown in settings.
+  Streams are never disabled automatically, and undelivered events wait in
+  the audit log. **Pause** stops delivery and **Resume** retries at once.
+- **Send test event** posts one event with `"type": "audit.test"` and does not
+  move the position.
+
+```http
+POST /your/path HTTP/1.1
+Content-Type: application/json
+User-Agent: Zenstier-Audit/1
+X-Zenstier-Event: audit.batch
+X-Zenstier-Delivery: 5d0c…            (random per attempt, for your logs)
+X-Zenstier-Timestamp: 1765440000      (Unix seconds)
+X-Zenstier-Signature: v1=3f9a…        (hex HMAC-SHA256)
+
+{"type":"audit.batch","version":1,"deliveryId":"5d0c…","sentAt":"2026-12-11T08:00:00.000Z",
+ "team":{"id":"…","name":"Ops"},
+ "events":[{"id":"cm…","time":"2026-12-11T07:59:21.402Z","action":"COMMAND_DISPATCHED",
+            "summary":"Command dispatched","detail":"uptime · 2 devices",
+            "actor":{"id":"…","email":"ana@example.com","name":"Ana"},
+            "target":{"type":"batch","id":"…"},"metadata":{…},
+            "ipAddress":null,"userAgent":null}]}
+```
+
+### Verifying the signature
+
+The secret (`zst_sink_…`) is shown once when the stream is created or its
+secret is rotated. It is never displayed again. Rotating invalidates the old
+secret immediately. The signature is
+
+    v1=<hex( HMAC-SHA256( key = secret as UTF-8, message = "{timestamp}.{raw body}" ) )>
+
+Verify against the **raw** request body, before any JSON parsing. Compare in
+constant time and reject timestamps more than 5 minutes from your clock.
+Because the timestamp is inside the MAC, a captured request cannot be replayed
+later under a fresh timestamp. Each retry is signed again with a new
+timestamp.
+
+```js
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+function verify(secret, headers, rawBody) {
+  const ts = headers["x-zenstier-timestamp"];
+  const sig = headers["x-zenstier-signature"] ?? "";
+  if (!ts || Math.abs(Date.now() / 1000 - Number(ts)) > 300) return false;
+  const expected = "v1=" + createHmac("sha256", secret).update(`${ts}.${rawBody}`).digest("hex");
+  return sig.length === expected.length && timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+}
+```
+
 ## Upgrading
 
 After pulling a new version:
