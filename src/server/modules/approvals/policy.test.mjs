@@ -3,9 +3,13 @@
 // Run with: node --experimental-strip-types src/server/modules/approvals/policy.test.mjs
 import assert from "node:assert";
 import {
+  evaluateActionPolicy,
   evaluatePolicy,
+  isActionAllowedForRole,
   isAllowedByAllowlist,
   matchRiskyPatterns,
+  policyWeakenings,
+  samePolicy,
   validatePatternList,
 } from "./policy.ts";
 
@@ -112,6 +116,131 @@ check("policy CONDITIONAL trips on pattern or fan-out", () => {
     evaluatePolicy({ ...p, deviceThreshold: null }, "uptime", 1000).required,
     false,
   );
+});
+
+// ── Actions outside dispatchCommand ──
+
+const full = {
+  ...base,
+  mode: "CONDITIONAL",
+  requireForTerminal: true,
+  requireForFilePush: true,
+};
+const ACTIONS = ["TERMINAL", "FILE_PUSH", "FILE_PULL", "AGENT_UPDATE"];
+
+check("restricted roles may only update the agent", () => {
+  for (const a of ACTIONS) assert.equal(isActionAllowedForRole(a, []), true, a);
+  const list = ["uptime"];
+  assert.equal(isActionAllowedForRole("TERMINAL", list), false);
+  assert.equal(isActionAllowedForRole("FILE_PUSH", list), false);
+  assert.equal(isActionAllowedForRole("FILE_PULL", list), false);
+  assert.equal(isActionAllowedForRole("AGENT_UPDATE", list), true);
+});
+
+check("actions: OFF holds nothing, ALL holds everything", () => {
+  for (const a of ACTIONS) {
+    assert.equal(evaluateActionPolicy({ ...full, mode: "OFF" }, a).required, false, a);
+    const d = evaluateActionPolicy({ ...full, mode: "ALL" }, a);
+    assert.equal(d.required, true, a);
+    assert.equal(d.reasons.length, 1);
+  }
+});
+
+check("actions: CONDITIONAL holds terminal and push, by toggle", () => {
+  assert.equal(evaluateActionPolicy(full, "TERMINAL").required, true);
+  assert.equal(evaluateActionPolicy(full, "FILE_PUSH").required, true);
+  assert.equal(evaluateActionPolicy(full, "FILE_PULL").required, false);
+  assert.equal(evaluateActionPolicy(full, "AGENT_UPDATE").required, false);
+  const relaxed = { ...full, requireForTerminal: false, requireForFilePush: false };
+  assert.equal(evaluateActionPolicy(relaxed, "TERMINAL").required, false);
+  assert.equal(evaluateActionPolicy(relaxed, "FILE_PUSH").required, false);
+  // The toggles do not relax ALL.
+  assert.equal(evaluateActionPolicy({ ...relaxed, mode: "ALL" }, "TERMINAL").required, true);
+});
+
+// ── Policy changes ──
+
+const cond = { ...full, patterns: ["rm -rf *", "reboot"], deviceThreshold: 5 };
+
+check("lowering the mode is weakening", () => {
+  assert.equal(policyWeakenings({ ...cond, mode: "ALL" }, cond).length, 1);
+  assert.equal(policyWeakenings(cond, { ...cond, mode: "OFF" }).length, 1);
+  assert.equal(policyWeakenings({ ...cond, mode: "ALL" }, { ...cond, mode: "OFF" }).length, 1);
+});
+
+check("raising the mode is not weakening, whatever else changes", () => {
+  assert.deepEqual(policyWeakenings({ ...cond, mode: "OFF" }, cond), []);
+  assert.deepEqual(
+    policyWeakenings(cond, { ...cond, mode: "ALL", patterns: [], deviceThreshold: null }),
+    [],
+  );
+  assert.deepEqual(
+    policyWeakenings(
+      { ...cond, mode: "OFF" },
+      { ...cond, patterns: [], requireForTerminal: false },
+    ),
+    [],
+  );
+});
+
+check("removing a pattern is weakening; adding or recasing is not", () => {
+  assert.equal(policyWeakenings(cond, { ...cond, patterns: ["reboot"] }).length, 1);
+  assert.deepEqual(policyWeakenings(cond, { ...cond, patterns: [...cond.patterns, "mkfs*"] }), []);
+  assert.deepEqual(policyWeakenings(cond, { ...cond, patterns: ["RM -RF *", " reboot "] }), []);
+  // Swapping one pattern for another still removes one.
+  assert.equal(policyWeakenings(cond, { ...cond, patterns: ["rm -rf *", "halt"] }).length, 1);
+});
+
+check("a higher or removed threshold is weakening; lower or added is not", () => {
+  assert.equal(policyWeakenings(cond, { ...cond, deviceThreshold: 10 }).length, 1);
+  assert.equal(policyWeakenings(cond, { ...cond, deviceThreshold: null }).length, 1);
+  assert.deepEqual(policyWeakenings(cond, { ...cond, deviceThreshold: 2 }), []);
+  assert.deepEqual(
+    policyWeakenings({ ...cond, deviceThreshold: null }, { ...cond, deviceThreshold: 50 }),
+    [],
+  );
+});
+
+check("turning off the terminal or push toggle is weakening", () => {
+  assert.equal(policyWeakenings(cond, { ...cond, requireForTerminal: false }).length, 1);
+  assert.equal(policyWeakenings(cond, { ...cond, requireForFilePush: false }).length, 1);
+  assert.deepEqual(
+    policyWeakenings(
+      { ...cond, requireForTerminal: false, requireForFilePush: false },
+      cond,
+    ),
+    [],
+  );
+});
+
+check("TTL changes are never weakening", () => {
+  assert.deepEqual(policyWeakenings(cond, { ...cond, ttlMinutes: 1440 }), []);
+  assert.deepEqual(policyWeakenings(cond, { ...cond, ttlMinutes: 5 }), []);
+});
+
+check("under ALL, editing what ALL ignores is not weakening", () => {
+  const all = { ...cond, mode: "ALL" };
+  assert.deepEqual(
+    policyWeakenings(all, { ...all, patterns: [], deviceThreshold: null, requireForTerminal: false }),
+    [],
+  );
+});
+
+check("several weakenings are all named", () => {
+  const w = policyWeakenings(cond, {
+    ...cond,
+    patterns: [],
+    deviceThreshold: null,
+    requireForTerminal: false,
+    requireForFilePush: false,
+  });
+  assert.equal(w.length, 4);
+});
+
+check("samePolicy ignores pattern order only", () => {
+  assert.equal(samePolicy(cond, { ...cond, patterns: ["reboot", "rm -rf *"] }), true);
+  assert.equal(samePolicy(cond, { ...cond, ttlMinutes: 61 }), false);
+  assert.equal(samePolicy(cond, { ...cond, requireForFilePush: false }), false);
 });
 
 if (failures) {

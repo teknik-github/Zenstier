@@ -16,6 +16,10 @@ import {
 } from "@/components/ui/table";
 import { pullFileAction } from "@/app/_actions/devices";
 import { useEventStream } from "@/components/realtime/event-stream";
+import {
+  ApprovalHeldNotice,
+  type HeldRequest,
+} from "@/components/approvals/approval-held-notice";
 
 export interface TransferRow {
   id: string;
@@ -66,6 +70,8 @@ export function DeviceFiles({
   const [uploading, setUploading] = useState(false);
   const [pulling, startPull] = useTransition();
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  // Set when the approval policy held the last push or pull.
+  const [held, setHeld] = useState<{ request: HeldRequest; what: string } | null>(null);
 
   // Re-read the list whenever a transfer the page shows changes state live.
   const liveKey = transfers
@@ -87,6 +93,7 @@ export function DeviceFiles({
     }
     setUploading(true);
     setMessage(null);
+    setHeld(null);
     try {
       const q = new URLSearchParams({ device: deviceId, path: pushPath, name: file.name, mode });
       const res = await fetch(`/api/v1/transfers?${q}`, {
@@ -94,9 +101,16 @@ export function DeviceFiles({
         body: file,
         headers: { "Content-Type": "application/octet-stream" },
       });
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        approval?: HeldRequest;
+      };
       if (!res.ok) throw new Error(body.error ?? `Upload failed (${res.status})`);
-      setMessage({ ok: true, text: "Uploaded. The device is fetching it now." });
+      if (body.approval) {
+        setHeld({ request: body.approval, what: `Sending ${file.name} to the device` });
+      } else {
+        setMessage({ ok: true, text: "Uploaded. The device is fetching it now." });
+      }
       if (fileRef.current) fileRef.current.value = "";
       router.refresh();
     } catch (err) {
@@ -109,8 +123,13 @@ export function DeviceFiles({
   function pull(e: React.FormEvent) {
     e.preventDefault();
     setMessage(null);
+    setHeld(null);
     startPull(async () => {
       const res = await pullFileAction(deviceId, pullPath);
+      if (res.ok && res.approval) {
+        setHeld({ request: res.approval, what: `Fetching ${pullPath}` });
+        return;
+      }
       setMessage(
         res.ok
           ? { ok: true, text: "Requested. The file appears below when the device has sent it." }
@@ -204,6 +223,7 @@ export function DeviceFiles({
           {message.text}
         </p>
       )}
+      {held && <ApprovalHeldNotice held={held.request} what={held.what} />}
 
       <Table>
         <TableHeader>

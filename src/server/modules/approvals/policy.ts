@@ -156,6 +156,10 @@ export interface ApprovalPolicy {
   /** More targets than this needs approval. Null disables the check. */
   deviceThreshold: number | null;
   ttlMinutes: number;
+  /** CONDITIONAL: hold terminal sessions. Ignored by OFF and ALL. */
+  requireForTerminal: boolean;
+  /** CONDITIONAL: hold file pushes. Ignored by OFF and ALL. */
+  requireForFilePush: boolean;
 }
 
 export const MIN_TTL_MINUTES = 5;
@@ -185,4 +189,114 @@ export function evaluatePolicy(
     );
   }
   return { required: reasons.length > 0, reasons };
+}
+
+// ── Actions outside dispatchCommand ─────────────────────────────────────────
+
+/** The paths that do not go through `dispatchCommand` but are gated too. */
+export type GatedAction = "TERMINAL" | "FILE_PUSH" | "FILE_PULL" | "AGENT_UPDATE";
+
+/**
+ * Whether a role may take an action at all.
+ *
+ * A role with a non-empty command allowlist is restricted. A shell, or a file
+ * written anywhere as root, escapes any allowlist, so such roles cannot open
+ * terminals or push files. Pulling is denied too: an allowlist that permits
+ * only `uptime` must not be able to read /etc/shadow. An agent update only
+ * installs a release signed with the build key, so it stays allowed.
+ */
+export function isActionAllowedForRole(action: GatedAction, allowlist: string[]): boolean {
+  if (allowlist.length === 0) return true;
+  return action === "AGENT_UPDATE";
+}
+
+/**
+ * Decides whether an action outside `dispatchCommand` needs a second member.
+ *
+ * ALL holds every action. CONDITIONAL holds terminals and file pushes unless
+ * the team turned that off; pulls and signed agent updates are not risky
+ * enough to hold under CONDITIONAL.
+ */
+export function evaluateActionPolicy(
+  policy: ApprovalPolicy,
+  action: GatedAction,
+): { required: boolean; reasons: string[] } {
+  if (policy.mode === "OFF") return { required: false, reasons: [] };
+  if (policy.mode === "ALL") {
+    return { required: true, reasons: ["team requires approval for every action"] };
+  }
+  if (action === "TERMINAL" && policy.requireForTerminal) {
+    return { required: true, reasons: ["team requires approval to open a terminal"] };
+  }
+  if (action === "FILE_PUSH" && policy.requireForFilePush) {
+    return { required: true, reasons: ["team requires approval to write files to devices"] };
+  }
+  return { required: false, reasons: [] };
+}
+
+// ── Policy changes ──────────────────────────────────────────────────────────
+
+const MODE_RANK: Record<ApprovalModeValue, number> = { OFF: 0, CONDITIONAL: 1, ALL: 2 };
+
+const MODE_NAMES: Record<ApprovalModeValue, string> = {
+  OFF: "off",
+  CONDITIONAL: "risky commands",
+  ALL: "every command",
+};
+
+const normalisePattern = (p: string) => p.trim().toLowerCase();
+
+/**
+ * How `after` holds less than `before`, one phrase per difference. Empty when
+ * the change only tightens the policy (or changes nothing that matters).
+ *
+ * Only what the new mode reads is compared: ALL ignores patterns, threshold
+ * and toggles, so editing them under ALL weakens nothing, and moving off ALL
+ * later is itself a weakening that a second member reviews in full.
+ *
+ * The TTL is not compared. A longer TTL lets a request wait longer, but every
+ * held action still needs a different member to approve it, so it cannot let
+ * anything through alone; a shorter one would only make requests lapse.
+ */
+export function policyWeakenings(before: ApprovalPolicy, after: ApprovalPolicy): string[] {
+  if (MODE_RANK[after.mode] < MODE_RANK[before.mode]) {
+    return [`mode lowered from ${MODE_NAMES[before.mode]} to ${MODE_NAMES[after.mode]}`];
+  }
+  if (after.mode !== "CONDITIONAL" || before.mode !== "CONDITIONAL") return [];
+
+  const out: string[] = [];
+  const kept = new Set(after.patterns.map(normalisePattern));
+  const removed = before.patterns.filter((p) => !kept.has(normalisePattern(p)));
+  if (removed.length) {
+    out.push(
+      `risky pattern${removed.length === 1 ? "" : "s"} removed: ${removed.map((p) => `"${p}"`).join(", ")}`,
+    );
+  }
+  if (before.deviceThreshold !== null) {
+    if (after.deviceThreshold === null) {
+      out.push(`device threshold removed (was ${before.deviceThreshold})`);
+    } else if (after.deviceThreshold > before.deviceThreshold) {
+      out.push(`device threshold raised from ${before.deviceThreshold} to ${after.deviceThreshold}`);
+    }
+  }
+  if (before.requireForTerminal && !after.requireForTerminal) {
+    out.push("terminals no longer need approval");
+  }
+  if (before.requireForFilePush && !after.requireForFilePush) {
+    out.push("file pushes no longer need approval");
+  }
+  return out;
+}
+
+/** True when the two policies would hold exactly the same things. */
+export function samePolicy(a: ApprovalPolicy, b: ApprovalPolicy): boolean {
+  const patterns = (p: ApprovalPolicy) => [...p.patterns].sort().join("\n");
+  return (
+    a.mode === b.mode &&
+    patterns(a) === patterns(b) &&
+    a.deviceThreshold === b.deviceThreshold &&
+    a.ttlMinutes === b.ttlMinutes &&
+    a.requireForTerminal === b.requireForTerminal &&
+    a.requireForFilePush === b.requireForFilePush
+  );
 }

@@ -20,10 +20,19 @@ import { checkCommandRateLimit } from "@/server/infrastructure/ratelimit/ratelim
 import { hashToken } from "@/server/modules/tokens/token.service";
 import { PROTOCOL_VERSION, topics, type ResultPayload } from "@/lib/protocol";
 import {
+  assertActionAllowed,
+  CommandNotAllowedError,
+  holdActionIfRequired,
+  loadApprovalPolicy,
+  type HeldForApproval,
+} from "@/server/modules/approvals/approval.gate";
+import { evaluateActionPolicy, type GatedAction } from "@/server/modules/approvals/policy";
+import {
   maxTransferBytes,
   removeStored,
   storagePath,
   storeStream,
+  type StoredFile,
 } from "./storage";
 
 const log = logger.child({ module: "transfers" });
@@ -71,14 +80,43 @@ function safeBaseName(name: string): string {
   return base.slice(0, 200);
 }
 
-async function onlineDevice(teamId: string, publicDeviceId: string) {
+async function teamDevice(teamId: string, publicDeviceId: string) {
   const device = await prisma.device.findFirst({
     where: { teamId, deviceId: publicDeviceId },
     select: { id: true, deviceId: true, name: true, status: true },
   });
   if (!device) throw new TransferError("Device not found", 404);
+  return device;
+}
+
+async function onlineDevice(teamId: string, publicDeviceId: string) {
+  const device = await teamDevice(teamId, publicDeviceId);
   if (device.status !== DeviceStatus.ONLINE) throw new TransferError("Device is offline", 409);
   return device;
+}
+
+/**
+ * The approval gate's two checks for a transfer: a restricted role may not
+ * move files at all, and the team policy may hold the transfer for a second
+ * member. Returns the hold, or null when the transfer may go ahead.
+ */
+async function gate(
+  actor: Actor,
+  action: Extract<GatedAction, "FILE_PUSH" | "FILE_PULL">,
+  hold: () => Promise<HeldForApproval | null>,
+): Promise<HeldForApproval | null> {
+  try {
+    await assertActionAllowed(actor.userId, actor.teamId, action);
+    return await hold();
+  } catch (err) {
+    if (err instanceof CommandNotAllowedError) throw new TransferError(err.message, 403);
+    throw err;
+  }
+}
+
+/** Gate check without holding: only the role restriction. */
+async function assertTransferAllowed(actor: Actor, action: "FILE_PUSH" | "FILE_PULL") {
+  await gate(actor, action, async () => null);
 }
 
 async function enforceRateLimit(actor: Actor, publicDeviceId: string) {
@@ -108,6 +146,8 @@ async function issue(
     label: string;
     mode?: number;
     stored?: { key: string; size: number; sha256: string };
+    /** Set when this transfer was held and then approved. */
+    approvalRequestId?: string;
   },
 ) {
   const commandId = randomUUID();
@@ -158,6 +198,7 @@ async function issue(
           path: opts.remotePath,
           transferId,
           ...(opts.stored ? { size: opts.stored.size, sha256: opts.stored.sha256 } : {}),
+          ...(opts.approvalRequestId ? { approvalRequestId: opts.approvalRequestId } : {}),
         },
       },
     }),
@@ -196,7 +237,16 @@ async function issue(
   return { transferId, commandId };
 }
 
-/** Dashboard → device. The upload is staged here until the agent fetches it. */
+export type TransferStart = { transferId: string; commandId: string } | { approval: HeldForApproval };
+
+/**
+ * Dashboard → device. The upload is staged here until the agent fetches it.
+ *
+ * When the team's policy holds pushes, the staged file waits for the decision
+ * with only the approval request pointing at it (pruneTransfers never sees
+ * it). Approval issues the transfer, with a fresh token, as the requester;
+ * rejection, cancellation or expiry deletes the bytes.
+ */
 export async function startPush(
   actor: Actor,
   input: {
@@ -205,19 +255,46 @@ export async function startPush(
     fileName: string;
     mode?: number;
     body: ReadableStream<Uint8Array> | Readable;
+    reason?: string;
   },
-) {
+): Promise<TransferStart> {
   let remotePath = normaliseRemotePath(input.remotePath);
   if (remotePath.endsWith("/")) remotePath += safeBaseName(input.fileName);
   if (input.mode !== undefined && !(Number.isInteger(input.mode) && input.mode >= 0 && input.mode <= 0o7777)) {
     throw new TransferError("Invalid file mode");
   }
 
-  const device = await onlineDevice(actor.teamId, input.deviceId);
-  await enforceRateLimit(actor, device.deviceId);
+  const device = await teamDevice(actor.teamId, input.deviceId);
+  await assertTransferAllowed(actor, "FILE_PUSH");
+  // Decided before the upload streams, so a push that goes straight out
+  // fails fast on an offline device or the rate limit.
+  const mayHold = evaluateActionPolicy(await loadApprovalPolicy(actor.teamId), "FILE_PUSH").required;
+  if (!mayHold) await assertCanIssue(actor, device);
 
   const stored = await storeStream(input.body, maxTransferBytes());
   try {
+    if (mayHold) {
+      const held = await gate(actor, "FILE_PUSH", () =>
+        holdActionIfRequired(actor.userId, actor.teamId, "FILE_PUSH", {
+          deviceId: device.deviceId,
+          summary: `[file push] ${remotePath} (${stored.size} bytes) to ${device.name}`,
+          payload: {
+            deviceId: device.deviceId,
+            deviceName: device.name,
+            remotePath,
+            mode: input.mode ?? null,
+            fileName: input.fileName.slice(0, 255),
+            storageKey: stored.key,
+            size: stored.size,
+            sha256: stored.sha256,
+          },
+          reason: input.reason,
+        }),
+      );
+      if (held) return { approval: held };
+      // The policy was relaxed while the upload streamed.
+      await assertCanIssue(actor, device);
+    }
     return await issue(actor, device, {
       direction: TransferDirection.PUSH,
       remotePath,
@@ -231,16 +308,86 @@ export async function startPush(
   }
 }
 
+async function assertCanIssue(actor: Actor, device: { deviceId: string; status: DeviceStatus }) {
+  if (device.status !== DeviceStatus.ONLINE) throw new TransferError("Device is offline", 409);
+  await enforceRateLimit(actor, device.deviceId);
+}
+
 /** Device → dashboard. */
-export async function startPull(actor: Actor, input: { deviceId: string; remotePath: string }) {
+export async function startPull(
+  actor: Actor,
+  input: { deviceId: string; remotePath: string; reason?: string },
+): Promise<TransferStart> {
   const remotePath = normaliseRemotePath(input.remotePath);
   if (remotePath.endsWith("/")) throw new TransferError("Give the path of a file, not a directory");
-  const device = await onlineDevice(actor.teamId, input.deviceId);
-  await enforceRateLimit(actor, device.deviceId);
+  const device = await teamDevice(actor.teamId, input.deviceId);
+  const held = await gate(actor, "FILE_PULL", () =>
+    holdActionIfRequired(actor.userId, actor.teamId, "FILE_PULL", {
+      deviceId: device.deviceId,
+      summary: `[file pull] ${remotePath} from ${device.name}`,
+      payload: { deviceId: device.deviceId, deviceName: device.name, remotePath },
+      reason: input.reason,
+    }),
+  );
+  if (held) return { approval: held };
+  await assertCanIssue(actor, device);
   return issue(actor, device, {
     direction: TransferDirection.PULL,
     remotePath,
     label: `[file pull] ${remotePath}`,
+  });
+}
+
+/**
+ * Issues an approved push as its requester. Only the approval service calls
+ * this, after claiming the request. The single-use token and its expiry are
+ * minted here, at approval time, so a slow decision cannot eat the agent's
+ * window. On success the transfer row owns the staged file; on failure the
+ * caller deletes it.
+ */
+export async function issueApprovedPush(
+  actor: Actor,
+  approvalRequestId: string,
+  staged: {
+    deviceId: string;
+    remotePath: string;
+    mode: number | null;
+    stored: StoredFile;
+  },
+) {
+  await assertTransferAllowed(actor, "FILE_PUSH");
+  const device = await onlineDevice(actor.teamId, staged.deviceId);
+  await enforceRateLimit(actor, device.deviceId);
+  const { size } = await stat(storagePath(staged.stored.key)).catch(() => {
+    throw new TransferError("The uploaded file is no longer staged; upload it again", 410);
+  });
+  if (size !== staged.stored.size) {
+    throw new TransferError("The staged file changed since it was uploaded", 409);
+  }
+  return issue(actor, device, {
+    direction: TransferDirection.PUSH,
+    remotePath: staged.remotePath,
+    mode: staged.mode ?? undefined,
+    stored: staged.stored,
+    label: `[file push] ${staged.remotePath} (${staged.stored.size} bytes)`,
+    approvalRequestId,
+  });
+}
+
+/** Issues an approved pull as its requester; see issueApprovedPush. */
+export async function issueApprovedPull(
+  actor: Actor,
+  approvalRequestId: string,
+  pull: { deviceId: string; remotePath: string },
+) {
+  await assertTransferAllowed(actor, "FILE_PULL");
+  const device = await onlineDevice(actor.teamId, pull.deviceId);
+  await enforceRateLimit(actor, device.deviceId);
+  return issue(actor, device, {
+    direction: TransferDirection.PULL,
+    remotePath: normaliseRemotePath(pull.remotePath),
+    label: `[file pull] ${pull.remotePath}`,
+    approvalRequestId,
   });
 }
 

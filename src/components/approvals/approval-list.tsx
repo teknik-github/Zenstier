@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useTransition } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,9 +15,26 @@ import {
 } from "@/app/_actions/approvals";
 import { useEventStream } from "@/components/realtime/event-stream";
 
+export type ApprovalKindView =
+  | "COMMAND"
+  | "TERMINAL"
+  | "FILE_PUSH"
+  | "FILE_PULL"
+  | "AGENT_UPDATE"
+  | "POLICY_CHANGE";
+
 export interface ApprovalRow {
   id: string;
+  kind: ApprovalKindView;
+  /** The command, or a stored one-line summary for other kinds. */
   command: string;
+  /** "Open terminal on web-01"; the command itself for COMMAND. */
+  title: string;
+  details: string[];
+  /** Public device id for the single-device kinds. */
+  deviceId: string | null;
+  /** Own approved terminal request with its grant unspent: open by then. */
+  grantUntil: string | null;
   requester: string;
   isOwn: boolean;
   /** Device names resolved at request time. */
@@ -47,6 +65,53 @@ const STATUS_BADGE: Record<
   FAILED: { label: "approved, not run", variant: "destructive" },
 };
 
+const APPROVE_LABEL: Record<ApprovalKindView, string> = {
+  COMMAND: "Approve and run",
+  TERMINAL: "Grant terminal access",
+  FILE_PUSH: "Approve and send",
+  FILE_PULL: "Approve and fetch",
+  AGENT_UPDATE: "Approve and update",
+  POLICY_CHANGE: "Approve policy change",
+};
+
+function GrantLink({ row }: { row: ApprovalRow }) {
+  if (!row.grantUntil || !row.deviceId) return null;
+  return (
+    <p className="text-sm text-emerald-600">
+      Access approved until{" "}
+      {new Date(row.grantUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.{" "}
+      <Link
+        href={`/dashboard/devices/${encodeURIComponent(row.deviceId)}?tab=terminal`}
+        className="font-medium underline underline-offset-2"
+      >
+        Open the terminal now
+      </Link>
+    </p>
+  );
+}
+
+function What({ row }: { row: ApprovalRow }) {
+  if (row.kind === "COMMAND") {
+    return (
+      <pre className="overflow-x-auto rounded-md bg-zinc-950 px-3 py-2 font-mono text-[13px] whitespace-pre-wrap break-all text-zinc-100">
+        {row.command}
+      </pre>
+    );
+  }
+  return (
+    <div className="space-y-1">
+      <p className="font-medium break-all">{row.title}</p>
+      {row.details.length > 0 && (
+        <ul className="list-inside list-disc text-xs break-all text-muted-foreground">
+          {row.details.map((d) => (
+            <li key={d}>{d}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function when(iso: string) {
   return (
     <time dateTime={iso} suppressHydrationWarning>
@@ -73,10 +138,13 @@ function Targets({ row }: { row: ApprovalRow }) {
 function PendingCard({
   row,
   canApprove,
+  canApprovePolicy,
 }: {
   row: ApprovalRow;
   canApprove: boolean;
+  canApprovePolicy: boolean;
 }) {
+  const canDecide = row.kind === "POLICY_CHANGE" ? canApprovePolicy : canApprove;
   const [note, setNote] = useState("");
   const [result, setResult] = useState<ApprovalActionState | null>(null);
   const [pending, startTransition] = useTransition();
@@ -85,10 +153,8 @@ function PendingCard({
     startTransition(async () => setResult(await fn()));
 
   return (
-    <div className="space-y-3 rounded-lg border p-4">
-      <pre className="overflow-x-auto rounded-md bg-zinc-950 px-3 py-2 font-mono text-[13px] whitespace-pre-wrap break-all text-zinc-100">
-        {row.command}
-      </pre>
+    <div id={`request-${row.id}`} className="scroll-mt-20 space-y-3 rounded-lg border p-4">
+      <What row={row} />
       <div className="space-y-1 text-sm">
         <p>
           <span className="text-muted-foreground">Requested by</span>{" "}
@@ -96,9 +162,11 @@ function PendingCard({
           {row.viaApi && <span className="text-muted-foreground"> via API token</span>}
           <span className="text-muted-foreground"> · {when(row.createdAt)}</span>
         </p>
-        <p>
-          <span className="text-muted-foreground">Targets</span> <Targets row={row} />
-        </p>
+        {row.kind === "COMMAND" && (
+          <p>
+            <span className="text-muted-foreground">Targets</span> <Targets row={row} />
+          </p>
+        )}
         {row.reason && (
           <p>
             <span className="text-muted-foreground">Justification</span> {row.reason}
@@ -126,7 +194,7 @@ function PendingCard({
             Cancel request
           </Button>
         </div>
-      ) : canApprove ? (
+      ) : canDecide ? (
         <div className="flex flex-wrap items-center gap-2">
           <Input
             value={note}
@@ -141,7 +209,7 @@ function PendingCard({
             disabled={pending}
             onClick={() => run(() => approveRequestAction(row.id, note))}
           >
-            Approve and run
+            {APPROVE_LABEL[row.kind]}
           </Button>
           <Button
             size="sm"
@@ -154,7 +222,9 @@ function PendingCard({
         </div>
       ) : (
         <p className="text-sm text-muted-foreground">
-          Your role cannot approve commands.
+          {row.kind === "POLICY_CHANGE"
+            ? "Deciding a policy change needs both Approve commands and Manage team settings."
+            : "Your role cannot approve requests."}
         </p>
       )}
 
@@ -163,11 +233,8 @@ function PendingCard({
           {result.error}
         </p>
       )}
-      {result?.ok && result.dispatched !== undefined && (
-        <p className="text-sm text-emerald-600">
-          Approved and dispatched to {result.dispatched} device
-          {result.dispatched === 1 ? "" : "s"}.
-        </p>
+      {result?.ok && result.message && (
+        <p className="text-sm text-emerald-600">{result.message}</p>
       )}
     </div>
   );
@@ -176,9 +243,12 @@ function PendingCard({
 export function ApprovalList({
   rows,
   canApprove,
+  canApprovePolicy,
 }: {
   rows: ApprovalRow[];
   canApprove: boolean;
+  /** Holds both command:approve and team:manage_settings. */
+  canApprovePolicy: boolean;
 }) {
   const router = useRouter();
   const { approvals } = useEventStream();
@@ -206,12 +276,18 @@ export function ApprovalList({
         <CardContent className="space-y-3">
           {pending.length === 0 && (
             <p className="text-sm text-muted-foreground">
-              Nothing is waiting. Commands held by the approval policy appear
-              here; set the policy under Team settings.
+              Nothing is waiting. Commands, terminals, file transfers and
+              policy changes held by the approval policy appear here; set the
+              policy under Team settings.
             </p>
           )}
           {pending.map((row) => (
-            <PendingCard key={row.id} row={row} canApprove={canApprove} />
+            <PendingCard
+              key={row.id}
+              row={row}
+              canApprove={canApprove}
+              canApprovePolicy={canApprovePolicy}
+            />
           ))}
         </CardContent>
       </Card>
@@ -230,17 +306,29 @@ export function ApprovalList({
               variant: "outline" as const,
             };
             return (
-              <div key={row.id} className="space-y-1 rounded-lg border p-3 text-sm">
+              <div
+                key={row.id}
+                id={`request-${row.id}`}
+                className="scroll-mt-20 space-y-1 rounded-lg border p-3 text-sm"
+              >
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant={badge.variant}>{badge.label}</Badge>
-                  <code className="min-w-0 flex-1 truncate font-mono text-xs">
-                    {row.command}
-                  </code>
+                  {row.kind === "COMMAND" ? (
+                    <code className="min-w-0 flex-1 truncate font-mono text-xs">
+                      {row.command}
+                    </code>
+                  ) : (
+                    <span className="min-w-0 flex-1 truncate">{row.title}</span>
+                  )}
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {row.isOwn ? "You" : row.requester} requested {when(row.createdAt)}
-                  {" · "}
-                  <Targets row={row} />
+                  {row.kind === "COMMAND" && (
+                    <>
+                      {" · "}
+                      <Targets row={row} />
+                    </>
+                  )}
                   {row.decidedBy && (
                     <>
                       {" · "}
@@ -256,6 +344,7 @@ export function ApprovalList({
                 {row.error && (
                   <p className="text-xs text-destructive">{row.error}</p>
                 )}
+                <GrantLink row={row} />
               </div>
             );
           })}

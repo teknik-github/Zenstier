@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { requirePermission } from "@/server/modules/teams/context";
 import { logger } from "@/server/infrastructure/logger/logger";
+import type { HeldForApproval } from "@/server/modules/approvals/approval.gate";
 
 const log = logger.child({ module: "terminal-actions" });
 
@@ -10,7 +11,11 @@ export async function openTerminalAction(
   deviceId: string,
   cols: number,
   rows: number,
-): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; sessionId: string }
+  | { ok: true; approval: HeldForApproval }
+  | { ok: false; error: string }
+> {
   const ctx = await requirePermission("terminal:open");
   const parsed = z
     .object({
@@ -23,13 +28,15 @@ export async function openTerminalAction(
 
   const { openTerminal, TerminalError } = await import("@/server/modules/terminal/terminal.service");
   try {
-    const { sessionId } = await openTerminal(
+    const res = await openTerminal(
       { userId: ctx.user.id, teamId: ctx.team.id },
       parsed.data.deviceId,
       parsed.data.cols,
       parsed.data.rows,
     );
-    return { ok: true, sessionId };
+    // Held by the approval policy: a second member must grant access first.
+    if ("approval" in res) return { ok: true, approval: res.approval };
+    return { ok: true, sessionId: res.sessionId };
   } catch (err) {
     if (err instanceof TerminalError) return { ok: false, error: err.message };
     log.error("open terminal failed", { error: String(err) });

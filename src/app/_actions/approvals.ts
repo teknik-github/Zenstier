@@ -24,6 +24,13 @@ export interface ApprovalActionState {
   error?: string;
   /** Set when an approval dispatched. */
   dispatched?: number;
+  /** What an approval did, for the approver. */
+  message?: string;
+  /** Policy saves: the outcome, so the settings card can explain it. */
+  policy?:
+    | { status: "unchanged" }
+    | { status: "applied"; pausedSchedules: number; unreviewed: boolean; weakenings: string[] }
+    | { status: "pending"; requestId: string; expiresAt: string; weakenings: string[] };
 }
 
 function fail(err: unknown): ApprovalActionState {
@@ -53,7 +60,7 @@ export async function approveRequestAction(
       parsed.data.requestId,
       parsed.data.note,
     );
-    return { ok: true, dispatched: outcome.dispatched.length };
+    return { ok: true, dispatched: outcome.dispatched.length, message: outcome.message };
   } catch (err) {
     return fail(err);
   } finally {
@@ -101,14 +108,18 @@ const policySchema = z
     patterns: z.array(z.string()),
     deviceThreshold: z.coerce.number().int().min(1).max(100_000).nullable(),
     ttlMinutes: z.coerce.number().int().min(MIN_TTL_MINUTES).max(MAX_TTL_MINUTES),
+    requireForTerminal: z.boolean(),
+    requireForFilePush: z.boolean(),
   })
   .refine(
     (v) =>
       v.mode !== "CONDITIONAL" ||
       v.patterns.length > 0 ||
-      v.deviceThreshold !== null,
+      v.deviceThreshold !== null ||
+      v.requireForTerminal ||
+      v.requireForFilePush,
     {
-      message: "Add a risky pattern or a device threshold, or pick another mode",
+      message: "Add a risky pattern or a device threshold, hold terminals or file pushes, or pick another mode",
       path: ["patterns"],
     },
   );
@@ -124,14 +135,19 @@ export async function updateApprovalPolicyAction(
     patterns: parsePatternList(formData.get("patterns")?.toString() ?? ""),
     deviceThreshold: threshold ? threshold : null,
     ttlMinutes: formData.get("ttlMinutes") ?? 60,
+    // Checkboxes: present when ticked, absent otherwise.
+    requireForTerminal: formData.get("requireForTerminal") === "on",
+    requireForFilePush: formData.get("requireForFilePush") === "on",
   });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
   }
   try {
-    await updateApprovalPolicy(ctx.user.id, ctx.team.id, parsed.data);
+    const policy = await updateApprovalPolicy(ctx.user.id, ctx.team.id, parsed.data);
     revalidatePath("/dashboard/team/settings");
-    return { ok: true };
+    revalidatePath("/dashboard/schedules");
+    revalidatePath("/dashboard/approvals");
+    return { ok: true, policy };
   } catch (err) {
     return fail(err);
   }

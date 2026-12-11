@@ -22,11 +22,15 @@ import { describeRule, parseRuleConfig } from "@/lib/compliance";
 
 export default async function DeviceDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ deviceId: string }>;
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
   const ctx = await requirePermissionPage("device:read");
   const { deviceId } = await params;
+  // ?tab= lets links (e.g. an approved terminal request) land on a tab.
+  const { tab: tabParam } = await searchParams;
 
   // Scoped to the team: another team's device id is a 404, not a 403, so the
   // page does not confirm that it exists.
@@ -81,6 +85,40 @@ export default async function DeviceDetailPage({
         }));
       })()
     : [];
+
+  // The caller's own terminal request on this device, if the approval
+  // policy held one: waiting, or approved with the grant not yet spent.
+  const terminalApproval = canTerminal
+    ? await (async () => {
+        const now = new Date();
+        const rows = await prisma.commandApprovalRequest.findMany({
+          where: {
+            teamId: ctx.team.id,
+            requesterId: ctx.user.id,
+            kind: "TERMINAL",
+            targetDeviceIds: { has: device.deviceId },
+            OR: [
+              { status: "PENDING", expiresAt: { gt: now } },
+              { status: "APPROVED", grantUsedAt: null, grantExpiresAt: { gt: now } },
+            ],
+          },
+          orderBy: { createdAt: "desc" },
+          select: { id: true, status: true, expiresAt: true, reasons: true, grantExpiresAt: true },
+        });
+        const pending = rows.find((r) => r.status === "PENDING");
+        const grant = rows.find((r) => r.status === "APPROVED");
+        return {
+          pending: pending
+            ? {
+                requestId: pending.id,
+                expiresAt: pending.expiresAt.toISOString(),
+                reasons: pending.reasons,
+              }
+            : null,
+          grantUntil: grant?.grantExpiresAt?.toISOString() ?? null,
+        };
+      })()
+    : undefined;
 
   const canTransfer = ctx.can("file:transfer");
   const transfers = canTransfer
@@ -175,7 +213,15 @@ export default async function DeviceDetailPage({
         </CardContent>
       </Card>
 
-      <Tabs defaultValue="inventory">
+      <Tabs
+        defaultValue={
+          (tabParam === "terminal" && canTerminal) ||
+          (tabParam === "files" && canTransfer) ||
+          tabParam === "compliance"
+            ? tabParam
+            : "inventory"
+        }
+      >
         <TabsList>
           <TabsTrigger value="inventory">Inventory</TabsTrigger>
           <TabsTrigger value="compliance">
@@ -216,6 +262,7 @@ export default async function DeviceDetailPage({
                   idleMinutes={env.TERMINAL_IDLE_MINUTES}
                   sessions={terminals}
                   canAudit={ctx.can("audit:read")}
+                  approval={terminalApproval}
                 />
               </CardContent>
             </Card>

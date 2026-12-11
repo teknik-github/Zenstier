@@ -238,8 +238,9 @@ function AllowlistEditor({
         console, the API or a schedule. <code>*</code> matches any text except
         shell operators (<code>; &amp; | &lt; &gt; $ ` ( )</code>), so{" "}
         <code>systemctl status *</code> cannot be chained into a second
-        command. <code>?</code> matches one character. Leave it empty for no
-        restriction.
+        command. <code>?</code> matches one character. A role with an
+        allowlist also cannot open terminals or send or fetch files, which
+        would escape it. Leave it empty for no restriction.
       </p>
     </div>
   );
