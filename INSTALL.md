@@ -344,6 +344,71 @@ function verify(secret, headers, rawBody) {
 }
 ```
 
+## Optional: monitoring
+
+`GET /api/v1/metrics` serves Prometheus metrics about Zenstier itself. They
+cover the whole instance, not one team. Set a token of at least 32 characters
+in `.env` and restart:
+
+```bash
+METRICS_TOKEN=$(openssl rand -hex 32)
+```
+
+While `METRICS_TOKEN` is unset the endpoint answers 404. Scrape it with that
+token as a bearer credential, kept in a file readable by Prometheus:
+
+```yaml
+scrape_configs:
+  - job_name: zenstier
+    scheme: https
+    metrics_path: /api/v1/metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/zenstier-metrics-token
+    static_configs:
+      - targets: ["zenstier.example.com"]
+```
+
+The page is cached for 10 seconds, so scraping faster than that only returns
+the same numbers. Labels never name a team, device or command, so the series
+count does not grow with the fleet. The one per-object label is the audit
+sink id (`sink`).
+
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `zenstier_build_info` | `version`, `node_version` | Always 1 |
+| `zenstier_process_start_time_seconds` | | Web process start time |
+| `zenstier_up` | `component` = `db`, `redis` | 1 when the dependency answered this scrape |
+| `zenstier_metrics_collector_success` | `collector` | 0 when a group of metrics below failed and was left out |
+| `zenstier_devices` | `status` | Devices by ONLINE/OFFLINE/UNKNOWN |
+| `zenstier_devices_by_agent_version` | `version` | Top 20 agent versions, the rest as `other` |
+| `zenstier_commands_in_flight` | `status` | PENDING/DISPATCHED/RUNNING commands |
+| `zenstier_commands_oldest_in_flight_age_seconds` | | Age of the oldest of those (0 if none) |
+| `zenstier_commands_last_hour` | `status` | Commands created in the last hour, by current status |
+| `zenstier_approval_requests_pending` | | Requests awaiting a decision |
+| `zenstier_approval_requests_oldest_pending_age_seconds` | | Age of the oldest (0 if none) |
+| `zenstier_terminal_sessions_open` | | Open terminal sessions |
+| `zenstier_file_transfers_active` | `status` | PENDING/IN_PROGRESS transfers |
+| `zenstier_audit_sink_enabled` | `sink` | 0 when paused |
+| `zenstier_audit_sink_lag_events` | `sink` | Events not yet delivered (capped at 100000) |
+| `zenstier_audit_sink_consecutive_failures` | `sink` | Failed attempts since the last success |
+| `zenstier_audit_sink_delivered_events_total` | `sink` | Events acknowledged by the receiver |
+| `zenstier_audit_sink_last_success_timestamp_seconds` | `sink` | Last successful delivery |
+| `zenstier_compliance_failing_results` | `severity` | Failing (rule, device) pairs |
+| `zenstier_alerts_firing` | `metric` | Firing (rule, device) alerts |
+| `zenstier_worker_up` | | 1 while the worker's heartbeat is under 45s old |
+| `zenstier_worker_mqtt_connected` | | 1 while the worker is connected to the broker |
+| `zenstier_worker_start_time_seconds` | | Worker process start time |
+| `zenstier_worker_timer_last_run_timestamp_seconds` | `timer` | Last error-free run of `reaper`, `retention`, `scheduler`, `alerts`, `audit_sinks`, `compliance`, `file_pruner` |
+| `zenstier_metrics_scrape_duration_seconds` | | Time the last uncached scrape took |
+
+The worker is a separate process, so it reports through a heartbeat it writes
+to Redis every 15 seconds. `zenstier_worker_up` is 0 when that heartbeat is
+missing, stale, or unreadable because Redis is down. Good first alerts:
+`zenstier_worker_up == 0`, `zenstier_up == 0`,
+`zenstier_worker_mqtt_connected == 0`, and
+`time() - zenstier_worker_timer_last_run_timestamp_seconds{timer="reaper"} > 120`.
+
 ## Upgrading
 
 After pulling a new version:

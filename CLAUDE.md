@@ -58,6 +58,8 @@ Scripts that import server code use `tsx --conditions=react-server --tsconfig ts
 
 The worker runs as a separate process with a fixed MQTT client id (`zenstier-worker`), so starting a second worker evicts the first. It also runs the timers for the stale-device/command reaper, metric retention roll-up, cron schedules, alert evaluation and audit-sink delivery (`modules/audit/`, cursor-based, at-least-once). Do not move MQTT subscription into Next.js, because each server instance would write duplicate rows and HMR would leak connections.
 
+Prometheus metrics (`GET /api/v1/metrics`, `modules/metrics/`) authenticate with `METRICS_TOKEN` and are instance-wide, so never add team, device or command labels. The worker reports its health through a Redis heartbeat: wrap a new worker timer's job in `timed(...)` from `worker-heartbeat.ts` and add its name to `WORKER_TIMERS`.
+
 Messages can arrive out of order. A late `accepted/running` must never overwrite a terminal status. The worker enforces this with conditional `updateMany`, and the browser reducer enforces it again. Presence is fenced by `session_id`.
 
 ### Beyond exec: inventory, transfers, updates, terminal
