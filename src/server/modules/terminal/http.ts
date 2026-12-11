@@ -18,6 +18,18 @@ export async function terminalContext(permission: Permission): Promise<TeamConte
   return ctx;
 }
 
+/**
+ * Refuses cross-site requests to routes that write an audit row on GET, so
+ * another site cannot plant "viewed a recording" entries by linking to them.
+ * A typed URL or bookmark ("none") and non-browser clients (no header) pass.
+ */
+export function assertNotCrossSite(request: Request) {
+  const site = request.headers.get("sec-fetch-site");
+  if (site && site !== "same-origin" && site !== "none") {
+    throw new TerminalError("Cross-site request refused", 403);
+  }
+}
+
 export function terminalErrorResponse(err: unknown) {
   if (err instanceof TerminalError) {
     return Response.json({ error: err.message }, { status: err.status, headers: { "Cache-Control": "no-store" } });

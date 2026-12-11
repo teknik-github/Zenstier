@@ -12,6 +12,17 @@ import { CommandText } from "@/components/scripts/command-text";
 
 const PAGE_SIZE = 10;
 
+const TERMINAL_ACTIONS = new Set(["TERMINAL_OPENED", "TERMINAL_CLOSED", "TERMINAL_REPLAYED"]);
+
+/** The terminal session an audit entry refers to, if any, for a replay link. */
+function terminalSessionId(entry: { action: string; metadata: unknown }): string | null {
+  if (!TERMINAL_ACTIONS.has(entry.action)) return null;
+  const m = entry.metadata;
+  if (!m || typeof m !== "object") return null;
+  const id = (m as Record<string, unknown>).sessionId;
+  return typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id) ? id : null;
+}
+
 function parsePage(value: string | string[] | undefined): number {
   const n = Number(Array.isArray(value) ? value[0] : value);
   return Number.isInteger(n) && n > 0 ? n : 1;
@@ -193,6 +204,7 @@ export default async function HistoryPage({
             <div className="space-y-1">
               {audit.map((a) => {
                 const detail = auditDetail(a);
+                const terminalSession = terminalSessionId(a);
                 return (
                   <div
                     key={a.id}
@@ -206,6 +218,14 @@ export default async function HistoryPage({
                       <span className="min-w-0 truncate text-muted-foreground">
                         {detail}
                       </span>
+                    )}
+                    {terminalSession && (
+                      <Link
+                        href={`/dashboard/terminals/${terminalSession}`}
+                        className="ml-auto text-xs underline underline-offset-2"
+                      >
+                        Replay
+                      </Link>
                     )}
                   </div>
                 );

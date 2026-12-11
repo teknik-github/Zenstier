@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { Terminal } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
@@ -305,13 +306,23 @@ export function DeviceTerminal({
               </TableCell>
               <TableCell>
                 {canAudit && s.transcriptBytes > 0 && (
-                  <a
-                    href={`/api/terminal/${s.id}/transcript`}
-                    className="text-xs underline underline-offset-2"
-                    title={s.transcriptFull ? "Recording stopped at the size limit" : undefined}
-                  >
-                    Transcript{s.transcriptFull ? " (truncated)" : ""}
-                  </a>
+                  <div className="flex gap-3">
+                    {s.closedAt && (
+                      <Link
+                        href={`/dashboard/terminals/${s.id}`}
+                        className="text-xs underline underline-offset-2"
+                      >
+                        Replay
+                      </Link>
+                    )}
+                    <a
+                      href={`/api/terminal/${s.id}/transcript`}
+                      className="text-xs underline underline-offset-2"
+                      title={s.transcriptFull ? "Recording stopped at the size limit" : undefined}
+                    >
+                      Transcript{s.transcriptFull ? " (truncated)" : ""}
+                    </a>
+                  </div>
                 )}
               </TableCell>
             </TableRow>

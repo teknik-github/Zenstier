@@ -36,7 +36,9 @@ export function SiteHeader() {
       ? "Device"
       : pathname.startsWith("/dashboard/scripts/")
         ? "Script"
-        : "Dashboard")
+        : pathname.startsWith("/dashboard/terminals/")
+          ? "Terminal recording"
+          : "Dashboard")
 
   return (
     <header className="flex h-(--header-height) shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-(--header-height)">

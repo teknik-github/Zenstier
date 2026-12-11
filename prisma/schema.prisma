@@ -125,6 +125,7 @@ enum AuditAction {
   COMMAND_APPROVAL_REJECTED
   COMMAND_APPROVAL_EXPIRED
   COMMAND_APPROVAL_CANCELLED
+  TERMINAL_REPLAYED
 }
 
 enum ScriptInterpreter {
@@ -691,6 +692,10 @@ model TerminalOutput {
   /// Assigned by the agent, gapless per session.
   seq       Int
   data      Bytes
+  /// When the worker received the frame; replay timing comes from the gaps
+  /// between frames. Null on rows recorded before timing existed, which the
+  /// player spaces evenly instead.
+  at        DateTime? @default(now())
 
   session TerminalSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 

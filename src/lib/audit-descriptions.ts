@@ -97,6 +97,7 @@ const ACTION_LABELS: Record<string, string> = {
   COMMAND_APPROVAL_REJECTED: "Command rejected",
   COMMAND_APPROVAL_EXPIRED: "Approval expired",
   COMMAND_APPROVAL_CANCELLED: "Approval request cancelled",
+  TERMINAL_REPLAYED: "Terminal recording viewed",
 };
 
 /** "script deploy v3 (env=prod)" for a dispatch that ran a saved script. */
@@ -221,6 +222,14 @@ export function auditDetail(entry: AuditEntryLike): string {
       const sec = typeof m.durationSec === "number" ? m.durationSec : null;
       const length = sec === null ? "" : sec < 60 ? `${sec}s` : `${Math.round(sec / 60)} min`;
       return [str(entry.targetId), length, str(m.reason)].filter(Boolean).join(" · ");
+    }
+
+    case "TERMINAL_REPLAYED": {
+      const how = m.format === "cast" ? "downloaded .cast" : m.format === "log" ? "downloaded transcript" : "replayed";
+      const whose = str(m.sessionUser);
+      return [str(m.device) ?? str(entry.targetId), whose ? `session of ${whose}` : null, how]
+        .filter(Boolean)
+        .join(" · ");
     }
 
     case "AGENT_UPDATE_REQUESTED":

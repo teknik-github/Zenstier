@@ -209,6 +209,9 @@ async function lookup(sessionId: string) {
 
 /** Worker hook for zenstier/{device}/pty/{session}/out. */
 export async function handlePtyOutput(publicDeviceId: string, sessionId: string, raw: Buffer) {
+  // Taken before any await: replay timing is the gap between arrivals, and
+  // a slow lookup or insert must not stretch it.
+  const receivedAt = new Date();
   let frame;
   try {
     frame = ptyFrameSchema.parse(JSON.parse(raw.toString()));
@@ -239,7 +242,7 @@ export async function handlePtyOutput(publicDeviceId: string, sessionId: string,
     const full = s.bytes + data.length >= cap;
     try {
       await prisma.$transaction([
-        prisma.terminalOutput.create({ data: { sessionId, seq: frame.seq, data } }),
+        prisma.terminalOutput.create({ data: { sessionId, seq: frame.seq, data, at: receivedAt } }),
         prisma.terminalSession.update({
           where: { id: sessionId },
           data: { transcriptBytes: { increment: data.length }, transcriptFull: full },
@@ -283,7 +286,12 @@ export async function replay(actor: Actor, sessionId: string, afterSeq: number) 
 export async function transcript(teamId: string, sessionId: string) {
   const s = await prisma.terminalSession.findFirst({
     where: { id: sessionId, teamId },
-    select: { id: true, openedAt: true, device: { select: { name: true } } },
+    select: {
+      id: true,
+      openedAt: true,
+      user: { select: { name: true, email: true } },
+      device: { select: { name: true, deviceId: true } },
+    },
   });
   if (!s) throw new TerminalError("Terminal not found", 404);
   const rows = await prisma.terminalOutput.findMany({
@@ -292,6 +300,78 @@ export async function transcript(teamId: string, sessionId: string) {
     select: { data: true },
   });
   return { session: s, data: Buffer.concat(rows.map((r) => Buffer.from(r.data))) };
+}
+
+const recordingSessionSelect = {
+  id: true,
+  cols: true,
+  rows: true,
+  openedAt: true,
+  closedAt: true,
+  closeReason: true,
+  exitCode: true,
+  transcriptBytes: true,
+  transcriptFull: true,
+  user: { select: { name: true, email: true } },
+  device: { select: { deviceId: true, name: true } },
+} satisfies Prisma.TerminalSessionSelect;
+
+/** Session details for the replay page; no output, so viewing it is not audited. */
+export async function recordingSession(teamId: string, sessionId: string) {
+  return prisma.terminalSession.findFirst({
+    where: { id: sessionId, teamId },
+    select: recordingSessionSelect,
+  });
+}
+
+/**
+ * Stored output with per-frame arrival times, for replay by anyone with audit
+ * access in the session's team.
+ *
+ * Only closed sessions: a recording of an open one would be a way to watch a
+ * teammate's live shell, which terminals deliberately do not allow. The
+ * owner follows their own open session through the live stream instead.
+ */
+export async function recording(teamId: string, sessionId: string) {
+  const session = await recordingSession(teamId, sessionId);
+  if (!session) throw new TerminalError("Terminal not found", 404);
+  if (!session.closedAt) {
+    throw new TerminalError("This session is still open; it can be replayed after it closes", 409);
+  }
+  const frames = await prisma.terminalOutput.findMany({
+    where: { sessionId },
+    orderBy: { seq: "asc" },
+    select: { seq: true, at: true, data: true },
+  });
+  return { session, frames };
+}
+
+export type RecordingFormat = "replay" | "cast" | "log";
+
+/**
+ * Who looked at which session's output, and how. Written before the bytes
+ * are returned, so a failed audit write fails the request.
+ */
+export async function auditRecordingView(
+  actor: Actor,
+  session: { id: string; device: { deviceId: string; name: string }; user: { email: string } },
+  format: RecordingFormat,
+) {
+  await prisma.auditLog.create({
+    data: {
+      userId: actor.userId,
+      teamId: actor.teamId,
+      action: AuditAction.TERMINAL_REPLAYED,
+      targetType: "device",
+      targetId: session.device.deviceId,
+      metadata: {
+        sessionId: session.id,
+        format,
+        device: session.device.name,
+        sessionUser: session.user.email,
+      },
+    },
+  });
 }
 
 export async function listTerminals(teamId: string, deviceInternalId: string) {
