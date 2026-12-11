@@ -33,17 +33,43 @@ export interface DispatchOutcome {
   skipped: { deviceId: string; reason: string }[];
 }
 
+/** Where a dispatch came from, when it was not the dashboard. */
+export interface DispatchOrigin {
+  /** Set for REST API calls; the audit row names the token that was used. */
+  apiTokenId?: string;
+}
+
 export async function dispatchCommand(
   userId: string,
   teamId: string,
   input: DispatchCommandInput,
+  origin: DispatchOrigin = {},
 ): Promise<DispatchOutcome> {
+  // The group id travels to the broker as a topic, not through a team-scoped
+  // query, so it must be checked here. Without this, a caller could pass
+  // their own device ids (which pass the target check below) alongside
+  // another team's group id, and the broadcast would run on that team's
+  // devices.
+  if (input.groupId) {
+    const group = await prisma.deviceGroup.findFirst({
+      where: { id: input.groupId, teamId },
+      select: { id: true },
+    });
+    if (!group) throw new Error("Group not found in this team");
+  }
+
+  // A broadcast reaches every member of the group whatever device ids were
+  // passed, so its targets must be exactly those members: a member left out
+  // would run the command with no history row, and so no audit trail.
+  const byGroup =
+    input.groupId && (input.useBroadcastTopic || input.deviceIds.length === 0);
+
   // Targets are always resolved within the caller's team, so a device id from
   // another team simply does not match.
   const targets = await prisma.device.findMany({
     where: {
       teamId,
-      ...(input.groupId && input.deviceIds.length === 0
+      ...(byGroup
         ? { groupId: input.groupId }
         : { deviceId: { in: input.deviceIds } }),
     },
@@ -85,6 +111,14 @@ export async function dispatchCommand(
     });
     throw new Error(
       `Rate limit reached. Try again in ${Math.ceil(limit.userRetryAfterMs / 1000)}s`,
+    );
+  }
+  // A broadcast cannot skip one member: the single publish reaches all of
+  // them, and a skipped member would execute with no history row.
+  if (input.useBroadcastTopic && limit.limited.length > 0) {
+    const wait = Math.max(...limit.limited.map((l) => l.retryAfterMs));
+    throw new Error(
+      `${limit.limited.length} device(s) in the group are rate limited. Try again in ${Math.ceil(wait / 1000)}s, or send per device`,
     );
   }
   for (const l of limit.limited) {
@@ -139,6 +173,7 @@ export async function dispatchCommand(
         metadata: {
           command: input.command,
           deviceIds: finalTargets.map((t) => t.deviceId),
+          ...(origin.apiTokenId ? { via: "api", apiTokenId: origin.apiTokenId } : {}),
         },
       },
     }),

@@ -157,10 +157,16 @@ export const config = {
      * Everything except Next internals, static assets and the auth API
      * (which must stay reachable while logged out). Prefetches are skipped:
      * they render no document and would only burn nonces.
+     *
+     * /api/v1 is excluded as a whole. Its clients authenticate with bearer
+     * tokens (API tokens, agent transfer tokens), not cookies, so the redirect
+     * to /login would break them; every route there authenticates itself.
+     * Being outside the proxy also spares uploads from the proxy's request
+     * body buffering, which truncates bodies over 10 MB.
      */
     {
       source:
-        "/((?!api/auth|api/v1/agent|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
+        "/((?!api/auth|api/v1/|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
       missing: [
         { type: "header", key: "next-router-prefetch" },
         { type: "header", key: "purpose", value: "prefetch" },

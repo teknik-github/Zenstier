@@ -91,4 +91,5 @@ The AI console (`modules/ai/`, `/api/ai/chat`) talks to any OpenAI-compatible en
 - UI uses shadcn/ui primitives in `src/components/ui/` (Base UI, Tailwind v4).
 - Outbound HTTP to user-supplied URLs (webhooks, Telegram) must go through `net/safe-fetch.ts`, which blocks SSRF.
 - Cron schedules are evaluated in UTC, and missed windows are not replayed.
+- `/api/v1/*` is outside the proxy (bearer clients, no 10 MB body buffering). Every route there authenticates itself: API tokens via `modules/api/api-auth.ts`, agent transfer tokens, or a session cookie plus `assertSameOrigin` for browser uploads.
 - Shell scripts share LAN IP detection through `scripts/lib/lan-ip.sh`, so that the broker cert SAN, `AGENT_MQTT_HOST` and test devices all agree on one address.

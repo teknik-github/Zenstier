@@ -32,6 +32,7 @@ import {
   SparklesIcon,
   ClockIcon,
   BellIcon,
+  CodeIcon,
 } from "lucide-react"
 
 const navMain = [
@@ -111,6 +112,12 @@ const documents = [
     url: "/dashboard/team/roles",
     icon: <ShieldCheckIcon />,
     permission: "team:manage_roles",
+  },
+  {
+    name: "API tokens",
+    url: "/dashboard/team/api-tokens",
+    icon: <CodeIcon />,
+    permission: "api_token:manage",
   },
   {
     name: "Security & 2FA",

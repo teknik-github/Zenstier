@@ -24,6 +24,7 @@ export const PERMISSIONS = [
   "team:manage_members",
   "team:manage_roles",
   "team:manage_settings",
+  "api_token:manage",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -127,6 +128,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     group: "Governance",
     label: "Manage team settings",
     description: "Rename the team and change team-wide settings.",
+    sensitive: true,
+  },
+  {
+    key: "api_token:manage",
+    group: "Governance",
+    label: "Manage API tokens",
+    description:
+      "Create and revoke tokens for the REST API. A token can never hold a permission its creator lacks.",
     sensitive: true,
   },
 ];

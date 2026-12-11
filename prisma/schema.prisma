@@ -98,6 +98,8 @@ enum AuditAction {
   ALERT_RULE_UPDATED
   ALERT_RULE_DELETED
   ALERT_FIRED
+  API_TOKEN_CREATED
+  API_TOKEN_REVOKED
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -137,6 +139,7 @@ model User {
   activeTeam   Team?          @relation("ActiveTeam", fields: [activeTeamId], references: [id], onDelete: SetNull)
   schedules    Schedule[]
   alertRules   AlertRule[]
+  apiTokens    ApiToken[]
 
   @@map("users")
 }
@@ -219,6 +222,7 @@ model Team {
   activeFor    User[]         @relation("ActiveTeam")
   schedules    Schedule[]
   alertRules   AlertRule[]
+  apiTokens    ApiToken[]
 
   @@map("teams")
 }
@@ -401,6 +405,37 @@ model AuthToken {
   @@index([deviceId])
   @@index([status])
   @@map("auth_tokens")
+}
+
+/// Bearer token for the REST API under /api/v1.
+///
+/// A token acts for its team with at most the permissions listed here, and
+/// never more than its creator currently holds: both are intersected on every
+/// request, so demoting or removing the creator narrows or kills the token
+/// without anyone having to remember it exists.
+model ApiToken {
+  id          String @id @default(cuid())
+  teamId      String @map("team_id")
+  createdById String @map("created_by_id")
+  name        String
+
+  /// Non-secret prefix shown in the UI so a token can be recognised.
+  tokenPrefix String   @map("token_prefix")
+  /// SHA-256 of the full token. The plaintext is shown once, at creation.
+  tokenHash   String   @unique @map("token_hash")
+  permissions String[]
+
+  expiresAt  DateTime? @map("expires_at")
+  lastUsedAt DateTime? @map("last_used_at")
+  lastUsedIp String?   @map("last_used_ip")
+  revokedAt  DateTime? @map("revoked_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  team      Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  createdBy User @relation(fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@index([teamId])
+  @@map("api_tokens")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

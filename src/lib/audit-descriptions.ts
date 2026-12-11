@@ -73,6 +73,8 @@ const ACTION_LABELS: Record<string, string> = {
   ALERT_RULE_UPDATED: "Alert rule updated",
   ALERT_RULE_DELETED: "Alert rule deleted",
   ALERT_FIRED: "Alert fired",
+  API_TOKEN_CREATED: "API token created",
+  API_TOKEN_REVOKED: "API token revoked",
 };
 
 export function auditLabel(action: string): string {
@@ -110,9 +112,10 @@ export function auditDetail(entry: AuditEntryLike): string {
       if (command) {
         const shortened =
           command.length > 60 ? `${command.slice(0, 60)}…` : command;
+        const via = m.via === "api" ? " · via API" : "";
         return targets
-          ? `${shortened} · ${targets} device${targets === 1 ? "" : "s"}`
-          : shortened;
+          ? `${shortened} · ${targets} device${targets === 1 ? "" : "s"}${via}`
+          : `${shortened}${via}`;
       }
       return "a command";
     }
@@ -123,6 +126,10 @@ export function auditDetail(entry: AuditEntryLike): string {
         ? `retry in ${Math.ceil(wait / 1000)}s`
         : "throttled";
     }
+
+    case "API_TOKEN_CREATED":
+    case "API_TOKEN_REVOKED":
+      return str(m.name) ?? "a token";
 
     case "TEAM_CREATED":
     case "TEAM_SETTINGS_UPDATED":

@@ -18,6 +18,7 @@ const TITLES: Record<string, string> = {
   "/dashboard/team": "Team",
   "/dashboard/team/roles": "Roles & permissions",
   "/dashboard/team/settings": "Team settings",
+  "/dashboard/team/api-tokens": "API tokens",
   "/dashboard/devices/groups": "Broadcast groups",
 }
 
