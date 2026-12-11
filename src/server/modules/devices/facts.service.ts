@@ -96,6 +96,9 @@ export async function storeFacts(publicDeviceId: string, facts: Facts) {
     updates: facts.updates,
     services: facts.services,
     listeners: facts.listeners,
+    // Absent from agents that predate them; stored as NULL, never as "off".
+    firewall: facts.firewall ?? Prisma.DbNull,
+    fail2ban: facts.fail2ban ?? Prisma.DbNull,
     errors: facts.errors && Object.keys(facts.errors).length ? facts.errors : undefined,
     truncated: facts.truncated ?? false,
     collectedAt,

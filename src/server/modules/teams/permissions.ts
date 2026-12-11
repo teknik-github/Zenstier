@@ -23,6 +23,7 @@ export const PERMISSIONS = [
   "terminal:open",
   "script:manage",
   "device:patch",
+  "firewall:manage",
   // Assistance
   "ai:use",
   // Governance
@@ -150,6 +151,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     label: "Install updates",
     description:
       "Install pending security or all package updates on team devices, now or on a schedule. The install command is fixed by Zenstier, not typed.",
+    sensitive: true,
+  },
+  {
+    key: "firewall:manage",
+    group: "Commands",
+    label: "Manage firewalls",
+    description:
+      "Change ufw rules and policies, enable or disable the firewall, and ban, unban and configure fail2ban on team devices. Each change is a script Zenstier builds from validated values. Viewing firewall state needs only View devices.",
     sensitive: true,
   },
   {

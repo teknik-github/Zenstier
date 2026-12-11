@@ -9,6 +9,7 @@
  * read, or cut to fit the message size limit, the answer is UNKNOWN instead.
  */
 import type { ComplianceStatusName, RuleConfig } from "@/lib/compliance";
+import type { Fail2banFacts, FirewallFacts } from "@/lib/protocol";
 
 export interface FactsSnapshot {
   packageManager: string | null;
@@ -21,6 +22,9 @@ export interface FactsSnapshot {
   errors: Record<string, string> | null;
   truncated: boolean;
   collectedAt: Date | null;
+  /** Absent (or null) when the agent does not report the section. */
+  firewall?: FirewallFacts | null;
+  fail2ban?: Fail2banFacts | null;
 }
 
 export interface Evaluation {
@@ -111,7 +115,208 @@ export function evaluate(
       return evaluatePackage(rule, facts);
     case "no_security_updates":
       return evaluateSecurityUpdates(facts);
+    case "firewall_enabled":
+    case "firewall_default_incoming":
+    case "firewall_port_restricted":
+      return evaluateFirewall(rule, facts);
+    case "fail2ban_running":
+    case "fail2ban_jail_active":
+      return evaluateFail2ban(rule, facts);
   }
+}
+
+// ── Firewall ─────────────────────────────────────────────────────────────────
+
+type FirewallRuleConfig = Extract<
+  RuleConfig,
+  { type: "firewall_enabled" | "firewall_default_incoming" | "firewall_port_restricted" }
+>;
+
+function evaluateFirewall(rule: FirewallRuleConfig, facts: FactsSnapshot): Evaluation {
+  const fw = facts.firewall;
+  if (!fw) {
+    return { status: "UNKNOWN", detail: "The agent does not report firewall state (update the agent)" };
+  }
+  const other = fw.other_firewall;
+  const active = fw.ufw_installed && fw.status === "active";
+
+  if (rule.type === "firewall_enabled") {
+    if (active) return pass("ufw is active");
+    if (other) return pass(`Managed by ${other}${fw.other_detail ? ` (${fw.other_detail})` : ""}`);
+    if (fw.ufw_installed && fw.status === "unknown") {
+      return { status: "UNKNOWN", detail: `ufw status could not be read${fw.error ? `: ${fw.error}` : ""}` };
+    }
+    return fail(fw.ufw_installed ? "ufw is installed but inactive" : "No host firewall: ufw is not installed");
+  }
+
+  // The remaining checks read ufw's configuration.
+  if (!active) {
+    if (other) return { status: "UNKNOWN", detail: `Managed by ${other}, which Zenstier does not read` };
+    if (fw.ufw_installed && fw.status === "unknown") {
+      return { status: "UNKNOWN", detail: "ufw status could not be read" };
+    }
+    return fail(fw.ufw_installed ? "ufw is inactive, so nothing is filtered" : "No host firewall: ufw is not installed");
+  }
+
+  if (rule.type === "firewall_default_incoming") {
+    const policy = fw.default_incoming;
+    if (!policy) return { status: "UNKNOWN", detail: "The default incoming policy could not be read" };
+    const ok = rule.expect === "reject" ? policy === "reject" : policy === "deny" || policy === "reject";
+    return ok ? pass(`Default incoming policy is ${policy}`) : fail(`Default incoming policy is ${policy}`);
+  }
+
+  return evaluatePortRestricted(rule, fw);
+}
+
+function evaluatePortRestricted(
+  rule: Extract<RuleConfig, { type: "firewall_port_restricted" }>,
+  fw: FirewallFacts,
+): Evaluation {
+  const label = `${rule.proto === "any" ? "tcp/udp" : rule.proto} ${rule.port}`;
+  if (fw.default_incoming === "allow") {
+    return fail(`Default incoming policy is allow, so ${label} is open to anyone`);
+  }
+  const allowed = rule.allowedSources.map(parseCidr);
+  if (allowed.some((a) => a === null)) {
+    return { status: "UNKNOWN", detail: "An allowed source in this rule is not a valid address" };
+  }
+
+  const offending: string[] = [];
+  const unclear: string[] = [];
+  for (const r of fw.rules) {
+    if ((r.action !== "allow" && r.action !== "limit") || r.direction !== "in") continue;
+    // Protocol overlap: an "any" rule covers both; "any" in the check means either.
+    if (rule.proto !== "any" && r.proto !== "any" && r.proto !== rule.proto) continue;
+    if (r.proto !== "any" && r.proto !== "tcp" && r.proto !== "udp") continue;
+    if (!portCovers(r.port ?? "", rule.port)) continue;
+    const where = `#${r.number} ${r.action} ${r.port ? r.port : "all ports"}${r.app ? ` (${r.app})` : ""} from ${r.from}${r.v6 ? " (v6)" : ""}`;
+    if (r.from === "any") {
+      offending.push(where);
+      continue;
+    }
+    const source = parseCidr(r.from);
+    if (!source) {
+      unclear.push(where);
+      continue;
+    }
+    const ok = allowed.some((a) => a !== null && cidrContains(a, source));
+    if (!ok) offending.push(where);
+  }
+  if (offending.length > 0) {
+    return fail(`${label} is allowed by ${list(offending, 3)}`);
+  }
+  if (unclear.length > 0) {
+    return { status: "UNKNOWN", detail: `Cannot read the source of ${list(unclear, 3)}` };
+  }
+  if (fw.rules_truncated) {
+    return { status: "UNKNOWN", detail: "The rule list was shortened, so a rule may be missing" };
+  }
+  return pass(
+    rule.allowedSources.length
+      ? `${label} is allowed only from listed sources`
+      : `No rule allows ${label} in`,
+  );
+}
+
+/** ufw port specs: "" (any), "22", "8000:8100", "80,443". */
+function portCovers(spec: string, port: number): boolean {
+  if (spec === "" || spec === "any") return true;
+  return spec.split(",").some((item) => {
+    const [lo, hi] = item.split(":").map((n) => Number(n));
+    if (!Number.isInteger(lo)) return false;
+    return hi === undefined ? port === lo : port >= lo! && port <= hi;
+  });
+}
+
+// Compact address parsing, kept here so this module has no value imports
+// (src/lib/firewall.ts has the strict version used to build changes).
+
+interface Cidr {
+  bytes: number[];
+  prefix: number;
+}
+
+function parseV4(s: string): number[] | null {
+  const parts = s.split(".");
+  if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p) || Number(p) > 255)) return null;
+  return parts.map(Number);
+}
+
+function parseV6(s: string): number[] | null {
+  let text = s.toLowerCase();
+  let tail: number[] = [];
+  const last = text.lastIndexOf(":");
+  if (text.slice(last + 1).includes(".")) {
+    const v4 = parseV4(text.slice(last + 1));
+    if (!v4) return null;
+    tail = v4;
+    text = `${text.slice(0, last + 1)}0:0`;
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const fill = halves.length === 2 ? 8 - left.length - right.length : 0;
+  if (fill < 0 || (halves.length === 2 && fill < 1)) return null;
+  const groups = [...left, ...Array<string>(fill).fill("0"), ...right];
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+  const bytes = groups.flatMap((g) => {
+    const n = parseInt(g, 16);
+    return [n >> 8, n & 0xff];
+  });
+  if (tail.length) bytes.splice(12, 4, ...tail);
+  return bytes;
+}
+
+function parseCidr(text: string): Cidr | null {
+  const [host, prefixText, extra] = text.split("/");
+  if (extra !== undefined || !host) return null;
+  const bytes = parseV4(host) ?? parseV6(host);
+  if (!bytes) return null;
+  const max = bytes.length * 8;
+  const prefix = prefixText === undefined ? max : Number(prefixText);
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > max) return null;
+  return { bytes, prefix };
+}
+
+function cidrContains(outer: Cidr, inner: Cidr): boolean {
+  if (outer.bytes.length !== inner.bytes.length || inner.prefix < outer.prefix) return false;
+  let bits = outer.prefix;
+  for (let i = 0; bits > 0; i++, bits -= 8) {
+    const mask = bits >= 8 ? 0xff : (0xff << (8 - bits)) & 0xff;
+    if ((outer.bytes[i]! & mask) !== (inner.bytes[i]! & mask)) return false;
+  }
+  return true;
+}
+
+// ── fail2ban ─────────────────────────────────────────────────────────────────
+
+function evaluateFail2ban(
+  rule: Extract<RuleConfig, { type: "fail2ban_running" | "fail2ban_jail_active" }>,
+  facts: FactsSnapshot,
+): Evaluation {
+  const f2b = facts.fail2ban;
+  if (!f2b) {
+    return { status: "UNKNOWN", detail: "The agent does not report fail2ban state (update the agent)" };
+  }
+  if (!f2b.installed) return fail("fail2ban is not installed");
+  if (!f2b.running) return fail("fail2ban is installed but not running");
+  if (rule.type === "fail2ban_running") {
+    const n = f2b.jails.length;
+    return pass(`fail2ban${f2b.version ? ` ${f2b.version}` : ""} is running with ${n} jail${n === 1 ? "" : "s"}`);
+  }
+  const jail = f2b.jails.find((j) => j.name === rule.jail);
+  if (jail) {
+    return pass(`${rule.jail} is active (${jail.currently_banned} banned now, ${jail.total_banned} in total)`);
+  }
+  if (f2b.error && f2b.jails.length === 0) {
+    return { status: "UNKNOWN", detail: `fail2ban jails could not be read: ${f2b.error}` };
+  }
+  return fail(
+    f2b.jails.length
+      ? `${rule.jail} is not running (active: ${list(f2b.jails.map((j) => j.name))})`
+      : `${rule.jail} is not running (no jails are active)`,
+  );
 }
 
 // ── Ports ────────────────────────────────────────────────────────────────────

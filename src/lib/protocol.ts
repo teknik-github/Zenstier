@@ -225,12 +225,109 @@ export const factsSchema = z.object({
     .default([]),
   /** Omitted when the host gives no reliable signal either way. */
   reboot_required: z.boolean().optional(),
+  /**
+   * ufw and fail2ban; absent from agents that predate them. A malformed
+   * section is dropped rather than costing the whole inventory.
+   */
+  firewall: z.lazy(() => firewallFactsSchema).optional().catch(undefined),
+  fail2ban: z.lazy(() => fail2banFactsSchema).optional().catch(undefined),
   truncated: z.boolean().optional(),
   errors: z.record(z.string(), z.string().max(1024)).optional(),
   collected_at: z.string().optional(),
 });
 
 export type Facts = z.infer<typeof factsSchema>;
+
+/**
+ * Firewall facts (agent internal/facts/firewall.go). Device-reported, so
+ * bounded here and re-validated by src/lib/firewall.ts before any value is
+ * used to build a change.
+ */
+export const firewallFactsSchema = z.object({
+  ufw_installed: z.boolean().default(false),
+  status: z.enum(["active", "inactive", "unknown"]).optional(),
+  default_incoming: z.string().max(16).optional(),
+  default_outgoing: z.string().max(16).optional(),
+  default_routed: z.string().max(16).optional(),
+  logging: z.string().max(16).optional(),
+  rules: z
+    .array(
+      z.object({
+        number: z.number().int().nonnegative(),
+        action: z.string().max(16),
+        direction: z.string().max(8),
+        log: z.string().max(16).optional(),
+        proto: z.string().max(16),
+        port: z.string().max(128).optional(),
+        from_port: z.string().max(128).optional(),
+        app: z.string().max(128).optional(),
+        from_app: z.string().max(128).optional(),
+        from: z.string().max(64),
+        to: z.string().max(64),
+        interface: z.string().max(32).optional(),
+        interface_out: z.string().max(32).optional(),
+        v6: z.boolean().optional(),
+        comment: z.string().max(512).optional(),
+      }),
+    )
+    .max(1_000)
+    .default([]),
+  rules_truncated: z.boolean().optional(),
+  other_firewall: z.string().max(32).optional(),
+  other_detail: z.string().max(256).optional(),
+  pending_rollbacks: z
+    .array(z.object({ id: z.string().max(32), due_at: z.string().max(64), what: z.string().max(256).optional() }))
+    .max(20)
+    .default([]),
+  error: z.string().max(1024).optional(),
+});
+export type FirewallFacts = z.infer<typeof firewallFactsSchema>;
+
+export const fail2banFactsSchema = z.object({
+  installed: z.boolean().default(false),
+  running: z.boolean().default(false),
+  version: z.string().max(32).optional(),
+  jails: z
+    .array(
+      z.object({
+        name: z.string().max(64),
+        maxretry: z.number().int().default(0),
+        findtime: z.number().int().default(0),
+        bantime: z.number().int().default(0),
+        ignoreip: z.array(z.string().max(64)).max(200).default([]),
+        currently_failed: z.number().int().nonnegative().default(0),
+        total_failed: z.number().int().nonnegative().default(0),
+        currently_banned: z.number().int().nonnegative().default(0),
+        total_banned: z.number().int().nonnegative().default(0),
+        banned: z.array(z.string().max(64)).max(1_000).default([]),
+        banned_truncated: z.boolean().optional(),
+      }),
+    )
+    .max(200)
+    .default([]),
+  total_banned: z.number().int().nonnegative().default(0),
+  available_jails: z.array(z.string().max(64)).max(500).default([]),
+  managed: z
+    .object({
+      sha256: z.string().max(64),
+      ignoreip: z.array(z.string().max(64)).max(200).default([]),
+      jails: z
+        .array(
+          z.object({
+            name: z.string().max(128),
+            enabled: z.boolean().default(false),
+            maxretry: z.number().int().optional(),
+            findtime: z.number().int().optional(),
+            bantime: z.number().int().optional(),
+          }),
+        )
+        .max(100)
+        .default([]),
+    })
+    .optional(),
+  error: z.string().max(1024).optional(),
+});
+export type Fail2banFacts = z.infer<typeof fail2banFactsSchema>;
 
 export const resultPayloadSchema = z.object({
   v: z.literal(PROTOCOL_VERSION),

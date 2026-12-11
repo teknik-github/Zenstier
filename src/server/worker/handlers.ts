@@ -19,6 +19,7 @@ import {
 } from "@/server/modules/devices/facts.service";
 import { completeTransfer } from "@/server/modules/transfers/transfer.service";
 import { refreshFactsAfterPatch } from "@/server/modules/patches/patch.service";
+import { refreshFactsAfterFirewall } from "@/server/modules/firewall/firewall.service";
 import {
   handleOpenResult,
   isTerminalCommandId,
@@ -393,6 +394,8 @@ export async function handleResult(deviceId: string, raw: Buffer) {
   // Patch runs: re-collect the inventory so update counts and the reboot
   // flag reflect what was installed.
   await refreshFactsAfterPatch(deviceId, payload.id);
+  // Firewall changes: likewise, so the firewall tab shows the new state.
+  await refreshFactsAfterFirewall(deviceId, payload.id);
 }
 
 function mapStatus(status?: string): CommandStatus {

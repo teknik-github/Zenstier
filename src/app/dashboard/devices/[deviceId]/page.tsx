@@ -19,6 +19,8 @@ import {
 } from "@/components/compliance/device-compliance";
 import { getDeviceCompliance } from "@/server/modules/compliance/compliance.service";
 import { describeRule, parseRuleConfig } from "@/lib/compliance";
+import { DeviceFirewall } from "@/components/firewall/device-firewall";
+import { fail2banFrom, firewallFrom } from "@/server/modules/firewall/firewall-facts";
 
 export default async function DeviceDetailPage({
   params,
@@ -159,6 +161,12 @@ export default async function DeviceDetailPage({
   };
   const failingChecks = compliance.results.filter((r) => r.status === "FAIL").length;
 
+  // Firewall state is part of the inventory, so viewing it needs only
+  // device:read; changing it needs firewall:manage.
+  const sshListener = inventory?.listeners.find(
+    (l) => l.proto.startsWith("tcp") && l.process === "sshd",
+  );
+
   return (
     <div className="flex flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
       <Link
@@ -217,7 +225,8 @@ export default async function DeviceDetailPage({
         defaultValue={
           (tabParam === "terminal" && canTerminal) ||
           (tabParam === "files" && canTransfer) ||
-          tabParam === "compliance"
+          tabParam === "compliance" ||
+          tabParam === "firewall"
             ? tabParam
             : "inventory"
         }
@@ -227,6 +236,7 @@ export default async function DeviceDetailPage({
           <TabsTrigger value="compliance">
             Compliance{failingChecks > 0 ? ` (${failingChecks} failing)` : ""}
           </TabsTrigger>
+          <TabsTrigger value="firewall">Firewall</TabsTrigger>
           {canTerminal && <TabsTrigger value="terminal">Terminal</TabsTrigger>}
           {canTransfer && <TabsTrigger value="files">Files</TabsTrigger>}
         </TabsList>
@@ -248,6 +258,22 @@ export default async function DeviceDetailPage({
           <Card>
             <CardContent className="pt-6">
               <DeviceCompliance data={compliance} />
+            </CardContent>
+          </Card>
+        </TabsContent>
+        <TabsContent value="firewall">
+          <Card>
+            <CardContent className="pt-6">
+              <DeviceFirewall
+                deviceId={device.deviceId}
+                deviceName={device.name}
+                online={online}
+                canManage={ctx.can("firewall:manage")}
+                firewall={firewallFrom(f?.firewall)}
+                fail2ban={fail2banFrom(f?.fail2ban)}
+                sshPort={sshListener?.port ?? 22}
+                collectedAt={f?.collectedAt?.toISOString() ?? null}
+              />
             </CardContent>
           </Card>
         </TabsContent>

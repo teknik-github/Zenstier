@@ -456,6 +456,10 @@ interface Draft {
   pkgExpect: "installed" | "absent";
   minVersion: string;
   maxAgeHours: string;
+  defaultExpect: "deny" | "reject";
+  /** One address or CIDR per line or comma. */
+  allowedSources: string;
+  jail: string;
 }
 
 function draftFrom(rule: ComplianceRuleRow | null): Draft {
@@ -473,6 +477,9 @@ function draftFrom(rule: ComplianceRuleRow | null): Draft {
     pkgExpect: "installed",
     minVersion: "",
     maxAgeHours: "24",
+    defaultExpect: "deny",
+    allowedSources: "",
+    jail: "sshd",
   };
   const c = rule?.config;
   if (c?.type === "port_closed") {
@@ -483,6 +490,12 @@ function draftFrom(rule: ComplianceRuleRow | null): Draft {
     Object.assign(d, { pkg: c.package, pkgExpect: c.expect, minVersion: c.minVersion ?? "" });
   } else if (c?.type === "facts_fresh") {
     d.maxAgeHours = String(c.maxAgeHours);
+  } else if (c?.type === "firewall_default_incoming") {
+    d.defaultExpect = c.expect;
+  } else if (c?.type === "firewall_port_restricted") {
+    Object.assign(d, { proto: c.proto, port: String(c.port), allowedSources: c.allowedSources.join("\n") });
+  } else if (c?.type === "fail2ban_jail_active") {
+    d.jail = c.jail;
   }
   return d;
 }
@@ -507,8 +520,27 @@ function configFrom(d: Draft) {
       return { type: d.type };
     case "facts_fresh":
       return { type: d.type, maxAgeHours: d.maxAgeHours };
+    case "firewall_enabled":
+    case "fail2ban_running":
+      return { type: d.type };
+    case "firewall_default_incoming":
+      return { type: d.type, expect: d.defaultExpect };
+    case "firewall_port_restricted":
+      return {
+        type: d.type,
+        proto: d.proto,
+        port: d.port,
+        allowedSources: d.allowedSources
+          .split(/[\s,]+/)
+          .map((a) => a.trim())
+          .filter(Boolean),
+      };
+    case "fail2ban_jail_active":
+      return { type: d.type, jail: d.jail };
   }
 }
+
+const DEFAULT_EXPECT = { deny: "deny or reject", reject: "reject only" };
 
 const PROTO_LABELS = { tcp: "TCP", udp: "UDP", any: "TCP or UDP" };
 const SERVICE_EXPECT = { active: "must be running", inactive: "must not be running" };
@@ -785,6 +817,111 @@ function RuleDialog({
                 ones between collections.
               </p>
             </div>
+          )}
+
+          {draft.type === "firewall_enabled" && (
+            <p className="text-xs text-muted-foreground">
+              Passes while ufw is active, or while firewalld or an nftables
+              ruleset manages the host. Fails when no firewall filters traffic.
+            </p>
+          )}
+
+          {draft.type === "firewall_default_incoming" && (
+            <div className="space-y-2">
+              <Field label="Default incoming policy must be">
+                <Select
+                  value={draft.defaultExpect}
+                  items={DEFAULT_EXPECT}
+                  onValueChange={(v) => v && set("defaultExpect", v as Draft["defaultExpect"])}
+                >
+                  <SelectTrigger className="w-48" size="sm" aria-label="Default incoming policy">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(DEFAULT_EXPECT).map(([k, label]) => (
+                      <SelectItem key={k} value={k}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <p className="text-xs text-muted-foreground">
+                Read from ufw. Hosts managed by another firewall report unknown.
+              </p>
+            </div>
+          )}
+
+          {draft.type === "firewall_port_restricted" && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-end gap-2">
+                <Field label="Protocol">
+                  <Select
+                    value={draft.proto}
+                    items={PROTO_LABELS}
+                    onValueChange={(v) => v && set("proto", v as Draft["proto"])}
+                  >
+                    <SelectTrigger className="w-36" size="sm" aria-label="Protocol">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(PROTO_LABELS).map(([k, label]) => (
+                        <SelectItem key={k} value={k}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field label="Port">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={draft.port}
+                    onChange={(e) => set("port", e.target.value)}
+                    aria-label="Port"
+                    className="w-28"
+                    required
+                  />
+                </Field>
+              </div>
+              <Field label="Allowed sources (one per line; empty: the port must not be allowed at all)">
+                <textarea
+                  value={draft.allowedSources}
+                  onChange={(e) => set("allowedSources", e.target.value)}
+                  aria-label="Allowed sources"
+                  placeholder={"203.0.113.0/24\n2001:db8::/32"}
+                  rows={3}
+                  spellCheck={false}
+                  className="w-full rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+                />
+              </Field>
+              <p className="text-xs text-muted-foreground">
+                Fails when an incoming ufw allow or limit rule covering the port
+                names a source outside these networks, or any source, or when the
+                default incoming policy is allow.
+              </p>
+            </div>
+          )}
+
+          {draft.type === "fail2ban_running" && (
+            <p className="text-xs text-muted-foreground">
+              Fails when fail2ban is not installed or its server is not running.
+            </p>
+          )}
+
+          {draft.type === "fail2ban_jail_active" && (
+            <Field label="Jail">
+              <Input
+                value={draft.jail}
+                onChange={(e) => set("jail", e.target.value)}
+                aria-label="Jail"
+                placeholder="sshd"
+                className="w-48 font-mono"
+                required
+              />
+            </Field>
           )}
 
           {error && <p className="text-sm text-destructive">{error}</p>}

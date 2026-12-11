@@ -261,11 +261,131 @@ type Facts struct {
 	// RebootRequired is nil when the host gives no reliable signal either way
 	// (no reboot-required hook, no needs-restarting), rather than a guess.
 	RebootRequired *bool `json:"reboot_required,omitempty"`
+	// Firewall and Fail2ban describe the host firewall (ufw) and fail2ban.
+	// Nil only from agents that predate them.
+	Firewall *Firewall `json:"firewall,omitempty"`
+	Fail2ban *Fail2ban `json:"fail2ban,omitempty"`
 	// Set when a section was cut to keep the message under the broker's size
 	// limit. PackagesTotal still reports the real count.
 	Truncated   bool              `json:"truncated,omitempty"`
 	Errors      map[string]string `json:"errors,omitempty"`
 	CollectedAt time.Time         `json:"collected_at"`
+}
+
+// Firewall is the state of ufw, read from its own files rather than from
+// `ufw status` text, plus whether another firewall manages the host.
+type Firewall struct {
+	// UFWInstalled is false when the ufw binary is absent; nothing else is
+	// then reported for ufw.
+	UFWInstalled bool `json:"ufw_installed"`
+	// Status is "active", "inactive" or "unknown" (status could not be read).
+	Status string `json:"status,omitempty"`
+	// Default policies: "allow", "deny", "reject", or "disabled" for routed
+	// when forwarding is off.
+	DefaultIncoming string `json:"default_incoming,omitempty"`
+	DefaultOutgoing string `json:"default_outgoing,omitempty"`
+	DefaultRouted   string `json:"default_routed,omitempty"`
+	// Logging is "off", "low", "medium", "high" or "full".
+	Logging        string         `json:"logging,omitempty"`
+	Rules          []FirewallRule `json:"rules,omitempty"`
+	RulesTruncated bool           `json:"rules_truncated,omitempty"`
+	// OtherFirewall names a firewall other than ufw that is active:
+	// "firewalld" or "nftables". OtherDetail says how it was detected.
+	OtherFirewall string `json:"other_firewall,omitempty"`
+	OtherDetail   string `json:"other_detail,omitempty"`
+	// PendingRollbacks are changes applied with an automatic revert that has
+	// not fired or been cancelled yet.
+	PendingRollbacks []FirewallRollback `json:"pending_rollbacks,omitempty"`
+	Error            string             `json:"error,omitempty"`
+}
+
+// FirewallRule is one ufw rule, from a "### tuple ###" line of
+// /etc/ufw/user.rules or user6.rules.
+type FirewallRule struct {
+	// Number is the rule's position in `ufw status numbered`. Display only:
+	// numbers shift, so rules are deleted by their spec.
+	Number int `json:"number"`
+	// Action is allow, deny, reject or limit.
+	Action string `json:"action"`
+	// Direction is "in", "out", or "fwd" for a routed rule.
+	Direction string `json:"direction"`
+	// Log is "", "log" or "log-all".
+	Log string `json:"log,omitempty"`
+	// Proto is tcp, udp, any, or another protocol name ufw accepts.
+	Proto string `json:"proto"`
+	// Port and FromPort are "" for any, else "22", "8000:8100" or "80,443".
+	Port     string `json:"port,omitempty"`
+	FromPort string `json:"from_port,omitempty"`
+	// App and FromApp are ufw application profile names.
+	App     string `json:"app,omitempty"`
+	FromApp string `json:"from_app,omitempty"`
+	// From and To are an address or CIDR; "any" for 0.0.0.0/0 and ::/0.
+	From string `json:"from"`
+	To   string `json:"to"`
+	// Interface (and InterfaceOut for routed rules) restrict the rule.
+	Interface    string `json:"interface,omitempty"`
+	InterfaceOut string `json:"interface_out,omitempty"`
+	IPv6         bool   `json:"v6,omitempty"`
+	Comment      string `json:"comment,omitempty"`
+}
+
+// FirewallRollback is a scheduled revert of a firewall change.
+type FirewallRollback struct {
+	ID    string    `json:"id"`
+	DueAt time.Time `json:"due_at"`
+	What  string    `json:"what,omitempty"`
+}
+
+// Fail2ban is the state of the fail2ban server and its jails.
+type Fail2ban struct {
+	Installed bool           `json:"installed"`
+	Running   bool           `json:"running"`
+	Version   string         `json:"version,omitempty"`
+	Jails     []Fail2banJail `json:"jails,omitempty"`
+	// TotalBanned is the number of IPs banned right now, across jails.
+	TotalBanned int `json:"total_banned"`
+	// AvailableJails are the jails defined in jail.conf and jail.d, enabled
+	// or not, which the dashboard offers to configure.
+	AvailableJails []string `json:"available_jails,omitempty"`
+	// Managed is what Zenstier's drop-in (jail.d/zenstier.local) sets. Nil
+	// when the file does not exist.
+	Managed *Fail2banManaged `json:"managed,omitempty"`
+	Error   string           `json:"error,omitempty"`
+}
+
+// Fail2banJail is one running jail. Times are in seconds.
+type Fail2banJail struct {
+	Name            string   `json:"name"`
+	MaxRetry        int      `json:"maxretry"`
+	FindTime        int      `json:"findtime"`
+	BanTime         int      `json:"bantime"`
+	IgnoreIP        []string `json:"ignoreip,omitempty"`
+	CurrentlyFailed int      `json:"currently_failed"`
+	TotalFailed     int      `json:"total_failed"`
+	CurrentlyBanned int      `json:"currently_banned"`
+	TotalBanned     int      `json:"total_banned"`
+	Banned          []string `json:"banned,omitempty"`
+	// BannedTruncated is set when Banned lists fewer than CurrentlyBanned.
+	BannedTruncated bool `json:"banned_truncated,omitempty"`
+}
+
+// Fail2banManaged is the parsed content of jail.d/zenstier.local. SHA256 is
+// of the file as read; a change script refuses to overwrite a file that no
+// longer matches it.
+type Fail2banManaged struct {
+	SHA256   string                `json:"sha256"`
+	IgnoreIP []string              `json:"ignoreip,omitempty"`
+	Jails    []Fail2banManagedJail `json:"jails,omitempty"`
+}
+
+// Fail2banManagedJail is one jail section of the managed drop-in. Zero
+// means the section does not set the value. Times are in seconds.
+type Fail2banManagedJail struct {
+	Name     string `json:"name"`
+	Enabled  bool   `json:"enabled"`
+	MaxRetry int    `json:"maxretry,omitempty"`
+	FindTime int    `json:"findtime,omitempty"`
+	BanTime  int    `json:"bantime,omitempty"`
 }
 
 // OSInfo describes the host, reported at enrollment and on every connect.

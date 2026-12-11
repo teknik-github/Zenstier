@@ -62,6 +62,12 @@ export interface DispatchOrigin {
    * batch so the worker refreshes inventory when each command finishes.
    */
   patch?: "security" | "all";
+  /**
+   * Set by the firewall module for the change scripts it builds: a one-line
+   * description of the change. Marks the batch so the worker refreshes
+   * inventory when each command finishes.
+   */
+  firewall?: string;
 }
 
 /** The script version a dispatch ran, as recorded in the audit metadata. */
@@ -202,6 +208,7 @@ export async function dispatchCommand(
         command: input.command,
         groupId: input.groupId ?? null,
         patchScope: origin.patch ?? null,
+        firewallOp: origin.firewall ?? null,
       },
     }),
     prisma.command.createMany({
@@ -236,6 +243,7 @@ export async function dispatchCommand(
               }
             : {}),
           ...(origin.patch ? { patch: origin.patch } : {}),
+          ...(origin.firewall ? { firewall: origin.firewall } : {}),
         },
       },
     }),

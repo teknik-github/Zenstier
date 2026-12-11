@@ -387,15 +387,16 @@ export async function assertSchedulable(
 // ── Requests ────────────────────────────────────────────────────────────────
 
 /**
- * The script/patch markers stored with a held dispatch (written only by the
+ * The script/patch/firewall markers stored with a held dispatch (written only by the
  * gate), so the approved replay audits and refreshes exactly like a direct run.
  */
-function savedOrigin(value: unknown): Pick<DispatchOrigin, "script" | "patch"> {
+function savedOrigin(value: unknown): Pick<DispatchOrigin, "script" | "patch" | "firewall"> {
   if (!value || typeof value !== "object") return {};
-  const v = value as { script?: DispatchOrigin["script"]; patch?: unknown };
+  const v = value as { script?: DispatchOrigin["script"]; patch?: unknown; firewall?: unknown };
   return {
     ...(v.script && typeof v.script === "object" ? { script: v.script } : {}),
     ...(v.patch === "security" || v.patch === "all" ? { patch: v.patch } : {}),
+    ...(typeof v.firewall === "string" && v.firewall ? { firewall: v.firewall.slice(0, 300) } : {}),
   };
 }
 

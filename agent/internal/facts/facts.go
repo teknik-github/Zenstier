@@ -1,6 +1,6 @@
 // Package facts collects a read-only inventory of the host: installed
-// packages, pending updates, whether a reboot is required, systemd services
-// and listening sockets.
+// packages, pending updates, whether a reboot is required, systemd services,
+// listening sockets, the ufw firewall and fail2ban.
 //
 // Nothing here changes system state. The package-manager queries read the
 // local cache only (`apt list` without `apt update`, `dnf -C`), so a
@@ -47,6 +47,10 @@ func Collect(ctx context.Context) *protocol.Facts {
 		f.Errors["listeners"] = err.Error()
 	}
 	f.RebootRequired = rebootRequired(ctx, f.PackageManager)
+	// Each reports its own failures, so an absent or broken tool never costs
+	// the rest of the inventory.
+	f.Firewall = collectFirewall(ctx)
+	f.Fail2ban = collectFail2ban(ctx)
 	if len(f.Errors) == 0 {
 		f.Errors = nil
 	}
@@ -85,7 +89,12 @@ func Fit(f *protocol.Facts, max int) {
 // run executes a query with a timeout and a stable locale, so the output
 // format does not depend on the host's language settings.
 func run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, stepTimeout)
+	return runFor(ctx, stepTimeout, name, args...)
+}
+
+// runFor is run with its own timeout.
+func runFor(ctx context.Context, timeout time.Duration, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")

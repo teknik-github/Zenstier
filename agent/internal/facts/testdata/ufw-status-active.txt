@@ -1,0 +1,29 @@
+Status: active
+
+To                         Action      From
+--                         ------      ----
+Anywhere                   DENY        203.0.113.99              
+22/tcp                     ALLOW       Anywhere                  
+2222/tcp                   ALLOW       203.0.113.0/24             # office (HQ) #1
+2200/tcp                   LIMIT       Anywhere                  
+Anywhere                   DENY        198.51.100.7              
+OpenSSH                    ALLOW       Anywhere                  
+Nginx Full                 ALLOW       203.0.113.0/24            
+80/tcp on eth0             ALLOW       Anywhere                   (log-all)
+1053/udp                   ALLOW       192.0.2.5 53/udp          
+80,443/tcp                 ALLOW       Anywhere                  
+192.0.2.1 5432/tcp         ALLOW       192.0.2.10                
+Anywhere                   DENY        198.51.100.0/24/esp       
+22/tcp (v6)                ALLOW       Anywhere (v6)             
+2200/tcp (v6)              LIMIT       Anywhere (v6)             
+OpenSSH (v6)               ALLOW       Anywhere (v6)             
+8000:8100/udp              ALLOW       2001:db8::/32             
+80/tcp (v6) on eth0        ALLOW       Anywhere (v6)              (log-all)
+80,443/tcp (v6)            ALLOW       Anywhere (v6)             
+
+192.0.2.0/24 25/tcp        REJECT OUT  Anywhere                  
+53/udp                     ALLOW OUT   Anywhere on eth0          
+53/udp (v6)                ALLOW OUT   Anywhere (v6) on eth0     
+
+Anywhere on eth1           ALLOW FWD   10.0.0.0/8 on eth0        
+
