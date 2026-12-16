@@ -164,6 +164,17 @@ enum AuditAction {
   AI_PROPOSAL_RUN
   AI_SETTINGS_UPDATED
   AI_QUOTA_EXCEEDED
+  AI_INVESTIGATION_RUN
+  AI_INVESTIGATION_SKIPPED
+  AI_TASK_CREATED
+  AI_TASK_UPDATED
+  AI_TASK_DELETED
+  AI_TASK_RUN
+  RUNBOOK_PROPOSED
+  RUNBOOK_ACCEPTED
+  RUNBOOK_REJECTED
+  RUNBOOK_UPDATED
+  RUNBOOK_DELETED
 }
 
 /// Where a device's broker credential rotation stands. See
@@ -312,6 +323,7 @@ model User {
   aiMemoriesWritten AiMemory[]               @relation("AiMemoryAuthor")
   aiUsage           AiUsage[]
   aiProposals       AiProposal[]
+  aiTasks           AiTask[]
 
   @@map("users")
 }
@@ -437,6 +449,10 @@ model Team {
   aiMemories       AiMemory[]
   aiUsage          AiUsage[]
   aiProposals      AiProposal[]
+  aiTasks          AiTask[]
+  aiInvestigations AiInvestigation[]
+  runbooks         Runbook[]
+  runbookDrafts    RunbookDraft[]
 
   @@map("teams")
 }
@@ -1113,12 +1129,19 @@ model AlertRule {
   /// Optional per-rule override of the team webhook.
   webhookUrl String? @map("webhook_url")
 
+  /// Run a read-only AI investigation when the rule fires. See
+  /// src/server/modules/ai/investigation.service.ts.
+  aiInvestigate Boolean @default(false) @map("ai_investigate")
+  /// Whose permissions the investigation uses: the member who turned it on.
+  aiRunAsUserId String? @map("ai_run_as_user_id")
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  team   Team             @relation(fields: [teamId], references: [id], onDelete: Cascade)
-  user   User             @relation(fields: [userId], references: [id], onDelete: Cascade)
-  states AlertRuleState[]
+  team           Team              @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user           User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  states         AlertRuleState[]
+  investigations AiInvestigation[]
 
   @@index([teamId])
   @@map("alert_rules")
@@ -1705,4 +1728,208 @@ model AiUsage {
   @@index([teamId, createdAt])
   @@index([userId, createdAt])
   @@map("ai_usage")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AI automation: alert investigations, scheduled AI tasks, runbooks.
+// See src/server/modules/ai/{investigation,task,runbook}.service.ts.
+//
+// Unattended runs use the same read-only agent as the console, as a named
+// member. Proposals they make are stored like any other and never run on
+// their own; runbooks the model drafts wait for a reviewer.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum AiRunStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  SKIPPED
+}
+
+enum RunbookDraftStatus {
+  PROPOSED
+  ACCEPTED
+  REJECTED
+}
+
+/// One AI investigation of one alert firing. (rule, device, firedAt) is the
+/// firing, so a rule that stays FIRING is investigated once.
+model AiInvestigation {
+  id               String      @id @default(cuid())
+  teamId           String      @map("team_id")
+  ruleId           String?     @map("rule_id")
+  /// Internal Device.id; no foreign key, so history outlives the device.
+  deviceId         String?     @map("device_id")
+  ruleName         String      @map("rule_name")
+  deviceName       String      @map("device_name")
+  metric           AlertMetric
+  firedAt          DateTime    @map("fired_at")
+  /// The alert as notified (value, detail). Given to the model as untrusted data.
+  detail           String      @default("")
+  runAsUserId      String?     @map("run_as_user_id")
+  status           AiRunStatus @default(QUEUED)
+  /// Why it was skipped or failed.
+  reason           String?
+  sessionId        String?     @map("session_id")
+  diagnosis        String      @default("")
+  /// Commands proposed (stored as AiProposal rows; never run automatically).
+  proposals        Int         @default(0)
+  promptTokens     Int         @default(0) @map("prompt_tokens")
+  completionTokens Int         @default(0) @map("completion_tokens")
+  delivered        Boolean     @default(false)
+  createdAt        DateTime    @default(now()) @map("created_at")
+  startedAt        DateTime?   @map("started_at")
+  finishedAt       DateTime?   @map("finished_at")
+
+  team Team       @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  rule AlertRule? @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+
+  @@unique([ruleId, deviceId, firedAt])
+  @@index([teamId, createdAt])
+  @@index([status, createdAt])
+  @@index([deviceId, createdAt])
+  @@map("ai_investigations")
+}
+
+/// A prompt the agent runs on a cron schedule (UTC), as its creator.
+model AiTask {
+  id                   String         @id @default(cuid())
+  teamId               String         @map("team_id")
+  /// Creator, and the member the task runs as.
+  userId               String         @map("user_id")
+  name                 String
+  prompt               String
+  /// Public device ids in focus; empty for the whole fleet.
+  deviceIds            String[]       @default([]) @map("device_ids")
+  cron                 String
+  status               ScheduleStatus @default(ACTIVE)
+  /// Send results to the team's channels (or webhookUrl); else only stored.
+  notify               Boolean        @default(false)
+  webhookUrl           String?        @map("webhook_url")
+  nextRunAt            DateTime?      @map("next_run_at")
+  /// Set by "Run now"; the worker runs it once and clears it.
+  manualRunRequestedAt DateTime?      @map("manual_run_requested_at")
+  lastRunAt            DateTime?      @map("last_run_at")
+  lastStatus           String?        @map("last_status")
+  pausedReason         String?        @map("paused_reason")
+  runCount             Int            @default(0) @map("run_count")
+  createdAt            DateTime       @default(now()) @map("created_at")
+  updatedAt            DateTime       @updatedAt @map("updated_at")
+
+  team Team        @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  runs AiTaskRun[]
+
+  @@index([teamId])
+  @@index([status, nextRunAt])
+  @@map("ai_tasks")
+}
+
+model AiTaskRun {
+  id               String      @id @default(cuid())
+  taskId           String      @map("task_id")
+  teamId           String      @map("team_id")
+  userId           String      @map("user_id")
+  /// "schedule" or "manual".
+  trigger          String      @default("schedule")
+  status           AiRunStatus @default(RUNNING)
+  reason           String?
+  sessionId        String?     @map("session_id")
+  output           String      @default("")
+  proposals        Int         @default(0)
+  promptTokens     Int         @default(0) @map("prompt_tokens")
+  completionTokens Int         @default(0) @map("completion_tokens")
+  delivered        Boolean     @default(false)
+  startedAt        DateTime    @default(now()) @map("started_at")
+  finishedAt       DateTime?   @map("finished_at")
+
+  task AiTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, startedAt])
+  @@index([status, startedAt])
+  @@map("ai_task_runs")
+}
+
+/// A team procedure: when to use it and the steps, as text. Executing a step
+/// still goes through a proposal and a human.
+model Runbook {
+  id          String   @id @default(cuid())
+  teamId      String   @map("team_id")
+  title       String
+  whenToUse   String   @map("when_to_use")
+  steps       String
+  tags        String[] @default([])
+  /// Saved scripts (Script.id) the steps refer to.
+  scriptIds   String[] @default([]) @map("script_ids")
+  version     Int      @default(1)
+  createdById String?  @map("created_by_id")
+  updatedById String?  @map("updated_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  team     Team             @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  versions RunbookVersion[]
+  drafts   RunbookDraft[]
+
+  @@index([teamId])
+  @@map("runbooks")
+}
+
+/// One accepted revision, immutable. Records who wrote it and, for model
+/// drafts, the session it came from and who reviewed it.
+model RunbookVersion {
+  id         String   @id @default(cuid())
+  runbookId  String   @map("runbook_id")
+  version    Int
+  title      String
+  whenToUse  String   @map("when_to_use")
+  steps      String
+  tags       String[] @default([])
+  scriptIds  String[] @default([]) @map("script_ids")
+  /// "user" (written by a member) or "ai" (a reviewed model draft).
+  source     String   @default("user")
+  authorId   String?  @map("author_id")
+  reviewerId String?  @map("reviewer_id")
+  sessionId  String?  @map("session_id")
+  draftId    String?  @map("draft_id")
+  changeNote String   @default("") @map("change_note")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  runbook Runbook @relation(fields: [runbookId], references: [id], onDelete: Cascade)
+
+  @@unique([runbookId, version])
+  @@map("runbook_versions")
+}
+
+/// A runbook (or a change to one) drafted by the model. Not searchable and
+/// not given to the model until a member with ai:manage_runbooks accepts it.
+model RunbookDraft {
+  id           String             @id @default(cuid())
+  teamId       String             @map("team_id")
+  /// Null for a new runbook.
+  runbookId    String?            @map("runbook_id")
+  /// The version the change was drafted against.
+  baseVersion  Int?               @map("base_version")
+  title        String
+  whenToUse    String             @map("when_to_use")
+  steps        String
+  tags         String[]           @default([])
+  scriptIds    String[]           @default([]) @map("script_ids")
+  rationale    String             @default("")
+  status       RunbookDraftStatus @default(PROPOSED)
+  /// The member whose session drafted it.
+  proposedById String?            @map("proposed_by_id")
+  sessionId    String?            @map("session_id")
+  channel      String             @default("web")
+  reviewedById String?            @map("reviewed_by_id")
+  reviewNote   String?            @map("review_note")
+  reviewedAt   DateTime?          @map("reviewed_at")
+  createdAt    DateTime           @default(now()) @map("created_at")
+
+  team    Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  runbook Runbook? @relation(fields: [runbookId], references: [id], onDelete: Cascade)
+
+  @@index([teamId, status])
+  @@map("runbook_drafts")
 }

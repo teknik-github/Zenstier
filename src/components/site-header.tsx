@@ -20,6 +20,8 @@ const TITLES: Record<string, string> = {
   "/dashboard/schedules": "Schedules",
   "/dashboard/ai": "AI console",
   "/dashboard/ai/usage": "AI usage",
+  "/dashboard/ai/tasks": "AI tasks",
+  "/dashboard/ai/runbooks": "Runbooks",
   "/dashboard/history": "Audit log",
   "/dashboard/team": "Team",
   "/dashboard/team/roles": "Roles & permissions",

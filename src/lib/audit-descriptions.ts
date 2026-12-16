@@ -127,6 +127,17 @@ const ACTION_LABELS: Record<string, string> = {
   AI_PROPOSAL_RUN: "AI-proposed command run",
   AI_SETTINGS_UPDATED: "AI settings changed",
   AI_QUOTA_EXCEEDED: "AI token quota reached",
+  AI_INVESTIGATION_RUN: "AI investigated an alert",
+  AI_INVESTIGATION_SKIPPED: "AI alert investigation skipped",
+  AI_TASK_CREATED: "AI task created",
+  AI_TASK_UPDATED: "AI task changed",
+  AI_TASK_DELETED: "AI task deleted",
+  AI_TASK_RUN: "AI task ran",
+  RUNBOOK_PROPOSED: "Runbook drafted by the assistant",
+  RUNBOOK_ACCEPTED: "Runbook draft accepted",
+  RUNBOOK_REJECTED: "Runbook draft rejected",
+  RUNBOOK_UPDATED: "Runbook saved",
+  RUNBOOK_DELETED: "Runbook deleted",
 };
 
 function clip(text: string | null, n = 60): string | null {
@@ -538,8 +549,52 @@ export function auditDetail(entry: AuditEntryLike): string {
 
     case "ALERT_RULE_CREATED":
     case "ALERT_RULE_UPDATED":
-    case "ALERT_RULE_DELETED":
-      return str(m.name) ?? "a rule";
+    case "ALERT_RULE_DELETED": {
+      const name = str(m.name) ?? "a rule";
+      if (typeof m.aiInvestigate === "boolean") return `${name} · AI investigation ${m.aiInvestigate ? "on" : "off"}`;
+      if (typeof m.enabled === "boolean") return `${name} · ${m.enabled ? "enabled" : "disabled"}`;
+      return name;
+    }
+
+    case "AI_INVESTIGATION_RUN":
+    case "AI_INVESTIGATION_SKIPPED": {
+      const target = [str(m.rule), str(m.device) ? `on ${str(m.device)}` : null].filter(Boolean).join(" ") || "an alert";
+      const extra =
+        entry.action === "AI_INVESTIGATION_SKIPPED"
+          ? str(m.reason)?.replace(/_/g, " ")
+          : [str(m.status), typeof m.proposals === "number" && m.proposals > 0 ? `${m.proposals} proposed` : null]
+              .filter(Boolean)
+              .join(", ");
+      return [target, extra].filter(Boolean).join(" · ");
+    }
+
+    case "AI_TASK_CREATED":
+    case "AI_TASK_UPDATED":
+    case "AI_TASK_DELETED":
+    case "AI_TASK_RUN": {
+      const name = str(m.name) ?? "a task";
+      const parts: (string | null)[] = [name];
+      if (m.paused === true) parts.push(`paused: ${clip(str(m.reason), 80) ?? "creator lost access"}`);
+      else if (typeof m.status === "string") parts.push(m.status.toLowerCase());
+      if (m.runRequested === true) parts.push("run requested");
+      if (m.edited === true) parts.push("edited");
+      if (entry.action === "AI_TASK_CREATED" && str(m.cron)) parts.push(str(m.cron));
+      if (entry.action === "AI_TASK_RUN" && typeof m.proposals === "number" && m.proposals > 0) parts.push(`${m.proposals} proposed`);
+      return parts.filter(Boolean).join(" · ");
+    }
+
+    case "RUNBOOK_PROPOSED":
+    case "RUNBOOK_ACCEPTED":
+    case "RUNBOOK_REJECTED":
+    case "RUNBOOK_UPDATED":
+    case "RUNBOOK_DELETED": {
+      const title = clip(str(m.title)) ?? "a runbook";
+      const parts: (string | null)[] = [title];
+      if (typeof m.version === "number") parts.push(`v${m.version}`);
+      if (m.created === true || m.new === true) parts.push("new");
+      if (m.edited === true) parts.push("with edits");
+      return parts.filter(Boolean).join(" · ");
+    }
 
     case "COMPLIANCE_RULE_CREATED":
     case "COMPLIANCE_RULE_UPDATED":

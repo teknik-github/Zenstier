@@ -30,6 +30,8 @@ export const PERMISSIONS = [
   // Assistance
   "ai:use",
   "ai:manage_memory",
+  "ai:automate",
+  "ai:manage_runbooks",
   // Governance
   "audit:read",
   "team:read",
@@ -201,6 +203,22 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     label: "Edit team AI memory",
     description:
       "Add, edit and delete the notes the assistant is given in every conversation in this team, and accept notes it saved. Anything written there steers what it proposes to everyone.",
+    sensitive: true,
+  },
+  {
+    key: "ai:automate",
+    group: "Commands",
+    label: "Automate the assistant",
+    description:
+      "Create scheduled AI tasks and turn on AI investigation for alert rules. Both run unattended with your own permissions and can post results to the team's alert channels. They only read and propose; nothing runs without a human.",
+    sensitive: true,
+  },
+  {
+    key: "ai:manage_runbooks",
+    group: "Commands",
+    label: "Manage runbooks",
+    description:
+      "Write, edit and delete team runbooks, and accept or reject runbooks the assistant drafted. Accepted runbooks are given to the assistant for everyone in the team.",
     sensitive: true,
   },
   {

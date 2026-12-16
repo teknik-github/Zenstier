@@ -38,6 +38,8 @@ import {
   StampIcon,
   PackageCheckIcon,
   CloudDownloadIcon,
+  BookOpenIcon,
+  CalendarClockIcon,
   BrickWallIcon,
 } from "lucide-react"
 
@@ -148,6 +150,18 @@ const documents = [
     url: "/dashboard/devices/groups",
     icon: <RadioTowerIcon />,
     permission: "device:read",
+  },
+  {
+    name: "AI tasks",
+    url: "/dashboard/ai/tasks",
+    icon: <CalendarClockIcon />,
+    permission: "ai:automate",
+  },
+  {
+    name: "Runbooks",
+    url: "/dashboard/ai/runbooks",
+    icon: <BookOpenIcon />,
+    permission: "ai:use",
   },
   {
     name: "Roles & permissions",

@@ -142,12 +142,15 @@ export function AiConsole({
   canExecute,
   configured,
   model,
+  initialSessionId,
 }: {
   devices: DeviceRow[];
   groups: ConsoleGroup[];
   canExecute: boolean;
   configured: boolean;
   model: string;
+  /** Open this conversation on load (?session=, e.g. from an AI investigation). */
+  initialSessionId?: string | null;
 }) {
   const { status: liveStatus, runs: liveRuns } = useEventStream();
   const [chosen, setChosen] = React.useState<string[] | null>(null);
@@ -280,6 +283,15 @@ export function AiConsole({
       if (known.length) setSelected(known);
     }
   }
+
+  const openedInitial = React.useRef(false);
+  React.useEffect(() => {
+    if (!initialSessionId || openedInitial.current) return;
+    openedInitial.current = true;
+    void openSession(initialSessionId);
+    // Once, on load; openSession only reads state it resets itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialSessionId]);
 
   async function runProposal(n: number) {
     const proposal = proposals.get(n);

@@ -6,8 +6,11 @@ import { listGroups } from "@/server/modules/devices/group.service";
 import { effectiveModel, getAiSettings } from "@/server/modules/ai/settings.service";
 import type { DeviceRow } from "@/components/devices/device-manager";
 
-export default async function AiPage() {
+export default async function AiPage({ searchParams }: PageProps<"/dashboard/ai">) {
   const ctx = await requirePermissionPage("ai:use");
+  const params = await searchParams;
+  // Only ever opens the member's own session; others load as "not found".
+  const initialSessionId = typeof params.session === "string" ? params.session.slice(0, 64) : null;
 
   const [devices, groups, settings] = await Promise.all([
     prisma.device.findMany({
@@ -51,6 +54,7 @@ export default async function AiPage() {
         canExecute={ctx.can("command:execute")}
         configured={isAiConfigured}
         model={effectiveModel(settings)}
+        initialSessionId={initialSessionId}
       />
     </div>
   );

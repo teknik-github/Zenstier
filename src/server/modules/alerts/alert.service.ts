@@ -396,19 +396,16 @@ export async function fireDeviceEventAlert(input: {
         },
       },
     });
-    await notify(
-      rule,
-      { deviceId: input.device.id, deviceName: input.device.name, value: 1, breached: true, detail: input.detail },
-      "firing",
-      now,
-    );
+    const reading = { deviceId: input.device.id, deviceName: input.device.name, value: 1, breached: true, detail: input.detail };
+    await notify(rule, reading, "firing", now);
+    await queueAiInvestigation(rule, reading, now);
   }
   return fired;
 }
 
 // ── Evaluation ──────────────────────────────────────────────────────────────
 
-interface Reading {
+export interface Reading {
   deviceId: string;
   deviceName: string;
   value: number;
@@ -556,8 +553,31 @@ export async function evaluateAlerts(now: Date = new Date()): Promise<number> {
   return fired;
 }
 
+type FiringRule = {
+  id: string;
+  teamId: string;
+  userId: string;
+  name: string;
+  metric: AlertMetric;
+  threshold: number;
+  webhookUrl: string | null;
+  aiInvestigate: boolean;
+  aiRunAsUserId: string | null;
+};
+
+/** Never lets an investigation problem get in the way of the alert itself. */
+async function queueAiInvestigation(rule: FiringRule, reading: Reading, now: Date) {
+  if (!rule.aiInvestigate) return;
+  try {
+    const { queueInvestigation } = await import("@/server/modules/ai/investigation.service");
+    await queueInvestigation(rule, reading, now);
+  } catch (err) {
+    log.error("could not queue AI investigation", { rule: rule.name, error: String(err) });
+  }
+}
+
 async function onFire(
-  rule: { id: string; teamId: string; userId: string; name: string; metric: AlertMetric; threshold: number; webhookUrl: string | null },
+  rule: FiringRule,
   reading: Reading,
   now: Date,
 ) {
@@ -582,6 +602,7 @@ async function onFire(
     },
   });
   await notify(rule, reading, "firing", now);
+  await queueAiInvestigation(rule, reading, now);
 }
 
 async function onResolve(
@@ -650,8 +671,30 @@ async function notify(
         : `✅ ${rule.name}: ${reading.deviceName}'s agent state was accepted as its new baseline`;
   }
 
-  // Channels are independent: a broken webhook must not suppress Telegram,
-  // and neither may stop alerts being evaluated or recorded.
+  await deliver(url, telegramReady ? team : null, summary, {
+    state,
+    rule: rule.name,
+    metric: rule.metric,
+    threshold: rule.threshold,
+    device: reading.deviceName,
+    value: reading.value,
+    ...(reading.detail ? { detail: reading.detail } : {}),
+    at: now.toISOString(),
+  });
+}
+
+/**
+ * Channels are independent: a broken webhook must not suppress Telegram, and
+ * neither may stop alerts being evaluated or recorded. Returns which channels
+ * accepted the message.
+ */
+async function deliver(
+  url: string | null,
+  telegram: { telegramBotToken: string | null; telegramChatId: string | null } | null,
+  summary: string,
+  structured: Record<string, unknown>,
+): Promise<{ webhook: boolean; telegram: boolean }> {
+  const result = { webhook: false, telegram: false };
   if (url) {
     try {
       const response = await safeFetch(url, {
@@ -660,18 +703,10 @@ async function notify(
         body: JSON.stringify({
           text: summary,
           content: summary, // Discord uses `content`
-          zenstier: {
-            state,
-            rule: rule.name,
-            metric: rule.metric,
-            threshold: rule.threshold,
-            device: reading.deviceName,
-            value: reading.value,
-            ...(reading.detail ? { detail: reading.detail } : {}),
-            at: now.toISOString(),
-          },
+          zenstier: structured,
         }),
       });
+      result.webhook = response.ok;
       if (!response.ok) {
         log.warn("webhook rejected", { status: response.status });
       }
@@ -680,14 +715,35 @@ async function notify(
     }
   }
 
-  if (telegramReady) {
+  if (telegram?.telegramBotToken && telegram.telegramChatId) {
     const sent = await sendTelegram(
-      team!.telegramBotToken!,
-      team!.telegramChatId!,
-      summary,
+      telegram.telegramBotToken,
+      telegram.telegramChatId,
+      // Telegram refuses messages over 4096 characters.
+      summary.length > 4000 ? `${summary.slice(0, 3999)}…` : summary,
     );
+    result.telegram = sent.ok;
     if (!sent.ok) {
       log.warn("telegram delivery failed", { error: sent.error });
     }
   }
+  return result;
+}
+
+/**
+ * Sends a message through the team's alert channels: `webhookUrl` if given,
+ * else the team webhook, plus the team's Telegram chat. For AI results
+ * (investigations, scheduled tasks), which reuse the alert channels rather
+ * than having their own.
+ */
+export async function sendTeamNotification(
+  teamId: string,
+  input: { webhookUrl?: string | null; text: string; structured: Record<string, unknown> },
+): Promise<{ webhook: boolean; telegram: boolean }> {
+  const team = await prisma.team.findUnique({
+    where: { id: teamId },
+    select: { webhookUrl: true, telegramBotToken: true, telegramChatId: true },
+  });
+  if (!team) return { webhook: false, telegram: false };
+  return deliver(input.webhookUrl ?? team.webhookUrl ?? null, team, input.text, input.structured);
 }

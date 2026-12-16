@@ -23,9 +23,10 @@ function check(name, fn) {
 check("no tool can execute, transfer, open a shell or change settings", () => {
   const forbidden = /exec|dispatch|run_|terminal_open|shell|push|pull|transfer|update_agent|approve|delete|set_|write|kill|restart/i;
   for (const name of TOOL_NAMES) assert.ok(!forbidden.test(name), `suspicious tool name ${name}`);
-  // The two tools that write anything are known and limited.
-  const writers = TOOL_NAMES.filter((n) => n === "propose_command" || n === "remember");
-  assert.deepEqual(writers.sort(), ["propose_command", "remember"]);
+  // The tools that write anything are known and limited: a proposal, a
+  // memory note, and runbook drafts that wait for a reviewer.
+  const writers = TOOL_NAMES.filter((n) => /^propose_|^remember$/.test(n));
+  assert.deepEqual(writers.sort(), ["propose_command", "propose_runbook", "propose_runbook_update", "remember"]);
 });
 
 check("every tool has a permission entry; data tools need a read permission", () => {
@@ -66,6 +67,17 @@ check("bounded strings and enums", () => {
   assert.equal(parseToolCall("search_audit", JSON.stringify({ action: "X'; DROP" })).ok, false);
   const p = parseToolCall("propose_command", JSON.stringify({ command: "uptime" }));
   assert.deepEqual(p.args, { command: "uptime", rationale: "", devices: [] });
+});
+
+check("runbook tools are validated and read access needs a read permission", () => {
+  assert.equal(TOOL_PERMISSIONS.search_runbooks, "device:read");
+  assert.equal(TOOL_PERMISSIONS.get_runbook, "device:read");
+  assert.equal(parseToolCall("propose_runbook", JSON.stringify({ title: "ab", whenToUse: "x", steps: "1234567890" })).ok, false);
+  const ok = parseToolCall("propose_runbook", JSON.stringify({ title: "Disk full", whenToUse: "disk alert", steps: "1. check df -h" }));
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.args.tags, []);
+  // An update must say why.
+  assert.equal(parseToolCall("propose_runbook_update", JSON.stringify({ id: "x", steps: "1. new step here" })).ok, false);
 });
 
 check("tool definitions are valid OpenAI function specs", () => {
