@@ -25,6 +25,7 @@ Commands:
   status      Show local agent state
   uninstall   Remove local agent configuration
   version     Print version information
+  update-guard Internal: roll back a self-update that does not confirm
 
 Run "zenstier <command> -h" for command flags.
 `, buildinfo.Version)
@@ -48,6 +49,8 @@ func main() {
 		err = cli.Status(args)
 	case "uninstall":
 		err = cli.Uninstall(args)
+	case "update-guard":
+		err = cli.UpdateGuard(args)
 	case "version", "--version", "-v":
 		fmt.Printf("zenstier %s (commit %s, built %s)\n",
 			buildinfo.Version, buildinfo.Commit, buildinfo.Date)

@@ -293,6 +293,13 @@ func (m *Manager) HandleInput(sessionID string, payload []byte) {
 	}
 }
 
+// Probe returns once the session table is usable; a watchdog liveness check.
+func (m *Manager) Probe() {
+	m.mu.Lock()
+	_ = len(m.sessions)
+	m.mu.Unlock()
+}
+
 // CloseAll ends every session, for agent shutdown.
 func (m *Manager) CloseAll() {
 	m.mu.Lock()

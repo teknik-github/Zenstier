@@ -397,6 +397,23 @@ export const metricsSchema = z.object({
 
 export type Metrics = z.infer<typeof metricsSchema>;
 
+/**
+ * An automatic rollback of a failed agent self-update, reported by the
+ * restored agent on its on-connect `online` status until the broker acked
+ * one. `from_version` is running again; `to_version` is the release that
+ * failed. Re-delivered with the retained status, so keyed on (device, at).
+ */
+export const updateRollbackSchema = z.object({
+  from_version: z.string().min(1).max(64),
+  to_version: z.string().min(1).max(64),
+  /** unconfirmed | crash_loop | service_failed; unknown codes are kept. */
+  code: z.string().max(32).optional(),
+  reason: z.string().max(500).default(""),
+  at: z.string().max(64),
+});
+
+export type UpdateRollback = z.infer<typeof updateRollbackSchema>;
+
 export const statusPayloadSchema = z.object({
   v: z.literal(PROTOCOL_VERSION),
   state: z.enum(["online", "offline"]),
@@ -410,6 +427,8 @@ export const statusPayloadSchema = z.object({
   ts: z.string().optional(),
   os: osInfoSchema.optional(),
   metrics: metricsSchema.optional(),
+  /** A malformed report is dropped rather than costing the status. */
+  rollback: updateRollbackSchema.optional().catch(undefined),
 });
 
 export type StatusPayload = z.infer<typeof statusPayloadSchema>;

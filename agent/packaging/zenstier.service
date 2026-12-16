@@ -7,7 +7,15 @@ StartLimitIntervalSec=300
 StartLimitBurst=5
 
 [Service]
-Type=exec
+# The agent sends READY=1 once it is set up (not once the broker answers, so
+# a network outage cannot fail the start) and WATCHDOG=1 while its main
+# loops are alive. A wedged agent is killed with SIGABRT, which dumps its
+# goroutines to the journal, and restarted. An agent binary from before
+# sd_notify support never notifies and would be killed at TimeoutStartSec:
+# keep Type=exec for those.
+Type=notify
+NotifyAccess=main
+WatchdogSec=90s
 ExecStart=/usr/local/bin/zenstier run --config /etc/zenstier/config.yaml
 User=root
 Restart=always
@@ -16,6 +24,11 @@ RestartSec=5s
 TimeoutStopSec=30s
 KillMode=mixed
 KillSignal=SIGTERM
+# Self-update probation and rollback state (/var/lib/zenstier/update). A
+# crash-looping update hits StartLimitBurst above; the rollback guard runs
+# `systemctl reset-failed` before restarting on the previous binary.
+StateDirectory=zenstier
+StateDirectoryMode=0750
 
 # Resource guards. These turn a runaway command from "the server dies" into
 # "the agent's cgroup dies and systemd restarts it".

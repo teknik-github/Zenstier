@@ -414,6 +414,32 @@ type Metrics struct {
 	Processes   int     `json:"processes"`
 }
 
+// UpdateRollback reports that the agent's update guard put the previous
+// binary back because a self-update never confirmed itself. The restored
+// agent attaches it to its on-connect "online" status until the broker has
+// acknowledged one; the server keys it on (device, At), so a re-delivery
+// is harmless.
+type UpdateRollback struct {
+	// FromVersion is the version the update started from, which is running
+	// again; ToVersion is the release that failed.
+	FromVersion string `json:"from_version"`
+	ToVersion   string `json:"to_version"`
+	// Code is one of the RollbackCode* values; Reason is for people.
+	Code   string    `json:"code,omitempty"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+}
+
+// Rollback codes.
+const (
+	// The new binary did not connect and stay connected in time.
+	RollbackCodeUnconfirmed = "unconfirmed"
+	// The service kept restarting under the new binary.
+	RollbackCodeCrashLoop = "crash_loop"
+	// systemd gave up on the service (e.g. start-limit-hit).
+	RollbackCodeServiceFailed = "service_failed"
+)
+
 // Status is published retained on the device's status topic.
 type Status struct {
 	V            int       `json:"v"`
@@ -427,4 +453,6 @@ type Status struct {
 	TS           time.Time `json:"ts"`
 	OS           *OSInfo   `json:"os,omitempty"`
 	Metrics      *Metrics  `json:"metrics,omitempty"`
+	// Only on an on-connect "online" after an automatic update rollback.
+	Rollback *UpdateRollback `json:"rollback,omitempty"`
 }

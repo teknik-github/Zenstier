@@ -113,6 +113,12 @@ func (d *Dispatcher) Start(ctx context.Context) {
 
 func (d *Dispatcher) Wait() { d.wg.Wait() }
 
+// Probe returns once the state every inbound command needs is usable: the
+// dedupe cache HandleMessage locks for each message. A deadlock there makes
+// the agent deaf while it still looks alive; the watchdog turns that into a
+// restart.
+func (d *Dispatcher) Probe() { d.seen.Len() }
+
 // HandleMessage is the paho callback. It MUST NOT BLOCK: blocking here lets
 // inbound pressure translate directly into goroutine count.
 func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {

@@ -124,9 +124,25 @@ func TestNoEmbeddedKeyRefusesEverything(t *testing.T) {
 	}
 }
 
+// withState moves the state dir to a temp dir and records guard launches
+// instead of starting processes.
+func withState(t *testing.T) *[]string {
+	t.Helper()
+	oldDir, oldArm := StateDir, armGuardHook
+	StateDir = t.TempDir()
+	var armed []string
+	armGuardHook = func(prev string, expectRestart bool) error {
+		armed = append(armed, prev)
+		return nil
+	}
+	t.Cleanup(func() { StateDir, armGuardHook = oldDir, oldArm })
+	return &armed
+}
+
 func TestApplyInstallsAndKeepsPrevious(t *testing.T) {
 	r := newRelease(t, "0.2.0")
 	withVersion(t, "0.1.0")
+	armed := withState(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write(r.binary) }))
 	defer srv.Close()
 
@@ -145,11 +161,56 @@ func TestApplyInstallsAndKeepsPrevious(t *testing.T) {
 	if info, _ := os.Stat(exe); info.Mode().Perm() != 0o755 {
 		t.Fatalf("mode %o", info.Mode().Perm())
 	}
+
+	// On probation, watched by a guard running the previous binary.
+	p, err := ReadProbation()
+	if err != nil || p == nil {
+		t.Fatalf("no probation marker: %v", err)
+	}
+	if p.From != "0.1.0" || p.To != "0.2.0" || p.Exe != exe || p.Prev != exe+".prev" || p.NewSHA256 != r.update.SHA256 {
+		t.Fatalf("marker %+v", p)
+	}
+	if d := p.Deadline.Sub(p.InstalledAt); d != ProbationWindow {
+		t.Fatalf("window %v", d)
+	}
+	if len(*armed) != 1 || (*armed)[0] != exe+".prev" {
+		t.Fatalf("guard armed with %v", *armed)
+	}
+
+	// A second update while the first is on probation is refused.
+	r2 := newRelease(t, "0.3.0")
+	withVersion(t, "0.2.0")
+	if err := applyTo(context.Background(), srv.URL, r2.update, exe); err == nil ||
+		!strings.Contains(err.Error(), "probation") {
+		t.Fatalf("second update during probation: %v", err)
+	}
+}
+
+func TestApplyNotInstalledWhenGuardCannotStart(t *testing.T) {
+	r := newRelease(t, "0.2.0")
+	withVersion(t, "0.1.0")
+	withState(t)
+	armGuardHook = func(string, bool) error { return os.ErrPermission }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write(r.binary) }))
+	defer srv.Close()
+
+	exe := filepath.Join(t.TempDir(), "zenstier")
+	os.WriteFile(exe, []byte("old binary"), 0o755)
+	if err := applyTo(context.Background(), srv.URL, r.update, exe); err == nil {
+		t.Fatal("installed without a rollback guard")
+	}
+	if got, _ := os.ReadFile(exe); string(got) != "old binary" {
+		t.Fatalf("binary was replaced: %q", got)
+	}
+	if p, _ := ReadProbation(); p != nil {
+		t.Fatal("probation marker left behind")
+	}
 }
 
 func TestApplyRejectsSwappedBinary(t *testing.T) {
 	r := newRelease(t, "0.2.0")
 	withVersion(t, "0.1.0")
+	withState(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("malicious")) }))
 	defer srv.Close()
 

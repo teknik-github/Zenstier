@@ -5,13 +5,20 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=exec
+# See zenstier.service for readiness and the watchdog.
+Type=notify
+NotifyAccess=main
+WatchdogSec=90s
 ExecStart=/usr/local/bin/zenstier run --config /etc/zenstier/config.yaml
 User=root
 Restart=always
 RestartSec=5s
 TimeoutStopSec=30s
 KillMode=mixed
+# Created before the sandbox is set up and kept writable under
+# ProtectSystem=strict.
+StateDirectory=zenstier
+StateDirectoryMode=0750
 
 LimitNOFILE=8192
 TasksMax=256
@@ -35,7 +42,11 @@ LockPersonality=true
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 CapabilityBoundingSet=
-ReadWritePaths=/etc/zenstier /var/lib/zenstier
+# /usr/local/bin stays read-only, so remote self-update is refused under
+# this profile (update by reinstalling). Adding /usr/local/bin here enables
+# it; the rollback guard is started with systemd-run as its own transient
+# unit, so it runs outside this sandbox.
+ReadWritePaths=/etc/zenstier
 
 StandardOutput=journal
 StandardError=journal

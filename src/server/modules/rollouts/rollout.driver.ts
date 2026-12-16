@@ -42,6 +42,7 @@ async function observeSentDevices(now: Date) {
     orderBy: { sentAt: "asc" },
     select: {
       id: true,
+      deviceId: true,
       commandId: true,
       targetVersion: true,
       sentAt: true,
@@ -63,6 +64,26 @@ async function observeSentDevices(now: Date) {
     ).map((c) => [c.id, c]),
   );
 
+  // Automatic rollbacks the agents reported since their update was sent.
+  // Matched on the server's receive time, not the device clock, and on the
+  // release that failed, so an older rollback cannot fail a new attempt.
+  const oldestSent = Math.min(...sent.map((s) => (s.sentAt ?? now).getTime()));
+  const rollbacks = await prisma.agentUpdateRollback.findMany({
+    where: {
+      deviceId: { in: sent.map((s) => s.deviceId) },
+      reportedAt: { gte: new Date(oldestSent) },
+    },
+    orderBy: { reportedAt: "asc" },
+    select: { deviceId: true, fromVersion: true, toVersion: true, reason: true, reportedAt: true },
+  });
+  const rollbackFor = (s: (typeof sent)[number]) =>
+    rollbacks.find(
+      (r) =>
+        r.deviceId === s.deviceId &&
+        r.toVersion === s.targetVersion &&
+        r.reportedAt.getTime() >= (s.sentAt ?? now).getTime(),
+    ) ?? null;
+
   for (const s of sent) {
     const command = s.commandId ? commands.get(s.commandId) : undefined;
     const decision = evaluateSentDevice({
@@ -79,6 +100,7 @@ async function observeSentDevices(now: Date) {
       now: now.getTime(),
       updateTimeoutMs: s.rollout.updateTimeoutMinutes * 60_000,
       soakMs: s.rollout.soakMinutes * 60_000,
+      rollback: rollbackFor(s),
     });
 
     switch (decision.kind) {

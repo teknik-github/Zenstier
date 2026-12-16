@@ -140,6 +140,7 @@ enum AuditAction {
   USER_ACCOUNT_LOCKED
   USER_ACCOUNT_UNLOCKED
   USER_SESSIONS_REVOKED
+  AGENT_UPDATE_ROLLED_BACK
 }
 
 enum ScriptInterpreter {
@@ -515,6 +516,7 @@ model Device {
   complianceResults     ComplianceResult[]
   complianceTransitions ComplianceTransition[]
   rolloutEntries        AgentRolloutDevice[]
+  updateRollbacks       AgentUpdateRollback[]
 
   @@index([userId])
   @@index([teamId])
@@ -1343,4 +1345,30 @@ model AgentRolloutDevice {
   @@index([state])
   @@index([deviceId])
   @@map("agent_rollout_devices")
+}
+
+/// An automatic rollback of a failed agent self-update, reported by the
+/// restored agent. The report rides the agent's retained online status, so it
+/// can arrive more than once; (deviceId, rolledBackAt) makes that harmless.
+model AgentUpdateRollback {
+  id           String   @id @default(cuid())
+  deviceId     String   @map("device_id")
+  /// The version running again.
+  fromVersion  String   @map("from_version")
+  /// The release that failed.
+  toVersion    String   @map("to_version")
+  /// unconfirmed | crash_loop | service_failed, as reported.
+  code         String?
+  reason       String
+  /// When the agent's guard rolled back, by the device's clock.
+  rolledBackAt DateTime @map("rolled_back_at")
+  /// When the server received it; rollouts match on this, not the device
+  /// clock.
+  reportedAt   DateTime @default(now()) @map("reported_at")
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, rolledBackAt])
+  @@index([reportedAt])
+  @@map("agent_update_rollbacks")
 }

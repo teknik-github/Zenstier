@@ -125,6 +125,11 @@ export interface SentDeviceObservation {
   now: number;
   updateTimeoutMs: number;
   soakMs: number;
+  /**
+   * An automatic rollback of this target the device reported after the
+   * update was sent (agent/internal/update), or null.
+   */
+  rollback?: { fromVersion: string; reason: string } | null;
 }
 
 export type SentDeviceDecision =
@@ -151,6 +156,15 @@ function minutes(ms: number) {
  * timeout.
  */
 export function evaluateSentDevice(o: SentDeviceObservation): SentDeviceDecision {
+  // The agent's own verdict beats every inference below: it names the cause,
+  // and arrives before the update timeout would.
+  if (o.rollback) {
+    return {
+      kind: "failed",
+      error: `Rolled back automatically to ${o.rollback.fromVersion}: ${o.rollback.reason}`,
+    };
+  }
+
   const online = o.deviceStatus === "ONLINE";
   const onTarget = isAtLeast(o.agentVersion, o.targetVersion);
 

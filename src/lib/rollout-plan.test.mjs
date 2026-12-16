@@ -326,5 +326,17 @@ test("going offline, restarting or reverting during the soak fails the device", 
   assert.deepEqual(evaluateSentDevice(obs({ ...soaking, sessionId: null })), { kind: "wait" });
 });
 
+test("an automatic rollback reported by the agent fails the device at once, with its reason", () => {
+  const rollback = { fromVersion: "1.1.0", reason: "1.2.0 restarted 3 times without confirming" };
+  // Before the timeout, and whatever the command row says.
+  const early = evaluateSentDevice(obs({ commandStatus: "SUCCEEDED", rollback }));
+  assert.equal(early.kind, "failed");
+  assert.match(early.error, /Rolled back automatically to 1\.1\.0: 1\.2\.0 restarted 3 times/);
+  // Also during the soak.
+  const soaking = { agentVersion: "1.2.0", upgradedAt: 2 * MIN, upgradedSessionId: "s2", sessionId: "s2", now: 3 * MIN };
+  assert.equal(evaluateSentDevice(obs({ ...soaking, rollback })).kind, "failed");
+  assert.deepEqual(evaluateSentDevice(obs({ rollback: null })), { kind: "wait" });
+});
+
 console.log(`${passed} passed, ${failures} failed`);
 if (failures > 0) process.exit(1);

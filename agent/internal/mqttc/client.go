@@ -37,6 +37,14 @@ type Client struct {
 	groups    []string
 	onCommand mqtt.MessageHandler
 	onPty     func(sessionID string, payload []byte)
+
+	// An automatic update rollback to report on the next online status, and
+	// what to call once the broker has acknowledged it.
+	rollbackMu          sync.Mutex
+	rollback            *protocol.UpdateRollback
+	onRollbackDelivered func(*protocol.UpdateRollback)
+	// Called after each online status the broker acknowledged.
+	onOnline func()
 }
 
 // New builds the broker client. onCommand is invoked for every inbound command
@@ -146,6 +154,7 @@ func New(
 			}
 		}
 
+		rollback := c.pendingRollback()
 		online, _ := json.Marshal(protocol.Status{
 			V:            protocol.Version,
 			State:        "online",
@@ -157,9 +166,22 @@ func New(
 			TS:           time.Now().UTC(),
 			OS:           osinfo.Cached(),
 			Metrics:      snapshotMetrics(),
+			Rollback:     rollback,
 		})
-		client.Publish(statusTopic, 1, true, online)
+		t := client.Publish(statusTopic, 1, true, online)
+		if !t.WaitTimeout(15*time.Second) || t.Error() != nil {
+			// Not confirmed as delivered: keep the rollback report for the
+			// next connect, and do not count this as being online.
+			log.Warn("online status not acknowledged", "err", t.Error())
+			return
+		}
 		log.Info("connected and subscribed", "device_id", cfg.DeviceID)
+		if rollback != nil {
+			c.rollbackDelivered(rollback)
+		}
+		if c.onOnline != nil {
+			c.onOnline()
+		}
 	})
 
 	c.mqtt = mqtt.NewClient(opts)
@@ -255,6 +277,44 @@ func (c *Client) Disconnect() {
 }
 
 func (c *Client) IsConnected() bool { return c.mqtt.IsConnected() }
+
+// Probe returns once paho's connection-state lock and the group set are
+// usable, whether or not the broker is reachable: a watchdog liveness check
+// that an offline agent passes.
+func (c *Client) Probe() {
+	c.mqtt.IsConnectionOpen()
+	c.currentGroups()
+}
+
+// SetOnOnline registers a callback run after every online status the broker
+// acknowledged, on paho's goroutine. Must be called before Connect.
+func (c *Client) SetOnOnline(fn func()) { c.onOnline = fn }
+
+// ReportRollback attaches r to online statuses until one is acknowledged,
+// then calls delivered. Must be called before Connect.
+func (c *Client) ReportRollback(r *protocol.UpdateRollback, delivered func(*protocol.UpdateRollback)) {
+	c.rollbackMu.Lock()
+	c.rollback, c.onRollbackDelivered = r, delivered
+	c.rollbackMu.Unlock()
+}
+
+func (c *Client) pendingRollback() *protocol.UpdateRollback {
+	c.rollbackMu.Lock()
+	defer c.rollbackMu.Unlock()
+	return c.rollback
+}
+
+func (c *Client) rollbackDelivered(sent *protocol.UpdateRollback) {
+	c.rollbackMu.Lock()
+	fn := c.onRollbackDelivered
+	if c.rollback == sent {
+		c.rollback = nil
+	}
+	c.rollbackMu.Unlock()
+	if fn != nil {
+		fn(sent)
+	}
+}
 
 // SetPtyHandler enables terminal sessions. Must be called before Connect.
 func (c *Client) SetPtyHandler(h func(sessionID string, payload []byte)) { c.onPty = h }

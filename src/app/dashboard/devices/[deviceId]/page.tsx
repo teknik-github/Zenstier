@@ -21,6 +21,8 @@ import { getDeviceCompliance } from "@/server/modules/compliance/compliance.serv
 import { describeRule, parseRuleConfig } from "@/lib/compliance";
 import { DeviceFirewall } from "@/components/firewall/device-firewall";
 import { fail2banFrom, firewallFrom } from "@/server/modules/firewall/firewall-facts";
+import { listDeviceRollbacks } from "@/server/modules/devices/agent-rollback.service";
+import { UpdateRollbacks } from "@/components/updates/update-rollbacks";
 
 export default async function DeviceDetailPage({
   params,
@@ -62,6 +64,7 @@ export default async function DeviceDetailPage({
     : null;
 
   const online = device.status === "ONLINE";
+  const rollbacks = await listDeviceRollbacks(ctx.team.id, device.id);
 
   const update = ctx.can("device:update_agent")
     ? await (async () => {
@@ -209,6 +212,24 @@ export default async function DeviceDetailPage({
               </div>
             ))}
           </dl>
+          {rollbacks.length > 0 && (
+            <div className="mt-4 space-y-2">
+              <p className="text-xs text-muted-foreground">
+                Automatic update rollbacks: the agent put its previous binary
+                back because the new release did not confirm itself.
+              </p>
+              <UpdateRollbacks
+                rollbacks={rollbacks.map((r) => ({
+                  id: r.id,
+                  failed: r.toVersion,
+                  restored: r.fromVersion,
+                  code: r.code,
+                  reason: r.reason,
+                  at: r.rolledBackAt.toISOString(),
+                }))}
+              />
+            </div>
+          )}
           {update && (
             <div className="mt-4">
               <AgentUpdateButton

@@ -22,7 +22,9 @@ import (
 	"github.com/zenstier/agent/internal/osinfo"
 	"github.com/zenstier/agent/internal/protocol"
 	"github.com/zenstier/agent/internal/pty"
+	"github.com/zenstier/agent/internal/sdnotify"
 	"github.com/zenstier/agent/internal/transfer"
+	"github.com/zenstier/agent/internal/update"
 )
 
 // publisherFunc adapts a function to dispatch.Publisher. It exists to break the
@@ -106,6 +108,9 @@ func Run(args []string) error {
 		return err
 	}
 
+	// First, before anything can spawn a child that would inherit it.
+	notifier := sdnotify.FromEnv()
+
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		return err
@@ -116,7 +121,28 @@ func Run(args []string) error {
 		"version", buildinfo.Version,
 		"device_id", cfg.DeviceID,
 		"broker", fmt.Sprintf("%s:%d", cfg.MQTT.Host, cfg.MQTT.Port),
+		"watchdog", notifier.WatchdogInterval(),
 	)
+
+	// An update on probation: make sure its guard (the previous binary) is
+	// watching, even if the host rebooted or the container restarted since
+	// it was armed. Only a confirmation further down ends probation.
+	probation, err := update.ReadProbation()
+	if err != nil {
+		log.Error("unreadable probation marker", "err", err)
+	}
+	if probation != nil {
+		log.Info("agent update on probation", "from", probation.From, "to", probation.To,
+			"deadline", probation.Deadline)
+		if probation.To == buildinfo.Version {
+			if err := update.NoteStarted(buildinfo.Version, os.Getpid()); err != nil {
+				log.Warn("could not record pid in probation marker", "err", err)
+			}
+		}
+		if err := update.EnsureGuard(); err != nil {
+			log.Error("update guard not running; this update cannot roll back by itself", "err", err)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(),
 		syscall.SIGINT, syscall.SIGTERM)
@@ -144,6 +170,50 @@ func Run(args []string) error {
 		return err
 	}
 
+	// After an automatic rollback, tell the server why this older version
+	// is running again. The report is removed once the broker has it.
+	if report, err := update.PendingRollback(); err != nil {
+		log.Error("unreadable rollback report", "err", err)
+	} else if report != nil {
+		log.Warn("previous update was rolled back", "from", report.ToVersion,
+			"to", report.FromVersion, "reason", report.Reason)
+		client.ReportRollback(report, func(sent *protocol.UpdateRollback) {
+			if err := update.ClearRollback(sent); err != nil {
+				log.Warn("could not remove delivered rollback report", "err", err)
+			}
+		})
+	}
+
+	// Confirmation: connected, online published and acknowledged, and still
+	// connected ConfirmAfter later. Retried on every reconnect until it holds.
+	var onProbation, confirming atomic.Bool
+	onProbation.Store(probation != nil && probation.To == buildinfo.Version)
+	client.SetOnOnline(func() {
+		notifier.Notify("STATUS=connected to " + cfg.MQTT.Host)
+		if !onProbation.Load() || !confirming.CompareAndSwap(false, true) {
+			return
+		}
+		go func() {
+			defer confirming.Store(false)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(update.ConfirmAfter):
+			}
+			if !client.IsConnected() {
+				return
+			}
+			ok, err := update.Confirm(buildinfo.Version)
+			switch {
+			case err != nil:
+				log.Error("could not confirm agent update", "err", err)
+			case ok:
+				log.Info("agent update confirmed", "version", buildinfo.Version)
+				onProbation.Store(false)
+			}
+		}()
+	})
+
 	terminals := pty.NewManager(4, func(sessionID string, f protocol.PtyFrame) error {
 		return client.PublishPty(sessionID, f)
 	}, log)
@@ -158,16 +228,38 @@ func Run(args []string) error {
 
 	d.Start(ctx)
 
-	if err := client.Connect(ctx); err != nil {
-		return err
+	// Liveness for systemd's watchdog: the main loop below must keep
+	// iterating, and the dispatcher, broker client and terminal manager must
+	// answer their probes. None of it depends on reaching the broker.
+	watchdog := sdnotify.NewWatchdog(notifier, log)
+	watchdog.Expect("main")
+	watchdog.Probe("dispatch", d.Probe)
+	watchdog.Probe("mqtt", client.Probe)
+	watchdog.Probe("pty", terminals.Probe)
+	go watchdog.Run(ctx)
+
+	// Ready once the agent is set up, not once the broker answers: under
+	// Type=notify a start that waits on the network would be killed by
+	// TimeoutStartSec during an outage. No-op under Type=exec.
+	if err := notifier.Notify("READY=1", "STATUS=connecting to "+cfg.MQTT.Host); err != nil {
+		log.Warn("sd_notify failed", "err", err)
 	}
+
+	// The first connect retries until it succeeds, so it runs beside the
+	// main loop: a loop that only started once the broker answered would
+	// starve the watchdog during an outage. paho reconnects by itself after
+	// that. Connect only fails when ctx is cancelled, handled below.
+	go client.Connect(ctx)
 
 	heartbeat := time.NewTicker(cfg.Agent.HeartbeatInterval.D)
 	defer heartbeat.Stop()
+	liveness := time.NewTicker(watchdog.BeatEvery())
+	defer liveness.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
+			notifier.Notify("STOPPING=1")
 			log.Info("shutting down")
 			terminals.CloseAll()
 			// Give running commands a bounded window to finish; systemd's
@@ -188,8 +280,31 @@ func Run(args []string) error {
 			if client.IsConnected() {
 				client.Heartbeat()
 			}
+			watchdog.Beat("main")
+		case <-liveness.C:
+			watchdog.Beat("main")
 		}
 	}
+}
+
+// UpdateGuard watches an agent update on probation and rolls it back if it
+// does not confirm itself. It is started by the agent, from the previous
+// binary, never by hand.
+func UpdateGuard(args []string) error {
+	fs := flag.NewFlagSet("update-guard", flag.ExitOnError)
+	expectRestart := fs.Bool("expect-restart", false, "the agent restarts once into the new binary")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("update-guard must run as root")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return update.RunGuard(ctx, update.GuardOptions{
+		ExpectRestart: *expectRestart,
+		Log:           logging.New("info"),
+	})
 }
 
 // Status prints local agent state for support purposes.

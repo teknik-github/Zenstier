@@ -52,6 +52,14 @@ func (c *Cache) Add(id string) bool {
 	return true
 }
 
+// Len reports how many ids are remembered. It takes the same lock as Add,
+// which is what makes it useful as a liveness probe.
+func (c *Cache) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.entries)
+}
+
 // Remove forgets an id so a rejected command can legitimately be retried.
 func (c *Cache) Remove(id string) {
 	c.mu.Lock()

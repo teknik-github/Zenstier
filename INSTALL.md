@@ -143,7 +143,25 @@ zenstier status
   the product exists to perform while barely inconveniencing an attacker who
   already has command execution.
 - **`zenstier-restricted.service`** — hardened, for monitoring-only fleets.
-  Administrative commands *will* fail under it. That is the trade.
+  Administrative commands *will* fail under it. That is the trade. Its
+  `/usr/local/bin` is read-only, so remote self-update is refused unless you
+  add it to `ReadWritePaths=`.
+
+Both units are `Type=notify` with `WatchdogSec=90s`: the agent reports ready
+once it has started (not once the broker answers, so an outage cannot fail the
+start) and pings the watchdog only while its main loop, dispatcher, broker
+client and terminal manager respond. A wedged agent is killed with `SIGABRT`
+(goroutine dump in the journal) and restarted. Hosts installed earlier keep
+their `Type=exec` unit, under which the agent works exactly as before; re-run
+the installer, or add a drop-in, once they run an agent with sd_notify support:
+
+```ini
+# /etc/systemd/system/zenstier.service.d/notify.conf
+[Service]
+Type=notify
+WatchdogSec=90s
+StateDirectory=zenstier
+```
 
 ### Uninstall
 
@@ -239,7 +257,22 @@ pnpm agent:release sign --key ~/.zenstier/agent-release.key
 
 Keep the private key offline and backed up. Losing it means reinstalling
 agents by hand to roll over to a new key. The agent refuses downgrades and
-keeps the previous binary as `zenstier.prev` beside the new one. Releases are
+keeps the previous binary as `zenstier.prev` beside the new one.
+
+A new release is on probation for 5 minutes. It confirms itself once it has
+connected to the broker, published its online status and stayed connected for
+20 seconds. Until then a guard (`zenstier update-guard`, run from
+`zenstier.prev` as a transient systemd unit, or a `setsid` process without
+systemd) watches it and puts the previous binary back, resets the unit's start
+limit and restarts it if the deadline passes, the unit restarts 3 more times
+than planned, or systemd gives up on it. The restored agent reports the
+rollback; it shows on the device page and the **Updates** page, lands in the
+audit log, and fails the device in a running rollout. State lives in
+`/var/lib/zenstier/update/`. Only agents that already have the guard can be
+rolled back this way: the first update onto such a release is unguarded. When
+the agent is PID 1 of a container, the guard dies with the container and is
+re-armed by the new binary on its next start, which a binary that crashes at
+once never reaches. Releases are
 served from `AGENT_RELEASES_DIR` (default `agent/dist`). Granting the
 `device:update_agent` permission (Owner and Admin by default) controls who may
 trigger an update.

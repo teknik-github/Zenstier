@@ -20,6 +20,7 @@ import {
 import { completeTransfer } from "@/server/modules/transfers/transfer.service";
 import { refreshFactsAfterPatch } from "@/server/modules/patches/patch.service";
 import { refreshFactsAfterFirewall } from "@/server/modules/firewall/firewall.service";
+import { recordUpdateRollback } from "@/server/modules/devices/agent-rollback.service";
 import {
   handleOpenResult,
   isTerminalCommandId,
@@ -78,6 +79,8 @@ export async function handleStatus(deviceId: string, raw: Buffer) {
     select: {
       id: true,
       deviceId: true,
+      teamId: true,
+      name: true,
       currentSessionId: true,
       groupId: true,
       facts: { select: { collectedAt: true, requestedAt: true } },
@@ -86,6 +89,15 @@ export async function handleStatus(deviceId: string, raw: Buffer) {
   if (!device) {
     log.warn("status for unknown device", { deviceId });
     return;
+  }
+
+  // A fact about the past, so recorded even from a stale retained status.
+  if (payload.state === "online" && payload.rollback) {
+    try {
+      await recordUpdateRollback(device, payload.rollback);
+    } catch (err) {
+      log.error("could not record update rollback", { deviceId, error: String(err) });
+    }
   }
 
   const sessionId = payload.session_id ?? null;

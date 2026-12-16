@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/zenstier/agent/internal/buildinfo"
 	"github.com/zenstier/agent/internal/protocol"
@@ -117,7 +118,9 @@ func IsNewer(candidate, current string) (bool, error) {
 }
 
 // Apply downloads, verifies and installs the release over the running
-// executable. The previous binary is kept beside it as <name>.prev.
+// executable, and puts it on probation. The previous binary is kept beside
+// it as <name>.prev, and a guard running that binary rolls back to it
+// unless the new one confirms itself (see probation.go).
 func Apply(ctx context.Context, serverURL string, u *protocol.AgentUpdate) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -142,6 +145,24 @@ func applyTo(ctx context.Context, serverURL string, u *protocol.AgentUpdate, exe
 	}
 	if serverURL == "" {
 		return errors.New("agent config has no server_url; re-enroll to enable updates")
+	}
+
+	// One update at a time: the running binary may itself be on probation,
+	// and replacing it now would leave the guard watching the wrong release.
+	// A marker past its deadline with no guard left is stale and dropped.
+	if p, err := ReadProbation(); err != nil {
+		return fmt.Errorf("read probation marker: %w", err)
+	} else if p != nil {
+		if guardRunning() || time.Now().Before(p.Deadline) {
+			return fmt.Errorf("the update to %s is still on probation until %s", p.To, p.Deadline.UTC().Format(time.RFC3339))
+		}
+		if err := removeIfExists(ProbationPath()); err != nil {
+			return err
+		}
+	}
+	// Fail before downloading when the rollback state cannot be kept.
+	if err := os.MkdirAll(updateDir(), 0o700); err != nil {
+		return fmt.Errorf("state directory %s is not writable, so the update could not be rolled back: %w", StateDir, err)
 	}
 
 	dir := filepath.Dir(exe)
@@ -195,8 +216,8 @@ func applyTo(ctx context.Context, serverURL string, u *protocol.AgentUpdate, exe
 		return err
 	}
 
-	// Keep the running binary for a manual rollback. A hard link costs
-	// nothing; copying is the fallback for filesystems without links.
+	// Keep the running binary for the rollback. A hard link costs nothing;
+	// copying is the fallback for filesystems without links.
 	prev := exe + ".prev"
 	os.Remove(prev)
 	if err := os.Link(exe, prev); err != nil {
@@ -204,7 +225,31 @@ func applyTo(ctx context.Context, serverURL string, u *protocol.AgentUpdate, exe
 			return fmt.Errorf("keep previous binary: %w", err)
 		}
 	}
+
+	// The marker goes down and the guard is armed BEFORE the new binary is
+	// in place, so there is no moment at which a bad release is installed
+	// with nothing watching it. If either step fails, nothing is installed.
+	now := time.Now().UTC()
+	marker := &Probation{
+		From:        buildinfo.Version,
+		To:          u.Version,
+		Exe:         exe,
+		Prev:        prev,
+		NewSHA256:   strings.ToLower(u.SHA256),
+		Unit:        currentUnit(),
+		InstalledAt: now,
+		Deadline:    now.Add(ProbationWindow),
+	}
+	if err := writeJSON(ProbationPath(), marker); err != nil {
+		return fmt.Errorf("write probation marker: %w", err)
+	}
+	if err := armGuardHook(prev, true); err != nil {
+		removeIfExists(ProbationPath())
+		return fmt.Errorf("could not start the rollback guard, so the update was not installed: %w", err)
+	}
 	if err := os.Rename(tmpName, exe); err != nil {
+		// The guard sees the marker vanish and exits.
+		removeIfExists(ProbationPath())
 		return fmt.Errorf("install: %w", err)
 	}
 	return nil

@@ -112,6 +112,7 @@ const ACTION_LABELS: Record<string, string> = {
   USER_ACCOUNT_LOCKED: "Account locked after failed sign-ins",
   USER_ACCOUNT_UNLOCKED: "Account unlocked",
   USER_SESSIONS_REVOKED: "Signed out of all sessions",
+  AGENT_UPDATE_ROLLED_BACK: "Agent update rolled back automatically",
 };
 
 const IP_DENY_REASONS: Record<string, string> = {
@@ -316,6 +317,15 @@ export function auditDetail(entry: AuditEntryLike): string {
         .filter(Boolean)
         .join(" · ") || "a rollout";
     }
+
+    case "AGENT_UPDATE_ROLLED_BACK":
+      return [
+        str(m.device) ?? str(entry.targetId),
+        `${str(m.from) ?? "?"} → back to ${str(m.to) ?? "?"}`,
+        str(m.reason),
+      ]
+        .filter(Boolean)
+        .join(" · ");
 
     case "AGENT_ROLLOUT_PAUSED":
     case "AGENT_ROLLOUT_RESUMED":

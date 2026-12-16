@@ -7,7 +7,10 @@ import {
 } from "@/server/modules/rollouts/rollout.service";
 import { getApprovalPolicy } from "@/server/modules/approvals/approval.service";
 import { CANARY_WAVE, planNextStep, type RolloutDeviceState } from "@/lib/rollout-plan";
+import { listTeamRollbacks } from "@/server/modules/devices/agent-rollback.service";
 import { FleetVersions } from "@/components/updates/fleet-versions";
+import { UpdateRollbacks } from "@/components/updates/update-rollbacks";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { RolloutForm } from "@/components/updates/rollout-form";
 import {
   RolloutList,
@@ -133,13 +136,14 @@ export default async function AgentUpdatesPage() {
   const ctx = await requirePermissionPage("device:read");
   const canUpdate = ctx.can("device:update_agent");
 
-  const [fleet, groups, rollouts, policy] = await Promise.all([
+  const [fleet, groups, rollouts, policy, rollbacks] = await Promise.all([
     getFleetVersions(ctx.team.id),
     canUpdate ? listGroups(ctx.team.id) : Promise.resolve([]),
     listRollouts(ctx.team.id),
     canUpdate && !ctx.can("command:approve")
       ? getApprovalPolicy(ctx.team.id)
       : Promise.resolve(null),
+    listTeamRollbacks(ctx.team.id),
   ]);
 
   const views = toViews(rollouts);
@@ -169,6 +173,31 @@ export default async function AgentUpdatesPage() {
         />
       )}
       <RolloutList rollouts={views} canManage={canUpdate} />
+      {rollbacks.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Automatic rollbacks</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              Devices that put their previous agent back because a new release
+              did not connect to the broker in time or kept crashing. A
+              rollout that sent the release counts these devices as failed.
+            </p>
+            <UpdateRollbacks
+              rollbacks={rollbacks.map((r) => ({
+                id: r.id,
+                device: r.device,
+                failed: r.toVersion,
+                restored: r.fromVersion,
+                code: r.code,
+                reason: r.reason,
+                at: r.rolledBackAt.toISOString(),
+              }))}
+            />
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
