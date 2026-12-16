@@ -11,6 +11,10 @@ import { credentialRotationSummary } from "@/server/modules/devices/credential-r
 import { getTeamIpPolicy } from "@/server/modules/access/team-ip-policy.service";
 import { DeviceIpDefaultSettings } from "@/components/teams/device-ip-default-settings";
 import { brokerPolicyStatus } from "@/server/modules/devices/ip-policy";
+import { AiSettingsCard } from "@/components/ai/ai-settings";
+import { getAiSettings } from "@/server/modules/ai/settings.service";
+import { monthTokens } from "@/server/modules/ai/usage.service";
+import { env, isAiConfigured } from "@/server/config/env";
 import {
   canVerifyClientAddress,
   requestClientAddress,
@@ -32,6 +36,8 @@ export default async function TeamSettingsPage() {
     rotationTeam,
     rotationSummary,
     deviceNetwork,
+    aiSettings,
+    aiUsed,
   ] = await Promise.all([
     prisma.device.count({ where: { teamId: ctx.team.id } }),
     prisma.teamMember.count({ where: { teamId: ctx.team.id } }),
@@ -75,6 +81,8 @@ export default async function TeamSettingsPage() {
           };
         })()
       : null,
+    getAiSettings(ctx.team.id),
+    isAiConfigured ? monthTokens(ctx.team.id) : 0,
   ]);
 
   return (
@@ -109,6 +117,15 @@ export default async function TeamSettingsPage() {
             restricted={deviceNetwork.restricted}
             canManage={canManageNetwork}
             brokerProblem={deviceNetwork.brokerProblem}
+          />
+        )}
+        {isAiConfigured && (
+          <AiSettingsCard
+            settings={aiSettings}
+            defaultModel={env.AI_MODEL}
+            allowedModels={env.AI_ALLOWED_MODELS}
+            usedThisMonth={aiUsed}
+            canManage={canManageSettings}
           />
         )}
         <CredentialRotationSettings

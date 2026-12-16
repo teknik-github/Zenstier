@@ -57,6 +57,8 @@ const policySchema = z.object({
   ttlMinutes: z.number().int(),
   requireForTerminal: z.boolean(),
   requireForFilePush: z.boolean(),
+  // Requests recorded before the setting existed held it on (the default).
+  requireForAiProposals: z.boolean().default(true),
 });
 
 export const policyChangePayloadSchema = z.object({
@@ -94,13 +96,15 @@ const MODE_TEXT: Record<ApprovalPolicy["mode"], string> = {
 
 /** One line per setting, as the approver of a policy change reads it. */
 export function describePolicy(p: ApprovalPolicy): string {
-  if (p.mode !== "CONDITIONAL") return `mode: ${MODE_TEXT[p.mode]}; requests expire after ${p.ttlMinutes} min`;
+  const ai = `AI proposals held: ${p.requireForAiProposals || p.mode === "ALL" ? "yes" : "no"}`;
+  if (p.mode !== "CONDITIONAL") return `mode: ${MODE_TEXT[p.mode]}; ${ai}; requests expire after ${p.ttlMinutes} min`;
   return [
     `mode: ${MODE_TEXT[p.mode]}`,
     `patterns: ${p.patterns.length ? p.patterns.map((x) => `"${x}"`).join(", ") : "none"}`,
     `device threshold: ${p.deviceThreshold ?? "none"}`,
     `terminals held: ${p.requireForTerminal ? "yes" : "no"}`,
     `file pushes held: ${p.requireForFilePush ? "yes" : "no"}`,
+    ai,
     `requests expire after ${p.ttlMinutes} min`,
   ].join("; ");
 }

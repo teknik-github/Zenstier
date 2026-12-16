@@ -219,9 +219,39 @@ AI_MODEL=deepseek-chat
 AI_RATE_LIMIT_PER_HOUR=60
 ```
 
-The assistant drafts commands and explains output; it cannot run anything.
-Every proposal needs a human click, and running it goes through the same
-permission, rate limit and audit trail as a hand-typed command.
+Optional agent settings (defaults shown):
+
+```bash
+AI_TOOLS=auto                  # "off" for providers without function calling
+AI_MAX_TOOL_ROUNDS=8           # read-only tool rounds per message
+AI_TURN_TIMEOUT_SEC=120
+AI_TURN_TOKEN_BUDGET=200000    # prompt + completion tokens per message
+AI_ALLOWED_MODELS=             # comma-separated models a team may pick; empty = any
+AI_PRICE_INPUT_PER_MTOK=0      # for the usage page's cost estimate; 0 hides it
+AI_PRICE_CACHED_INPUT_PER_MTOK=
+AI_PRICE_OUTPUT_PER_MTOK=0
+```
+
+The assistant is an agent: it investigates with **read-only** tools (devices,
+metrics, inventory, firewall facts, alerts, compliance, command history, and
+for members with `audit:read` the audit log and terminal recordings), keeps
+conversations, remembers notes, and proposes commands. **It cannot run
+anything.** A proposal is only a record. A human reviews it, picks the
+targets and clicks Run; the command then goes through `dispatchCommand` as
+that human, so `command:execute`, the role allowlist, the approval policy,
+the rate limit and the audit trail all apply. By default the approval policy
+also holds every AI-proposed command for a second member, whatever the mode
+(**Team settings → Command approval**); turning that off is a policy change
+that another approver must accept.
+
+Each tool runs with the permissions of the member asking, sees only that
+team's data, and its output is handed to the model as untrusted data.
+Memory notes are attributed; notes the assistant saves for the whole team
+wait until a member with **Edit team AI memory** (`ai:manage_memory`, Owner
+and Admin by default) accepts them. **Team settings → AI assistant** sets the
+model, a monthly token quota and conversation retention; the **AI console →
+Usage** page shows tokens, cache hits, tool calls and estimated cost per day,
+member and model.
 
 Grant the `ai:use` permission under **Team → Roles & permissions**. Owner,
 Admin and Operator receive it by default.

@@ -110,6 +110,7 @@ const policySchema = z
     ttlMinutes: z.coerce.number().int().min(MIN_TTL_MINUTES).max(MAX_TTL_MINUTES),
     requireForTerminal: z.boolean(),
     requireForFilePush: z.boolean(),
+    requireForAiProposals: z.boolean(),
   })
   .refine(
     (v) =>
@@ -138,6 +139,7 @@ export async function updateApprovalPolicyAction(
     // Checkboxes: present when ticked, absent otherwise.
     requireForTerminal: formData.get("requireForTerminal") === "on",
     requireForFilePush: formData.get("requireForFilePush") === "on",
+    requireForAiProposals: formData.get("requireForAiProposals") === "on",
   });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };

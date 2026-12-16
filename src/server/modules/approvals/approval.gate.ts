@@ -104,6 +104,7 @@ export async function loadApprovalPolicy(teamId: string): Promise<ApprovalPolicy
       approvalTtlMinutes: true,
       approvalForTerminal: true,
       approvalForFilePush: true,
+      approvalForAiProposals: true,
     },
   });
   if (!team) throw new Error("Team not found");
@@ -114,6 +115,7 @@ export async function loadApprovalPolicy(teamId: string): Promise<ApprovalPolicy
     ttlMinutes: team.approvalTtlMinutes,
     requireForTerminal: team.approvalForTerminal,
     requireForFilePush: team.approvalForFilePush,
+    requireForAiProposals: team.approvalForAiProposals,
   };
 }
 
@@ -132,10 +134,12 @@ export async function holdIfApprovalRequired(
   teamId: string,
   input: DispatchCommandInput,
   targetDeviceIds: string[],
-  origin: Pick<DispatchOrigin, "apiTokenId" | "reason" | "script" | "patch" | "firewall">,
+  origin: Pick<DispatchOrigin, "apiTokenId" | "reason" | "script" | "patch" | "firewall" | "ai">,
 ): Promise<HeldForApproval | null> {
   const policy = await loadApprovalPolicy(teamId);
-  const decision = evaluatePolicy(policy, input.command, targetDeviceIds.length);
+  const decision = evaluatePolicy(policy, input.command, targetDeviceIds.length, {
+    aiProposal: Boolean(origin.ai),
+  });
   if (!decision.required) return null;
 
   const reason = origin.reason?.trim().slice(0, 500) || null;
@@ -152,11 +156,12 @@ export async function holdIfApprovalRequired(
       reason,
       apiTokenId: origin.apiTokenId ?? null,
       dispatchOrigin:
-        origin.script || origin.patch || origin.firewall
+        origin.script || origin.patch || origin.firewall || origin.ai
           ? {
               ...(origin.script ? { script: { ...origin.script } } : {}),
               ...(origin.patch ? { patch: origin.patch } : {}),
               ...(origin.firewall ? { firewall: origin.firewall } : {}),
+              ...(origin.ai ? { ai: { ...origin.ai } } : {}),
             }
           : undefined,
     },
@@ -167,6 +172,7 @@ export async function holdIfApprovalRequired(
       ...(reason ? { reason } : {}),
       ...(origin.apiTokenId ? { via: "api", apiTokenId: origin.apiTokenId } : {}),
       ...(origin.firewall ? { firewall: origin.firewall } : {}),
+      ...(origin.ai ? { ai: { ...origin.ai } } : {}),
     },
   });
 }

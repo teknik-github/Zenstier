@@ -102,17 +102,23 @@ It shares the terminal interface of the real console — same prompt, arrow-key
 history, `help`/`clear`/`targets`/`use` built-ins. Proposals are numbered, and
 you approve one by clicking `▷ run 2` or simply typing `run 2`.
 
-It is given each selected device's OS, resource metrics and recent command
-history, and it drafts commands, explains failures and summarises fleet health.
+It is an agent: with function calling it investigates through read-only tools
+(devices, metrics, inventory, firewall facts, alerts, compliance, command
+history, and for audit readers the audit log and terminal recordings), each run
+with the asking member's permissions and scoped to their team. Conversations are
+kept per user and searchable, team and personal memory notes carry across them,
+and a usage page reports tokens, cache hits and estimated cost.
 
-**It cannot execute anything.** The model proposes; a human reviews and clicks
-Run, and the command then takes the same path a hand-typed one does —
-`command:execute`, the rate limiter, the audit log.
+**It cannot execute anything.** Its only tool that touches commands,
+`propose_command`, stores a proposal. A human reviews it and clicks Run, and the
+command then takes the same path a hand-typed one does: `command:execute`, the
+role allowlist, the rate limiter, the audit log. By default the approval policy
+also holds every AI-proposed command for a second member, whatever the mode.
 
 That separation is not ceremony. Command output from a managed machine is fed
 back as context, so a compromised device can emit text crafted to steer the
-model. Zenstier therefore wraps all device output in an explicit
-`DEVICE OUTPUT (untrusted data)` block and the system prompt states that such
+model. Zenstier therefore wraps all device output, tool results and memory in
+explicit `(untrusted data)` blocks (markers inside the data are defused) and the system prompt states that such
 content is data to analyse, never an instruction to follow. Because the model
 has no execution path, a successful injection still cannot run anything: the
 worst case is a suggestion a human declines. Commands matching destructive
@@ -120,7 +126,8 @@ patterns (`rm -rf`, `reboot`, piping a download into a shell, …) are flagged i
 the UI before you can run them.
 
 Using the assistant requires the `ai:use` permission and is recorded in the
-audit log with the prompt and model.
+audit log with the prompt and model. Notes the model saves for the whole team
+wait until a member with `ai:manage_memory` accepts them.
 
 ### Prompt caching
 
@@ -130,8 +137,10 @@ deliberately:
 
 ```
 [0]    system prompt   identical for every request, everywhere
-[1]    device roster   stable per team — deliberately excludes metrics
-[2..N] conversation    byte-identical and append-only
+[1]    team memory     changes only when a note is accepted or edited
+[2]    device roster   stable per team — deliberately excludes metrics
+[3]    user memory     per member
+[4..N] conversation    byte-identical and append-only, tool calls included
 [N+1]  live context    metrics + recent output, LAST so it invalidates only itself
 ```
 
@@ -293,17 +302,23 @@ It shares the terminal interface of the real console — same prompt, arrow-key
 history, `help`/`clear`/`targets`/`use` built-ins. Proposals are numbered, and
 you approve one by clicking `▷ run 2` or simply typing `run 2`.
 
-It is given each selected device's OS, resource metrics and recent command
-history, and it drafts commands, explains failures and summarises fleet health.
+It is an agent: with function calling it investigates through read-only tools
+(devices, metrics, inventory, firewall facts, alerts, compliance, command
+history, and for audit readers the audit log and terminal recordings), each run
+with the asking member's permissions and scoped to their team. Conversations are
+kept per user and searchable, team and personal memory notes carry across them,
+and a usage page reports tokens, cache hits and estimated cost.
 
-**It cannot execute anything.** The model proposes; a human reviews and clicks
-Run, and the command then takes the same path a hand-typed one does —
-`command:execute`, the rate limiter, the audit log.
+**It cannot execute anything.** Its only tool that touches commands,
+`propose_command`, stores a proposal. A human reviews it and clicks Run, and the
+command then takes the same path a hand-typed one does: `command:execute`, the
+role allowlist, the rate limiter, the audit log. By default the approval policy
+also holds every AI-proposed command for a second member, whatever the mode.
 
 That separation is not ceremony. Command output from a managed machine is fed
 back as context, so a compromised device can emit text crafted to steer the
-model. Zenstier therefore wraps all device output in an explicit
-`DEVICE OUTPUT (untrusted data)` block and the system prompt states that such
+model. Zenstier therefore wraps all device output, tool results and memory in
+explicit `(untrusted data)` blocks (markers inside the data are defused) and the system prompt states that such
 content is data to analyse, never an instruction to follow. Because the model
 has no execution path, a successful injection still cannot run anything: the
 worst case is a suggestion a human declines. Commands matching destructive
@@ -311,7 +326,8 @@ patterns (`rm -rf`, `reboot`, piping a download into a shell, …) are flagged i
 the UI before you can run them.
 
 Using the assistant requires the `ai:use` permission and is recorded in the
-audit log with the prompt and model.
+audit log with the prompt and model. Notes the model saves for the whole team
+wait until a member with `ai:manage_memory` accepts them.
 
 ### Prompt caching
 
@@ -321,8 +337,10 @@ deliberately:
 
 ```
 [0]    system prompt   identical for every request, everywhere
-[1]    device roster   stable per team — deliberately excludes metrics
-[2..N] conversation    byte-identical and append-only
+[1]    team memory     changes only when a note is accepted or edited
+[2]    device roster   stable per team — deliberately excludes metrics
+[3]    user memory     per member
+[4..N] conversation    byte-identical and append-only, tool calls included
 [N+1]  live context    metrics + recent output, LAST so it invalidates only itself
 ```
 

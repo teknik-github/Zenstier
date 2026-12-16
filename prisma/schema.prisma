@@ -158,6 +158,12 @@ enum AuditAction {
   DEVICE_IP_CHANGED
   DEVICE_CONNECTION_BLOCKED
   DEVICE_IP_POLICY_UPDATED
+  AI_MEMORY_CREATED
+  AI_MEMORY_UPDATED
+  AI_MEMORY_DELETED
+  AI_PROPOSAL_RUN
+  AI_SETTINGS_UPDATED
+  AI_QUOTA_EXCEEDED
 }
 
 /// Where a device's broker credential rotation stands. See
@@ -301,6 +307,11 @@ model User {
   approvalRequests  CommandApprovalRequest[] @relation("ApprovalRequester")
   approvalDecisions CommandApprovalRequest[] @relation("ApprovalDecider")
   agentRollouts     AgentRollout[]
+  aiSessions        AiSession[]
+  aiMemories        AiMemory[]               @relation("AiMemoryOwner")
+  aiMemoriesWritten AiMemory[]               @relation("AiMemoryAuthor")
+  aiUsage           AiUsage[]
+  aiProposals       AiProposal[]
 
   @@map("users")
 }
@@ -379,6 +390,16 @@ model Team {
   /// CONDITIONAL also holds terminals and file pushes, unless turned off.
   approvalForTerminal     Boolean      @default(true) @map("approval_for_terminal")
   approvalForFilePush     Boolean      @default(true) @map("approval_for_file_push")
+  /// Commands the AI assistant proposed are always held for a second member,
+  /// whatever the mode, until a reviewed policy change turns this off.
+  approvalForAiProposals  Boolean      @default(true) @map("approval_for_ai_proposals")
+  /// AI settings. See src/server/modules/ai. Null model: AI_MODEL from env.
+  aiModel                 String?      @map("ai_model")
+  /// Prompt + completion tokens the team may use per calendar month (UTC).
+  /// Null: unlimited.
+  aiMonthlyTokenQuota     Int?         @map("ai_monthly_token_quota")
+  /// Delete AI sessions untouched for this many days. Null: keep forever.
+  aiSessionRetentionDays  Int?         @map("ai_session_retention_days")
   /// Canonical addresses/CIDRs members may use this team from. Empty: any.
   /// See src/server/modules/access.
   ipAllowlist             String[]     @default([]) @map("ip_allowlist")
@@ -412,6 +433,10 @@ model Team {
   scripts      Script[]
   approvalRequests CommandApprovalRequest[]
   agentRollouts    AgentRollout[]
+  aiSessions       AiSession[]
+  aiMemories       AiMemory[]
+  aiUsage          AiUsage[]
+  aiProposals      AiProposal[]
 
   @@map("teams")
 }
@@ -1520,4 +1545,164 @@ model AgentReleaseHash {
   @@unique([version, arch, sha256])
   @@index([version, arch])
   @@map("agent_release_hashes")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AI agent: sessions, memory, proposals, usage. See src/server/modules/ai.
+//
+// Nothing here can reach a device. A proposal is only a suggestion; running it
+// is a human action that goes through dispatchCommand like any other command.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum AiMessageRole {
+  USER
+  ASSISTANT
+  TOOL
+}
+
+enum AiMemoryScope {
+  TEAM
+  USER
+}
+
+enum AiMemoryStatus {
+  /// Injected into the prompt.
+  ACTIVE
+  /// Saved by the model for the team; waits for a member who may edit team
+  /// memory, because whatever the model read (device output included) may
+  /// have put it there.
+  PROPOSED
+}
+
+enum AiProposalStatus {
+  PROPOSED
+  DISPATCHED
+  HELD
+  DISMISSED
+  FAILED
+}
+
+/// One conversation. Private to the member who started it, within one team.
+model AiSession {
+  id            String   @id @default(cuid())
+  teamId        String   @map("team_id")
+  userId        String   @map("user_id")
+  title         String
+  /// Where the conversation happens: "web" today; chat gateways later.
+  channel       String   @default("web")
+  /// Public device ids selected when the session last ran.
+  deviceIds     String[] @default([]) @map("device_ids")
+  model         String?
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+  lastMessageAt DateTime @default(now()) @map("last_message_at")
+
+  team      Team         @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages  AiMessage[]
+  proposals AiProposal[]
+  usage     AiUsage[]
+
+  @@index([teamId, userId, lastMessageAt])
+  @@index([lastMessageAt])
+  @@map("ai_sessions")
+}
+
+/// A stored turn. Tool results are truncated for storage.
+model AiMessage {
+  id         String        @id @default(cuid())
+  sessionId  String        @map("session_id")
+  seq        Int
+  role       AiMessageRole
+  content    String        @default("")
+  /// Assistant turns: the tool calls requested ({id, name, arguments}[]).
+  toolCalls  Json?         @map("tool_calls")
+  /// Tool turns: which call this answers.
+  toolCallId String?       @map("tool_call_id")
+  toolName   String?       @map("tool_name")
+  createdAt  DateTime      @default(now()) @map("created_at")
+
+  session AiSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, seq])
+  @@map("ai_messages")
+}
+
+/// A command the model proposed. Running it needs a human click, and then
+/// goes through dispatchCommand with the human as requester.
+model AiProposal {
+  id                String           @id @default(cuid())
+  teamId            String           @map("team_id")
+  userId            String           @map("user_id")
+  sessionId         String           @map("session_id")
+  command           String
+  rationale         String           @default("")
+  /// Public device ids the model suggested; the human picks the real targets.
+  deviceIds         String[]         @default([]) @map("device_ids")
+  status            AiProposalStatus @default(PROPOSED)
+  batchId           String?          @map("batch_id")
+  approvalRequestId String?          @map("approval_request_id")
+  error             String?
+  createdAt         DateTime         @default(now()) @map("created_at")
+  decidedAt         DateTime?        @map("decided_at")
+
+  team    Team      @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user    User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session AiSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+  @@index([teamId, createdAt])
+  @@map("ai_proposals")
+}
+
+/// Persistent notes injected into every conversation: team-wide facts and
+/// conventions, or one member's preferences. Always attributed.
+model AiMemory {
+  id          String         @id @default(cuid())
+  teamId      String         @map("team_id")
+  scope       AiMemoryScope
+  /// Owner of a USER entry; null for TEAM entries.
+  userId      String?        @map("user_id")
+  content     String
+  status      AiMemoryStatus @default(ACTIVE)
+  /// "user" when a person wrote it, "ai" when the model saved it.
+  source      String         @default("user")
+  createdById String?        @map("created_by_id")
+  /// The conversation the model saved it from, when it did.
+  sessionId   String?        @map("session_id")
+  createdAt   DateTime       @default(now()) @map("created_at")
+  updatedAt   DateTime       @updatedAt @map("updated_at")
+
+  team      Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user      User? @relation("AiMemoryOwner", fields: [userId], references: [id], onDelete: Cascade)
+  createdBy User? @relation("AiMemoryAuthor", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([teamId, scope, status])
+  @@index([userId])
+  @@map("ai_memories")
+}
+
+/// One model request (one round of the agent loop), for insights and quotas.
+model AiUsage {
+  id               String   @id @default(cuid())
+  teamId           String   @map("team_id")
+  userId           String?  @map("user_id")
+  sessionId        String?  @map("session_id")
+  channel          String   @default("web")
+  model            String
+  promptTokens     Int      @default(0) @map("prompt_tokens")
+  completionTokens Int      @default(0) @map("completion_tokens")
+  cachedTokens     Int      @default(0) @map("cached_tokens")
+  latencyMs        Int      @default(0) @map("latency_ms")
+  toolCalls        Int      @default(0) @map("tool_calls")
+  ok               Boolean  @default(true)
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  team    Team       @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user    User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  session AiSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+
+  @@index([teamId, createdAt])
+  @@index([userId, createdAt])
+  @@map("ai_usage")
 }

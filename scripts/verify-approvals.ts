@@ -46,6 +46,7 @@ function P(p: Partial<ApprovalPolicy> & Pick<ApprovalPolicy, "mode">): ApprovalP
     ttlMinutes: 60,
     requireForTerminal: true,
     requireForFilePush: true,
+    requireForAiProposals: true,
     ...p,
   };
 }

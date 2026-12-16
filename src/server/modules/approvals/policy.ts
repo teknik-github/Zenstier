@@ -160,6 +160,12 @@ export interface ApprovalPolicy {
   requireForTerminal: boolean;
   /** CONDITIONAL: hold file pushes. Ignored by OFF and ALL. */
   requireForFilePush: boolean;
+  /**
+   * Hold every command an operator runs from an AI proposal, in every mode.
+   * The proposal may have been steered by untrusted device output, so by
+   * default a second member looks at it. ALL holds them anyway.
+   */
+  requireForAiProposals: boolean;
 }
 
 export const MIN_TTL_MINUTES = 5;
@@ -174,7 +180,15 @@ export function evaluatePolicy(
   policy: ApprovalPolicy,
   command: string,
   targetCount: number,
+  origin: { aiProposal?: boolean } = {},
 ): { required: boolean; reasons: string[] } {
+  if (origin.aiProposal && policy.requireForAiProposals && policy.mode !== "ALL") {
+    const rest = evaluatePolicy(policy, command, targetCount);
+    return {
+      required: true,
+      reasons: ["proposed by the AI assistant (team holds AI proposals for review)", ...rest.reasons],
+    };
+  }
   if (policy.mode === "OFF") return { required: false, reasons: [] };
   if (policy.mode === "ALL") {
     return { required: true, reasons: ["team requires approval for every command"] };
@@ -259,12 +273,18 @@ const normalisePattern = (p: string) => p.trim().toLowerCase();
  * anything through alone; a shorter one would only make requests lapse.
  */
 export function policyWeakenings(before: ApprovalPolicy, after: ApprovalPolicy): string[] {
+  // The AI-proposal hold applies in every mode, so it is compared whatever
+  // the modes are; under ALL it is moot, since ALL holds everything.
+  const ai =
+    before.requireForAiProposals && !after.requireForAiProposals && after.mode !== "ALL"
+      ? ["AI-proposed commands no longer need approval"]
+      : [];
   if (MODE_RANK[after.mode] < MODE_RANK[before.mode]) {
-    return [`mode lowered from ${MODE_NAMES[before.mode]} to ${MODE_NAMES[after.mode]}`];
+    return [`mode lowered from ${MODE_NAMES[before.mode]} to ${MODE_NAMES[after.mode]}`, ...ai];
   }
-  if (after.mode !== "CONDITIONAL" || before.mode !== "CONDITIONAL") return [];
+  if (after.mode !== "CONDITIONAL" || before.mode !== "CONDITIONAL") return ai;
 
-  const out: string[] = [];
+  const out: string[] = [...ai];
   const kept = new Set(after.patterns.map(normalisePattern));
   const removed = before.patterns.filter((p) => !kept.has(normalisePattern(p)));
   if (removed.length) {
@@ -297,6 +317,7 @@ export function samePolicy(a: ApprovalPolicy, b: ApprovalPolicy): boolean {
     a.deviceThreshold === b.deviceThreshold &&
     a.ttlMinutes === b.ttlMinutes &&
     a.requireForTerminal === b.requireForTerminal &&
-    a.requireForFilePush === b.requireForFilePush
+    a.requireForFilePush === b.requireForFilePush &&
+    a.requireForAiProposals === b.requireForAiProposals
   );
 }

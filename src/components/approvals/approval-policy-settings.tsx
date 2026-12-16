@@ -26,6 +26,7 @@ export interface ApprovalPolicyView {
   ttlMinutes: number;
   requireForTerminal: boolean;
   requireForFilePush: boolean;
+  requireForAiProposals: boolean;
 }
 
 const MODE_LABELS: Record<ApprovalPolicyView["mode"], string> = {
@@ -230,6 +231,24 @@ export function ApprovalPolicySettings({
                 <em>Every command and action</em>.
               </p>
             </div>
+          </div>
+
+          {/* Applies in every mode, so it stays outside the CONDITIONAL block. */}
+          <div className={mode === "ALL" ? "hidden" : "space-y-1"}>
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                name="requireForAiProposals"
+                value="on"
+                defaultChecked={policy.requireForAiProposals}
+                disabled={!canManage}
+              />
+              Hold commands proposed by the AI assistant, even when the mode is off
+            </label>
+            <p className="text-xs text-muted-foreground">
+              The assistant reads device output, which a compromised host can
+              use to steer it. With this on, running one of its proposals
+              always waits for a second member.
+            </p>
           </div>
 
           {mode !== "OFF" && (

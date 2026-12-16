@@ -62,6 +62,8 @@ const CREDENTIAL_ROTATION_INTERVAL_MS = 5_000;
  * with a lost state file needs it.
  */
 const IP_POLICY_SYNC_INTERVAL_MS = 5 * 60_000;
+/** Deletes AI conversations past each team's retention setting. */
+const AI_RETENTION_INTERVAL_MS = 60 * 60_000;
 
 let graceUntil = 0;
 let client: MqttClient | null = null;
@@ -373,8 +375,18 @@ async function main() {
     );
   }, CREDENTIAL_ROTATION_INTERVAL_MS);
 
+  const { pruneExpiredSessions } = await import("@/server/modules/ai/session.service");
+  const runAiRetention = timed("ai_retention", () => pruneExpiredSessions());
+  const pruneAi = () =>
+    void runAiRetention().catch((err) =>
+      log.error("ai session retention failed", { error: String(err) }),
+    );
+  pruneAi();
+  const aiRetention = setInterval(pruneAi, AI_RETENTION_INTERVAL_MS);
+
   const shutdown = async (signal: string) => {
     log.info("shutting down", { signal });
+    clearInterval(aiRetention);
     clearInterval(reaper);
     clearInterval(retention);
     clearInterval(filePruner);

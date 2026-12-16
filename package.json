@@ -36,7 +36,8 @@
     "rotation:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-rotation.ts",
     "integrity:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-integrity.ts",
     "tls:pin": "sh scripts/tls-pin.sh",
-    "deviceip:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-device-ip.ts"
+    "deviceip:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-device-ip.ts",
+    "ai:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-ai.ts"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.11.3",

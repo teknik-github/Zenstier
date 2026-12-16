@@ -121,7 +121,23 @@ const ACTION_LABELS: Record<string, string> = {
   DEVICE_IP_CHANGED: "Device connected from a new address",
   DEVICE_CONNECTION_BLOCKED: "Device connection refused by address",
   DEVICE_IP_POLICY_UPDATED: "Device address restriction changed",
+  AI_MEMORY_CREATED: "AI memory note added",
+  AI_MEMORY_UPDATED: "AI memory note changed",
+  AI_MEMORY_DELETED: "AI memory note deleted",
+  AI_PROPOSAL_RUN: "AI-proposed command run",
+  AI_SETTINGS_UPDATED: "AI settings changed",
+  AI_QUOTA_EXCEEDED: "AI token quota reached",
 };
+
+function clip(text: string | null, n = 60): string | null {
+  return text && text.length > n ? `${text.slice(0, n)}…` : text;
+}
+
+/** "team note: …" or "personal note: …" for AI memory entries. */
+function memoryNote(m: Record<string, unknown>): string {
+  const scope = m.scope === "TEAM" ? "team note" : "personal note";
+  return `${scope}: ${clip(str(m.content)) ?? "a note"}`;
+}
 
 const IP_DENY_REASONS: Record<string, string> = {
   blocked: "blocked address",
@@ -239,6 +255,7 @@ export function auditDetail(entry: AuditEntryLike): string {
           command.length > 60 ? `${command.slice(0, 60)}…` : command;
         const via =
           (m.via === "api" ? " · via API" : "") +
+          (m.ai && typeof m.ai === "object" ? " · AI proposal" : "") +
           (typeof m.approvalRequestId === "string" ? " · approved" : "");
         return targets
           ? `${shortened} · ${targets} device${targets === 1 ? "" : "s"}${via}`
@@ -263,6 +280,7 @@ export function auditDetail(entry: AuditEntryLike): string {
         targets ? `${targets} device${targets === 1 ? "" : "s"}` : null,
         str(m.note) ? `“${str(m.note)}”` : null,
         m.via === "api" ? "via API" : null,
+        m.ai && typeof m.ai === "object" ? "AI proposal" : null,
       ];
       return parts.filter(Boolean).join(" · ");
     }
@@ -299,7 +317,14 @@ export function auditDetail(entry: AuditEntryLike): string {
     }
 
     case "TERMINAL_REPLAYED": {
-      const how = m.format === "cast" ? "downloaded .cast" : m.format === "log" ? "downloaded transcript" : "replayed";
+      const how =
+        m.format === "cast"
+          ? "downloaded .cast"
+          : m.format === "log"
+            ? "downloaded transcript"
+            : m.format === "ai"
+              ? "read by the AI assistant"
+              : "replayed";
       const whose = str(m.sessionUser);
       return [str(m.device) ?? str(entry.targetId), whose ? `session of ${whose}` : null, how]
         .filter(Boolean)
@@ -539,6 +564,45 @@ export function auditDetail(entry: AuditEntryLike): string {
         ? `${name} · ${n} device${n === 1 ? "" : "s"}`
         : (name ?? "a schedule");
     }
+
+    case "AI_MEMORY_CREATED":
+      return [memoryNote(m), m.source === "ai" ? "saved by the assistant" : null, m.status === "PROPOSED" ? "awaiting acceptance" : null]
+        .filter(Boolean)
+        .join(" · ");
+
+    case "AI_MEMORY_UPDATED":
+      return [memoryNote(m), m.accepted === true ? "accepted" : "edited"].join(" · ");
+
+    case "AI_MEMORY_DELETED":
+      return [memoryNote(m), m.rejected === true ? "rejected" : null].filter(Boolean).join(" · ");
+
+    case "AI_PROPOSAL_RUN": {
+      const outcome =
+        m.outcome === "held" ? "held for approval" : m.outcome === "dispatched" ? "dispatched" : "refused";
+      return [clip(str(m.command)) ?? "a command", outcome, str(m.error) ? clip(str(m.error), 80) : null]
+        .filter(Boolean)
+        .join(" · ");
+    }
+
+    case "AI_SETTINGS_UPDATED": {
+      const before = (m.before ?? {}) as Record<string, unknown>;
+      const after = (m.after ?? {}) as Record<string, unknown>;
+      const show = (v: unknown, unit = "") => (v === null || v === undefined ? "default" : `${v}${unit}`);
+      const parts: string[] = [];
+      if (before.model !== after.model) parts.push(`model ${show(before.model)} → ${show(after.model)}`);
+      if (before.monthlyTokenQuota !== after.monthlyTokenQuota) {
+        parts.push(`quota ${show(before.monthlyTokenQuota)} → ${show(after.monthlyTokenQuota)}`);
+      }
+      if (before.sessionRetentionDays !== after.sessionRetentionDays) {
+        parts.push(`retention ${show(before.sessionRetentionDays, "d")} → ${show(after.sessionRetentionDays, "d")}`);
+      }
+      return parts.join(" · ") || "no change";
+    }
+
+    case "AI_QUOTA_EXCEEDED":
+      return typeof m.used === "number" && typeof m.quota === "number"
+        ? `${m.used.toLocaleString("en-US")} of ${m.quota.toLocaleString("en-US")} tokens this month`
+        : "monthly quota";
 
     case "AI_CONSULTED": {
       const prompt = str(m.prompt);

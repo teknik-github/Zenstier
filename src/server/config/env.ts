@@ -62,6 +62,36 @@ const envSchema = z.object({
   AI_MODEL: z.string().min(1).default("deepseek-chat"),
   AI_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(1500),
   AI_RATE_LIMIT_PER_HOUR: z.coerce.number().int().positive().default(60),
+  /**
+   * Agent loop bounds. A turn is one user message: the model may call
+   * read-only tools for up to AI_MAX_TOOL_ROUNDS rounds, within
+   * AI_TURN_TIMEOUT_SEC and AI_TURN_TOKEN_BUDGET (prompt + completion,
+   * summed over the rounds). "off" for AI_TOOLS skips function calling
+   * for providers that reject it; tool errors also fall back on their own.
+   */
+  AI_TOOLS: z.enum(["auto", "off"]).default("auto"),
+  AI_MAX_TOOL_ROUNDS: z.coerce.number().int().min(1).max(16).default(8),
+  AI_TURN_TIMEOUT_SEC: z.coerce.number().int().min(10).max(600).default(120),
+  AI_TURN_TOKEN_BUDGET: z.coerce.number().int().min(1000).default(200_000),
+  /**
+   * Models a team may choose in its settings, comma-separated. Empty: any
+   * well-formed name (the provider still rejects ones it does not serve).
+   */
+  AI_ALLOWED_MODELS: z
+    .string()
+    .default("")
+    .transform((v) => v.split(",").map((m) => m.trim()).filter(Boolean)),
+  /**
+   * Prices in your currency per million tokens, for the usage page's cost
+   * estimate. 0 leaves the estimate out. Cached input defaults to the
+   * input price when unset.
+   */
+  AI_PRICE_INPUT_PER_MTOK: z.coerce.number().min(0).default(0),
+  AI_PRICE_CACHED_INPUT_PER_MTOK: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.coerce.number().min(0).optional(),
+  ),
+  AI_PRICE_OUTPUT_PER_MTOK: z.coerce.number().min(0).default(0),
 
   /**
    * Public sign-up. Off by default: this tool executes root commands, so an

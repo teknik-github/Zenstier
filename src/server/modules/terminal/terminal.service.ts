@@ -427,7 +427,7 @@ export async function recording(teamId: string, sessionId: string) {
   return { session, frames };
 }
 
-export type RecordingFormat = "replay" | "cast" | "log";
+export type RecordingFormat = "replay" | "cast" | "log" | "ai";
 
 /**
  * Who looked at which session's output, and how. Written before the bytes

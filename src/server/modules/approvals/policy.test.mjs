@@ -243,6 +243,37 @@ check("samePolicy ignores pattern order only", () => {
   assert.equal(samePolicy(cond, { ...cond, requireForFilePush: false }), false);
 });
 
+
+// ── AI-proposed commands ──
+
+check("AI proposals are held in every mode when the setting is on", () => {
+  const ai = { aiProposal: true };
+  const off = { ...base, mode: "OFF", requireForAiProposals: true };
+  const d = evaluatePolicy(off, "uptime", 1, ai);
+  assert.equal(d.required, true);
+  assert.match(d.reasons[0], /AI assistant/);
+  // The same command typed by a human is not held.
+  assert.equal(evaluatePolicy(off, "uptime", 1).required, false);
+  // CONDITIONAL keeps its own reasons alongside.
+  const c = evaluatePolicy({ ...base, mode: "CONDITIONAL", requireForAiProposals: true }, "rm -rf /tmp/x", 1, ai);
+  assert.equal(c.reasons.length, 2);
+  // Off: AI proposals follow the normal policy.
+  assert.equal(evaluatePolicy({ ...off, requireForAiProposals: false }, "uptime", 1, ai).required, false);
+  // ALL holds them anyway, with its usual single reason.
+  assert.deepEqual(evaluatePolicy({ ...off, mode: "ALL" }, "uptime", 1, ai).reasons.length, 1);
+});
+
+check("turning off the AI-proposal hold is weakening in any mode but ALL", () => {
+  const on = { ...cond, requireForAiProposals: true };
+  const offAi = { ...on, requireForAiProposals: false };
+  assert.equal(policyWeakenings(on, offAi).length, 1);
+  assert.equal(policyWeakenings({ ...on, mode: "OFF" }, { ...offAi, mode: "OFF" }).length, 1);
+  assert.equal(policyWeakenings(on, { ...offAi, mode: "OFF" }).length, 2);
+  assert.deepEqual(policyWeakenings({ ...on, mode: "ALL" }, { ...offAi, mode: "ALL" }), []);
+  assert.deepEqual(policyWeakenings(offAi, on), []);
+  assert.equal(samePolicy(on, offAi), false);
+});
+
 if (failures) {
   console.log(`\n${failures} failure(s)`);
   process.exit(1);

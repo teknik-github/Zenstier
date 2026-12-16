@@ -29,6 +29,7 @@ export const PERMISSIONS = [
   "firewall:manage",
   // Assistance
   "ai:use",
+  "ai:manage_memory",
   // Governance
   "audit:read",
   "team:read",
@@ -192,7 +193,15 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     group: "Commands",
     label: "Use the AI console",
     description:
-      "Ask the assistant to draft commands and explain output. It can only propose; running still needs Run commands.",
+      "Ask the assistant to investigate with read-only tools, draft commands and explain output. It can only propose; running still needs Run commands, and the approval policy applies.",
+  },
+  {
+    key: "ai:manage_memory",
+    group: "Commands",
+    label: "Edit team AI memory",
+    description:
+      "Add, edit and delete the notes the assistant is given in every conversation in this team, and accept notes it saved. Anything written there steers what it proposes to everyone.",
+    sensitive: true,
   },
   {
     key: "audit:read",

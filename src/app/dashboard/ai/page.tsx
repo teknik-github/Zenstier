@@ -3,17 +3,19 @@ import { prisma } from "@/server/infrastructure/db/prisma";
 import { isAiConfigured } from "@/server/config/env";
 import { AiConsole } from "@/components/ai/ai-console";
 import { listGroups } from "@/server/modules/devices/group.service";
+import { effectiveModel, getAiSettings } from "@/server/modules/ai/settings.service";
 import type { DeviceRow } from "@/components/devices/device-manager";
 
 export default async function AiPage() {
   const ctx = await requirePermissionPage("ai:use");
 
-  const [devices, groups] = await Promise.all([
+  const [devices, groups, settings] = await Promise.all([
     prisma.device.findMany({
       where: { teamId: ctx.team.id },
       orderBy: [{ status: "asc" }, { name: "asc" }],
     }),
     listGroups(ctx.team.id),
+    getAiSettings(ctx.team.id),
   ]);
 
   const rows: DeviceRow[] = devices.map((d) => ({
@@ -34,9 +36,10 @@ export default async function AiPage() {
   return (
     <div className="flex flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
       <p className="text-sm text-muted-foreground">
-        The assistant drafts commands and reads output. It cannot execute
-        anything — every command still goes through your own permissions, rate
-        limit and audit log.
+        The assistant investigates with read-only tools, remembers what you
+        tell it, and proposes commands. It cannot execute anything: a proposal
+        runs only when you click Run, through your own permissions, the
+        team&apos;s approval policy, the rate limit and the audit log.
       </p>
       <AiConsole
         devices={rows}
@@ -47,6 +50,7 @@ export default async function AiPage() {
         }))}
         canExecute={ctx.can("command:execute")}
         configured={isAiConfigured}
+        model={effectiveModel(settings)}
       />
     </div>
   );

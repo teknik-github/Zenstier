@@ -68,6 +68,18 @@ export interface DispatchOrigin {
    * inventory when each command finishes.
    */
   firewall?: string;
+  /**
+   * Set when an operator ran a command the AI assistant proposed. The human
+   * is still the requester; this only marks the provenance, and the team's
+   * `approvalForAiProposals` setting can hold such commands for review.
+   */
+  ai?: DispatchAiRef;
+}
+
+/** The AI conversation and proposal a dispatch came from. */
+export interface DispatchAiRef {
+  sessionId: string;
+  proposalId: string;
 }
 
 /** The script version a dispatch ran, as recorded in the audit metadata. */
@@ -244,6 +256,7 @@ export async function dispatchCommand(
             : {}),
           ...(origin.patch ? { patch: origin.patch } : {}),
           ...(origin.firewall ? { firewall: origin.firewall } : {}),
+          ...(origin.ai ? { ai: { ...origin.ai } } : {}),
         },
       },
     }),
