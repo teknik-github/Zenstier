@@ -172,6 +172,14 @@ async function main() {
 
   const { prisma } = await import("../src/server/infrastructure/db/prisma");
   const { redis } = await import("../src/server/infrastructure/events/bus");
+  // A running worker polls every enabled gateway in the database, including
+  // this suite's, against the real Telegram API: it gets 401 for the fake
+  // tokens, disables them and holds the poll locks.
+  const { readWorkerHeartbeat } = await import("../src/server/modules/metrics/worker-heartbeat");
+  if (await readWorkerHeartbeat()) {
+    console.error("A Zenstier worker is running against this database. Stop it first: it would poll this suite's bots.");
+    process.exit(2);
+  }
   const { hashPassword } = await import("../src/server/modules/auth/password");
   const { createTeam } = await import("../src/server/modules/teams/team.service");
   const gateway = await import("../src/server/modules/telegram/gateway.service");

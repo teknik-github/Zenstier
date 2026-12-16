@@ -53,7 +53,7 @@ node --experimental-strip-types src/server/modules/devices/integrity-evaluate.te
 pnpm integrity:verify  # integrity baseline/tamper/acknowledge flow against the DB (throwaway team)
 node --experimental-strip-types src/lib/broker-connection-event.test.mjs   # broker plugin event parsing
 node --experimental-strip-types src/lib/telegram.test.mjs   # Telegram HTML chunking/escaping, commands, callback signing
-pnpm telegram:verify   # Telegram gateway vs local Bot API + AI stubs: linking, foreign/forged/replayed buttons, approvals, poller, token leaks
+pnpm telegram:verify   # (stop the worker first) Telegram gateway vs local Bot API + AI stubs: linking, foreign/forged/replayed buttons, approvals, poller, token leaks
 ```
 
 `dynsec:seed` reconciles role ACLs on an existing broker (`createRole` alone is a no-op for roles that exist), so new topics only need adding to `roles.ts`. Run `dynsec:verify` and `rbac:verify` after touching `infra/mosquitto/`, `server/infrastructure/mqtt/`, or the permission model. `e2e:*` scripts exercise dispatch, broadcast and revocation end to end. `./scripts/spawn-test-device.sh <name> [owner-email]` enrolls a Docker container as a throwaway device.
