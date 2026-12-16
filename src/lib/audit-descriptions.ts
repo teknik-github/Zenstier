@@ -116,6 +116,9 @@ const ACTION_LABELS: Record<string, string> = {
   DEVICE_CREDENTIAL_ROTATION_REQUESTED: "Credential rotation requested",
   DEVICE_CREDENTIAL_ROTATED: "Credential rotated",
   DEVICE_CREDENTIAL_ROTATION_FAILED: "Credential rotation failed",
+  DEVICE_IP_CHANGED: "Device connected from a new address",
+  DEVICE_CONNECTION_BLOCKED: "Device connection refused by address",
+  DEVICE_IP_POLICY_UPDATED: "Device address restriction changed",
 };
 
 const IP_DENY_REASONS: Record<string, string> = {
@@ -416,6 +419,38 @@ export function auditDetail(entry: AuditEntryLike): string {
       return `${device}${how}${error ? `: ${error}` : ""}`;
     }
 
+    case "DEVICE_IP_CHANGED": {
+      const device = str(m.name) ?? str(m.deviceId) ?? "a device";
+      const was = str(m.previousIp);
+      return `${device}: ${str(m.ip) ?? "unknown address"}${was ? ` (was ${was})` : ""}`;
+    }
+
+    case "DEVICE_CONNECTION_BLOCKED": {
+      const device = str(m.name) ?? str(m.deviceId) ?? "a device";
+      return [
+        device,
+        str(m.ip) ?? "unknown address",
+        m.channel === "http" ? "agent HTTP" : "broker",
+        m.kicked === true
+          ? "live session dropped after a policy change"
+          : m.reason === "unverified"
+            ? "address could not be verified"
+            : "not on the allowlist",
+      ].join(" · ");
+    }
+
+    case "DEVICE_IP_POLICY_UPDATED": {
+      const n = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+      const ranges = (k: number) => (k ? `${k} range${k === 1 ? "" : "s"}` : "any address");
+      if (m.teamDefault === true) {
+        const devices = typeof m.devices === "number" ? ` · ${m.devices} inheriting device${m.devices === 1 ? "" : "s"}` : "";
+        return `team default: ${ranges(n(m.allowlist))}${devices}${m.confirmedLockout === true ? " · excludes some devices' current address" : ""}`;
+      }
+      const device = str(m.name) ?? str(m.deviceId) ?? "a device";
+      const how = m.inherit === true ? `team default (${ranges(n(m.effective))})` : ranges(n(m.effective));
+      return `${device}: ${how}${m.confirmedLockout === true ? " · excludes its current address" : ""}`;
+    }
+
     case "TEAM_CREATED":
     case "TEAM_DELETED":
       return str(m.name) ?? "the team";
@@ -455,6 +490,10 @@ export function auditDetail(entry: AuditEntryLike): string {
           : m.metric === "COMPLIANCE"
             ? `${m.value} failing check${m.value === 1 ? "" : "s"}`
             : `${m.value}%`;
+      // Event alerts (device addresses) carry a sentence instead of a value.
+      if (typeof m.detail === "string" && (m.metric === "NEW_DEVICE_IP" || m.metric === "DEVICE_IP_BLOCKED")) {
+        return [name, m.detail].filter(Boolean).join(" · ");
+      }
       return [name, device, value].filter(Boolean).join(" · ") || "an alert";
     }
 

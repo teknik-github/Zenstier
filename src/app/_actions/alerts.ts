@@ -29,7 +29,7 @@ function fail(err: unknown): AlertActionState {
 
 const ruleSchema = z.object({
   name: z.string().trim().min(1, "Name is required").max(80),
-  metric: z.enum(["CPU", "MEMORY", "DISK", "OFFLINE", "COMPLIANCE"]),
+  metric: z.enum(["CPU", "MEMORY", "DISK", "OFFLINE", "COMPLIANCE", "NEW_DEVICE_IP", "DEVICE_IP_BLOCKED"]),
   threshold: z.coerce.number().min(1).max(100).default(90),
   forMinutes: z.coerce.number().int().min(1).max(1440).default(5),
   webhookUrl: z.string().trim().max(500).optional(),

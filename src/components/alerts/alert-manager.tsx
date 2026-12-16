@@ -47,7 +47,12 @@ const METRIC_LABELS: Record<string, string> = {
   DISK: "Disk usage",
   OFFLINE: "Device offline",
   COMPLIANCE: "Compliance violation",
+  NEW_DEVICE_IP: "Device on a new address",
+  DEVICE_IP_BLOCKED: "Device address refused",
 };
+
+/** Fire once per event; no threshold, no dwell, no resolution. */
+const EVENT_METRICS = new Set(["NEW_DEVICE_IP", "DEVICE_IP_BLOCKED"]);
 
 /** COMPLIANCE rules store the minimum severity rank as their threshold. */
 const SEVERITY_THRESHOLDS: Record<string, string> = {
@@ -57,7 +62,7 @@ const SEVERITY_THRESHOLDS: Record<string, string> = {
 };
 
 function conditionLabel(metric: string, threshold: number): string {
-  if (metric === "OFFLINE") return "";
+  if (metric === "OFFLINE" || EVENT_METRICS.has(metric)) return "";
   if (metric === "COMPLIANCE") {
     return `: ${SEVERITY_THRESHOLDS[String(threshold)] ?? "any severity"}`;
   }
@@ -110,6 +115,7 @@ export function AlertManager({
   const firingCount = rules.reduce((n, r) => n + r.firing.length, 0);
   const isOffline = metric === "OFFLINE";
   const isCompliance = metric === "COMPLIANCE";
+  const isEvent = EVENT_METRICS.has(metric);
   const [minSeverity, setMinSeverity] = React.useState("2");
 
   return (
@@ -292,7 +298,7 @@ export function AlertManager({
                     </SelectContent>
                   </Select>
                 )}
-                {!isOffline && !isCompliance && (
+                {!isOffline && !isCompliance && !isEvent && (
                   <div className="flex items-center gap-1">
                     <span className="text-sm text-muted-foreground">≥</span>
                     <Input
@@ -307,6 +313,7 @@ export function AlertManager({
                     <span className="text-sm text-muted-foreground">%</span>
                   </div>
                 )}
+                {!isEvent && (
                 <div className="flex items-center gap-1">
                   <span className="text-sm text-muted-foreground">for</span>
                   <Input
@@ -320,6 +327,7 @@ export function AlertManager({
                   />
                   <span className="text-sm text-muted-foreground">min</span>
                 </div>
+                )}
                 <SubmitButton label="Create rule" />
               </div>
               <Input
@@ -328,8 +336,9 @@ export function AlertManager({
                 className="max-w-xl"
               />
               <p className="text-xs text-muted-foreground">
-                The dwell time is what stops a single spiky sample paging anyone
-                at 03:00 — the condition must hold continuously before it fires.
+                {isEvent
+                  ? "Address alerts fire when it happens, as seen by the broker: at most once an hour per rule, device and address."
+                  : "The dwell time is what stops a single spiky sample paging anyone at 03:00 — the condition must hold continuously before it fires."}
               </p>
               {createState.error && (
                 <p className="text-sm text-destructive">{createState.error}</p>

@@ -51,6 +51,12 @@ enum AlertMetric {
   /// Fires while a device fails a compliance check of at least `threshold`
   /// severity (1 info, 2 warning, 3 critical).
   COMPLIANCE
+  /// Event-driven: a device connected to the broker from an address it has
+  /// not connected from before. threshold and forMinutes are ignored.
+  NEW_DEVICE_IP
+  /// Event-driven: a device's credential was refused (or its session
+  /// dropped) because the address is outside its allowlist.
+  DEVICE_IP_BLOCKED
 }
 
 enum AlertState {
@@ -144,6 +150,9 @@ enum AuditAction {
   DEVICE_CREDENTIAL_ROTATION_REQUESTED
   DEVICE_CREDENTIAL_ROTATED
   DEVICE_CREDENTIAL_ROTATION_FAILED
+  DEVICE_IP_CHANGED
+  DEVICE_CONNECTION_BLOCKED
+  DEVICE_IP_POLICY_UPDATED
 }
 
 /// Where a device's broker credential rotation stands. See
@@ -372,6 +381,9 @@ model Team {
   ipBlocklist             String[]     @default([]) @map("ip_blocklist")
   /// Rotate every device's broker password this often. Null: never.
   credentialRotationDays  Int?         @map("credential_rotation_days")
+  /// Addresses/CIDRs devices may connect from, for every device that does
+  /// not set its own list. Empty: anywhere. See modules/devices/ip-policy.ts.
+  deviceAllowedCidrs      String[]     @default([]) @map("device_allowed_cidrs")
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
@@ -533,6 +545,16 @@ model Device {
   /// Last completed rotation.
   credentialRotatedAt           DateTime?                @map("credential_rotated_at")
 
+  /// Source-address restriction on the device's credential, enforced by the
+  /// broker (zenstier-ip-policy plugin) and on agent HTTP endpoints. With
+  /// ipPolicyInherit the team's deviceAllowedCidrs apply; otherwise
+  /// allowedCidrs does, and an empty list means anywhere.
+  ipPolicyInherit Boolean   @default(true) @map("ip_policy_inherit")
+  allowedCidrs    String[]  @default([]) @map("allowed_cidrs")
+  /// Source address of the latest broker connection, as the broker saw it.
+  lastBrokerIp    String?   @map("last_broker_ip")
+  lastBrokerIpAt  DateTime? @map("last_broker_ip_at")
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -552,6 +574,7 @@ model Device {
   complianceTransitions ComplianceTransition[]
   rolloutEntries        AgentRolloutDevice[]
   updateRollbacks       AgentUpdateRollback[]
+  ipObservations        DeviceIpObservation[]
 
   @@index([userId])
   @@index([teamId])
@@ -559,6 +582,26 @@ model Device {
   @@index([teamId, status])
   @@index([credentialRotationState])
   @@map("devices")
+}
+
+/// A source address the broker saw for a device: accepted connections and
+/// refusals. Bounded per device (see modules/devices/ip-observations.ts).
+model DeviceIpObservation {
+  id              String    @id @default(cuid())
+  deviceId        String    @map("device_id")
+  /// Canonical address text.
+  ip              String
+  firstSeenAt     DateTime  @default(now()) @map("first_seen_at")
+  /// Last accepted connection from here; null if only ever refused.
+  lastConnectedAt DateTime? @map("last_connected_at")
+  connectCount    Int       @default(0) @map("connect_count")
+  lastBlockedAt   DateTime? @map("last_blocked_at")
+  blockedCount    Int       @default(0) @map("blocked_count")
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, ip])
+  @@map("device_ip_observations")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

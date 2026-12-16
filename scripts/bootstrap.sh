@@ -102,7 +102,9 @@ fi
 
 # ── 5. Infrastructure ───────────────────────────────────────────────────────
 bold "==> Starting Postgres, Redis and Mosquitto"
-docker compose up -d >/dev/null
+# --build: the broker image adds the zenstier-ip-policy plugin
+# (infra/mosquitto/Dockerfile); cached after the first run.
+docker compose up -d --build >/dev/null
 printf '  waiting for health'
 for _ in $(seq 1 60); do
   UNHEALTHY="$(docker compose ps --format '{{.Health}}' 2>/dev/null | grep -cv '^healthy$' || true)"
@@ -144,6 +146,7 @@ $(bold "Zenstier is ready.")
   Build agents:  pnpm agent:build         -> agent/dist/zenstier-linux-{amd64,arm64}
   Verify setup:  pnpm dynsec:verify       (broker isolation + revocation)
                  pnpm rbac:verify         (permission escalation)
+                 pnpm deviceip:verify     (device source-address restrictions)
 
   Secrets live in .env (mode 0600) and are never committed.
 DONE

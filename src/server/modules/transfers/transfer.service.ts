@@ -19,6 +19,8 @@ import { publish, deviceChannel } from "@/server/infrastructure/events/bus";
 import { checkCommandRateLimit } from "@/server/infrastructure/ratelimit/ratelimit";
 import { hashToken } from "@/server/modules/tokens/token.service";
 import { PROTOCOL_VERSION, topics, type ResultPayload } from "@/lib/protocol";
+import type { ClientAddress } from "@/lib/ip";
+import { checkDeviceHttpAccess } from "@/server/modules/devices/ip-policy";
 import {
   assertActionAllowed,
   CommandNotAllowedError,
@@ -394,8 +396,12 @@ export async function issueApprovedPull(
 /**
  * Redeems an agent's one-time token. The conditional update is the lock: of
  * two concurrent requests with the same token, exactly one wins.
+ *
+ * `address` comes from client-ip.ts. A device with an address allowlist is
+ * refused from anywhere else (and from an unverifiable address) BEFORE the
+ * token is spent, so the real agent can still use it.
  */
-async function redeem(id: string, token: string, direction: TransferDirection) {
+async function redeem(id: string, token: string, direction: TransferDirection, address: ClientAddress) {
   const transfer = await prisma.fileTransfer.findUnique({
     where: { id },
     select: {
@@ -405,11 +411,29 @@ async function redeem(id: string, token: string, direction: TransferDirection) {
       storageKey: true,
       size: true,
       commandId: true,
-      device: { select: { deviceId: true } },
+      device: { select: { id: true, deviceId: true } },
     },
   });
   if (!transfer || !tokenMatches(token, transfer.tokenHash) || transfer.direction !== direction) {
     throw new TransferError("Unauthorized", 401);
+  }
+  const access = await checkDeviceHttpAccess(transfer.device.id, address);
+  if (!access.allowed) {
+    const { recordDeviceBlocked } = await import("@/server/modules/devices/ip-observations");
+    // Not awaited: alert delivery must not hold the refused request open.
+    void recordDeviceBlocked({
+      device: access.device,
+      ip: address.ip,
+      channel: "http",
+      reason: access.reason,
+      credentialVerified: true,
+    }).catch((err) => log.error("could not record refused transfer", { error: String(err) }));
+    throw new TransferError(
+      access.reason === "unverified"
+        ? "This device only accepts transfers from listed addresses, and this server cannot verify yours (TRUSTED_PROXIES)"
+        : `Transfers for this device are not allowed from ${address.ip ?? "this address"}`,
+      403,
+    );
   }
   const claimed = await prisma.fileTransfer.updateMany({
     where: {
@@ -426,16 +450,21 @@ async function redeem(id: string, token: string, direction: TransferDirection) {
 }
 
 /** Agent side of a push: hands over the staged file. */
-export async function openStagedForAgent(id: string, token: string) {
-  const transfer = await redeem(id, token, TransferDirection.PUSH);
+export async function openStagedForAgent(id: string, token: string, address: ClientAddress) {
+  const transfer = await redeem(id, token, TransferDirection.PUSH, address);
   const file = storagePath(transfer.storageKey!);
   const { size } = await stat(file);
   return { stream: createReadStream(file), size };
 }
 
 /** Agent side of a pull: stores the uploaded body. */
-export async function receiveFromAgent(id: string, token: string, body: ReadableStream<Uint8Array>) {
-  const transfer = await redeem(id, token, TransferDirection.PULL);
+export async function receiveFromAgent(
+  id: string,
+  token: string,
+  body: ReadableStream<Uint8Array>,
+  address: ClientAddress,
+) {
+  const transfer = await redeem(id, token, TransferDirection.PULL, address);
   try {
     const stored = await storeStream(body, maxTransferBytes());
     await prisma.fileTransfer.update({

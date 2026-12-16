@@ -547,9 +547,8 @@ address as the server sees it.
 - **API tokens** may carry their own allowlist (for example only the CI
   runner). A request must satisfy the token's list *and* the team's.
 - **Enrollment tokens** may be limited to the addresses a new machine enrolls
-  from. Only enrollment is restricted: devices authenticate to the broker with
-  their own credentials and can connect from anywhere afterwards, and file
-  transfers and agent updates are unaffected.
+  from. Only enrollment is restricted; where an enrolled device may connect
+  from afterwards is set separately (next section).
 - **`BLOCKED_IPS`**, a comma-separated list of addresses/CIDRs, is refused at
   sign-in, by the API, at enrollment and on every team-scoped request.
 
@@ -561,6 +560,46 @@ pnpm access:reset <team-slug>    # without an argument, lists restricted teams
 
 The slug is shown under Team → Settings as *Identifier*. The reset is written
 to the team's audit log.
+
+### Where devices may connect from
+
+A device's broker credential (in `/etc/zenstier/config.yaml`) can be bound to
+the addresses the device connects from, so a stolen copy is useless anywhere
+else. Set a **team default** under Team → Settings → *Device source
+addresses*, or a per-device list on the device page (*Network access* tab).
+Both need *Restrict device addresses* (`device:manage_network`, granted to
+Owner and Admin). An empty list means anywhere, which is the default.
+
+- The broker refuses a restricted device connecting from an unlisted address
+  before it even checks the password, and drops a live session as soon as a
+  saved list excludes it. File transfers for the device are refused from other
+  addresses too (that check uses `TRUSTED_PROXIES`, so set it first or the
+  device's transfers are refused). The signed agent binary download is not
+  device-specific and stays open.
+- The address is the one the **broker** sees on the TCP connection. Behind NAT
+  that is the NAT's public address. Each device page shows the last address
+  and a short history; saving a list that excludes it needs a confirmation.
+- Alert rules *Device on a new address* and *Device address refused* notify
+  through the usual webhook/Telegram channels (once per hour per device and
+  address). Changes and refusals are in the audit log.
+
+This needs the broker image from `infra/mosquitto/Dockerfile`, which adds the
+`zenstier-ip-policy` plugin to the stock Mosquitto image; `bootstrap.sh` and
+`docker compose up -d --build` build it. `mosquitto.conf` must load it
+**before** the dynamic-security plugin, and its `plugin_opt_exempt_usernames`
+must list your `MQTT_BACKEND_USERNAME`, `MQTT_PROVISIONER_USERNAME` and
+`MQTT_ADMIN_USERNAME` if you changed them from the defaults. `pnpm
+deviceip:verify` checks the whole path.
+
+The broker must see real client addresses. Docker's published ports keep them
+for remote clients, but connections from the Docker host itself (and from
+containers on other networks) show the bridge gateway, e.g. `172.17.0.1`. A
+TCP load balancer in front of the broker hides them unless it speaks the PROXY
+protocol and the listener has `enable_proxy_protocol 2`.
+
+**Locked a device out?** Clear or fix its list on the device page; the device
+reconnects on its next retry. The broker itself is never restricted for the
+backend identities.
 
 ### Sign-in lockout and sessions
 
@@ -585,6 +624,10 @@ pnpm install
 pnpm db:migrate            # prisma migrate deploy in production
 pnpm dynsec:seed           # adds broker ACLs introduced by the new version
 ```
+
+If the release changes `infra/mosquitto/` (the broker image or
+`mosquitto.conf`), rebuild and restart the broker before the seed:
+`docker compose up -d --build mosquitto`.
 
 `dynsec:seed` is safe to re-run. It adds any ACL the running broker lacks and
 leaves the rest alone. The interactive terminal, for example, needs the

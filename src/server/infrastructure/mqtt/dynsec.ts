@@ -4,16 +4,16 @@ import { resolve } from "node:path";
 import mqtt, { type MqttClient } from "mqtt";
 import { env } from "@/server/config/env";
 import { logger } from "@/server/infrastructure/logger/logger";
+import { IP_POLICY_CONTROL_TOPIC } from "@/server/infrastructure/mqtt/roles";
 
 const log = logger.child({ module: "dynsec" });
 
-const CONTROL_TOPIC = "$CONTROL/dynamic-security/v1";
-const RESPONSE_TOPIC = "$CONTROL/dynamic-security/v1/response";
+const DYNSEC_TOPIC = "$CONTROL/dynamic-security/v1";
 const REQUEST_TIMEOUT_MS = 5_000;
 
 export type DynsecCommand = Record<string, unknown> & { command: string };
 
-interface DynsecResponse {
+export interface DynsecResponse {
   command: string;
   error?: string;
   data?: unknown;
@@ -34,13 +34,24 @@ export function readCaFile(): Buffer | undefined {
 }
 
 /**
- * Mosquitto dynamic-security control client.
+ * Mosquitto $CONTROL client (dynamic security, and plugins built the same
+ * way such as zenstier-ip-policy).
  *
  * Responses arrive on a single shared topic at QoS 0 and carry NO correlation
  * id — they are matched positionally, in request order. Command batches are
  * therefore serialised behind a promise chain so only one is ever in flight.
+ * Each endpoint has its own connection (and client id), so their queues never
+ * interleave.
  */
-class DynsecClient {
+class ControlClient {
+  private readonly responseTopic: string;
+  constructor(
+    private readonly controlTopic: string,
+    private readonly clientIdPrefix: string,
+  ) {
+    this.responseTopic = `${controlTopic}/response`;
+  }
+
   private client: MqttClient | null = null;
   private connecting: Promise<MqttClient> | null = null;
   private queue: Promise<unknown> = Promise.resolve();
@@ -53,7 +64,7 @@ class DynsecClient {
     this.connecting = new Promise<MqttClient>((resolvePromise, reject) => {
       const ca = readCaFile();
       const client = mqtt.connect(env.MQTT_URL, {
-        clientId: `zenstier-provisioner-${process.pid}`,
+        clientId: `${this.clientIdPrefix}-${process.pid}`,
         username: env.MQTT_PROVISIONER_USERNAME,
         password: env.MQTT_PROVISIONER_PASSWORD,
         protocolVersion: 4,
@@ -64,7 +75,7 @@ class DynsecClient {
       });
 
       client.on("message", (topic, payload) => {
-        if (topic !== RESPONSE_TOPIC) return;
+        if (topic !== this.responseTopic) return;
         try {
           const parsed = JSON.parse(payload.toString()) as {
             responses?: DynsecResponse[];
@@ -81,9 +92,14 @@ class DynsecClient {
       });
 
       client.once("connect", () => {
-        client.subscribe(RESPONSE_TOPIC, { qos: 0 }, (err) => {
+        client.subscribe(this.responseTopic, { qos: 0 }, (err, granted) => {
           if (err) return reject(err);
-          log.info("dynsec control channel ready");
+          if (granted?.some((g) => g.qos === 128)) {
+            // Missing ACL (dynsec:seed not run): every request would time out.
+            client.end(true);
+            return reject(new Error(`broker refused subscription to ${this.responseTopic}; run pnpm dynsec:seed`));
+          }
+          log.info("control channel ready", { topic: this.controlTopic });
           this.client = client;
           resolvePromise(client);
         });
@@ -113,7 +129,7 @@ class DynsecClient {
         };
 
         client.publish(
-          CONTROL_TOPIC,
+          this.controlTopic,
           JSON.stringify({ commands }),
           { qos: 1 },
           (err) => {
@@ -140,12 +156,18 @@ class DynsecClient {
 }
 
 const globalForDynsec = globalThis as unknown as {
-  __zenstierDynsec?: DynsecClient;
+  __zenstierDynsec?: ControlClient;
+  __zenstierIpPolicy?: ControlClient;
 };
 
-export const dynsec: DynsecClient =
-  globalForDynsec.__zenstierDynsec ?? new DynsecClient();
+export const dynsec: ControlClient =
+  globalForDynsec.__zenstierDynsec ?? new ControlClient(DYNSEC_TOPIC, "zenstier-provisioner");
 globalForDynsec.__zenstierDynsec = dynsec;
+
+/** Control channel of the zenstier-ip-policy broker plugin. */
+export const ipPolicyControl: ControlClient =
+  globalForDynsec.__zenstierIpPolicy ?? new ControlClient(IP_POLICY_CONTROL_TOPIC, "zenstier-ippolicy");
+globalForDynsec.__zenstierIpPolicy = ipPolicyControl;
 
 /** Treats "already exists" style errors as success so calls stay idempotent. */
 export function assertDynsecOk(

@@ -14,6 +14,7 @@ export const PERMISSIONS = [
   "device:delete",
   "device:revoke",
   "device:rotate_credential",
+  "device:manage_network",
   "compliance:manage",
   // Execution
   "command:read",
@@ -85,6 +86,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     label: "Rotate credentials",
     description:
       "Replace a device's broker password, for one device or the whole team. The device stays connected through the change.",
+  },
+  {
+    key: "device:manage_network",
+    group: "Devices",
+    label: "Restrict device addresses",
+    description:
+      "Choose which source addresses each device's credential works from, and the team default. A wrong list disconnects the device.",
+    sensitive: true,
   },
   {
     key: "device:delete",

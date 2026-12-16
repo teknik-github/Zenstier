@@ -9,7 +9,11 @@ import "dotenv/config";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import mqtt, { type MqttClient } from "mqtt";
-import { DEVICE_ROLE } from "../src/server/infrastructure/mqtt/roles";
+import {
+  CONNECTION_EVENTS_TOPIC,
+  DEVICE_ROLE,
+  IP_POLICY_CONTROL_TOPIC,
+} from "../src/server/infrastructure/mqtt/roles";
 
 const CONTROL = "$CONTROL/dynamic-security/v1";
 const RESPONSE = "$CONTROL/dynamic-security/v1/response";
@@ -139,6 +143,8 @@ async function main() {
       acls: [
         { acltype: "subscribePattern", topic: "zenstier/#", priority: 0, allow: true },
         { acltype: "publishClientReceive", topic: "zenstier/#", priority: 0, allow: true },
+        { acltype: "subscribePattern", topic: CONNECTION_EVENTS_TOPIC, priority: 0, allow: true },
+        { acltype: "publishClientReceive", topic: CONNECTION_EVENTS_TOPIC, priority: 0, allow: true },
       ],
     },
   ]);
@@ -162,7 +168,7 @@ async function main() {
     clean: true,
     ...(ca ? { ca, rejectUnauthorized: true } : {}),
   });
-  await server.subscribeAsync("zenstier/#", { qos: 1 });
+  await server.subscribeAsync(["zenstier/#", CONNECTION_EVENTS_TOPIC], { qos: 1 });
 
   const a = await deviceClient(A);
 
@@ -180,6 +186,8 @@ async function main() {
   check("subscribe root wildcard #", !(await subscribeAllowed(a, "#")));
   check("subscribe $SYS/#", !(await subscribeAllowed(a, "$SYS/#")));
   check("subscribe dynsec response topic", !(await subscribeAllowed(a, RESPONSE)));
+  check("subscribe broker connection events", !(await subscribeAllowed(a, CONNECTION_EVENTS_TOPIC)));
+  check("subscribe address-policy responses", !(await subscribeAllowed(a, `${IP_POLICY_CONTROL_TOPIC}/response`)));
   check("subscribe ANOTHER device's result topic", !(await subscribeAllowed(a, `zenstier/${B}/result`)));
   check("subscribe ANOTHER device's terminal input", !(await subscribeAllowed(a, `zenstier/${B}/pty/+/in`)));
   check("subscribe wildcard terminal input", !(await subscribeAllowed(a, "zenstier/+/pty/+/in")));
@@ -193,6 +201,7 @@ async function main() {
   check("publish keystrokes to OWN terminal input", !(await publishReaches(server, a, `zenstier/${A}/pty/sess-0001/in`)));
   check("publish keystrokes to ANOTHER device's terminal", !(await publishReaches(server, a, `zenstier/${B}/pty/sess-0001/in`)));
   check("forge ANOTHER device's terminal output", !(await publishReaches(server, a, `zenstier/${B}/pty/sess-0001/out`)));
+  check("forge a broker connection event", !(await publishReaches(server, a, CONNECTION_EVENTS_TOPIC)));
 
   console.log("\nRevocation kills the LIVE session:");
   const wasConnected = a.connected;
