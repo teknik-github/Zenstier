@@ -22,7 +22,7 @@ DOCKER_RUN = docker run --rm \
   -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
   $(GOIMAGE)
 
-.PHONY: all build build-all test vet tidy clean checksums
+.PHONY: all build build-all test vet tidy fmt fmt-check clean checksums
 
 all: build-all checksums
 
@@ -31,6 +31,13 @@ tidy:
 
 vet:
 	$(DOCKER_RUN) go vet ./...
+
+fmt:
+	$(DOCKER_RUN) gofmt -w .
+
+# Fails listing the files that gofmt would change.
+fmt-check:
+	$(DOCKER_RUN) sh -c 'out=$$(gofmt -l .); [ -z "$$out" ] || { echo "$$out"; exit 1; }'
 
 test:
 	$(DOCKER_RUN) go test ./...

@@ -16,9 +16,9 @@ import (
 )
 
 type request struct {
-	Hostname     string          `json:"hostname,omitempty"`
+	Hostname     string           `json:"hostname,omitempty"`
 	OS           *protocol.OSInfo `json:"os,omitempty"`
-	AgentVersion string          `json:"agent_version,omitempty"`
+	AgentVersion string           `json:"agent_version,omitempty"`
 }
 
 type MQTTCreds struct {

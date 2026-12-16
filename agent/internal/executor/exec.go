@@ -99,8 +99,8 @@ func (e *Executor) Run(
 	// The capped writers remain the authoritative capture; the emitters are a
 	// parallel tee so the dashboard can follow a long-running command live.
 	var (
-		outEmit  = newChunkEmitter("stdout", streamChunkBytes, sink)
-		errEmit  = newChunkEmitter("stderr", streamChunkBytes, sink)
+		outEmit   = newChunkEmitter("stdout", streamChunkBytes, sink)
+		errEmit   = newChunkEmitter("stderr", streamChunkBytes, sink)
 		stopFlush = make(chan struct{})
 	)
 	if sink != nil {
@@ -192,15 +192,15 @@ func buildEnv(cmd protocol.Command) []string {
 	}
 
 	env := map[string]string{
-		"PATH":     "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-		"HOME":     home,
-		"USER":     username,
-		"LOGNAME":  username,
-		"SHELL":    shell,
-		"LANG":     "C.UTF-8",
-		"TERM":     "dumb",
+		"PATH":    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"HOME":    home,
+		"USER":    username,
+		"LOGNAME": username,
+		"SHELL":   shell,
+		"LANG":    "C.UTF-8",
+		"TERM":    "dumb",
 		// Stops apt hanging on an interactive config prompt.
-		"DEBIAN_FRONTEND":    "noninteractive",
+		"DEBIAN_FRONTEND":     "noninteractive",
 		"ZENSTIER_COMMAND_ID": cmd.ID,
 	}
 

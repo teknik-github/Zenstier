@@ -231,10 +231,10 @@ func (c *Client) Heartbeat() {
 		Metrics: &protocol.Metrics{
 			CPUPercent: sample.CPUPercent,
 			MemTotalKB: sample.MemTotalKB, MemUsedKB: sample.MemUsedKB,
-			MemPercent: sample.MemPercent,
+			MemPercent:  sample.MemPercent,
 			DiskTotalKB: sample.DiskTotalKB, DiskUsedKB: sample.DiskUsedKB,
 			DiskPercent: sample.DiskPercent,
-			Load1: sample.Load1, Load5: sample.Load5, Load15: sample.Load15,
+			Load1:       sample.Load1, Load5: sample.Load5, Load15: sample.Load15,
 			UptimeSec: sample.UptimeSec, Processes: sample.Processes,
 		},
 	})

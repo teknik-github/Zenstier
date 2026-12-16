@@ -26,7 +26,7 @@ pnpm user:create             # create an account (public sign-up is closed by de
 
 pnpm agent:build             # Go agent, cross-compiled in a golang container -> agent/dist/
 pnpm agent:release keygen|sign  # ed25519 release signing for agent self-update (see INSTALL.md)
-make -C agent test           # Go tests (also vet, tidy), all run in Docker; no host Go needed
+make -C agent test           # Go tests (also vet, tidy, fmt, fmt-check), all run in Docker; no host Go needed
 ```
 
 **Tests.** There is no JS test runner. Verification is done by scripts that run against the live stack (infra up, `.env` present):
