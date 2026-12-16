@@ -112,6 +112,9 @@ const ACTION_LABELS: Record<string, string> = {
   USER_ACCOUNT_LOCKED: "Account locked after failed sign-ins",
   USER_ACCOUNT_UNLOCKED: "Account unlocked",
   USER_SESSIONS_REVOKED: "Signed out of all sessions",
+  DEVICE_CREDENTIAL_ROTATION_REQUESTED: "Credential rotation requested",
+  DEVICE_CREDENTIAL_ROTATED: "Credential rotated",
+  DEVICE_CREDENTIAL_ROTATION_FAILED: "Credential rotation failed",
 };
 
 const IP_DENY_REASONS: Record<string, string> = {
@@ -338,6 +341,12 @@ export function auditDetail(entry: AuditEntryLike): string {
         .join(" · ");
     }
     case "TEAM_SETTINGS_UPDATED": {
+      if (m.credentialRotationDays && typeof m.credentialRotationDays === "object") {
+        const to = (m.credentialRotationDays as Record<string, unknown>).to;
+        return typeof to === "number"
+          ? `automatic credential rotation every ${to} day${to === 1 ? "" : "s"}`
+          : "automatic credential rotation off";
+      }
       const change = policyChange(m);
       const approved = typeof m.approvalRequestId === "string" ? " · approved" : "";
       return change ? `${change}${approved}` : (str(m.name) ?? "the team");
@@ -381,6 +390,21 @@ export function auditDetail(entry: AuditEntryLike): string {
 
     case "USER_SESSIONS_REVOKED":
       return "every browser signed out";
+
+    case "DEVICE_CREDENTIAL_ROTATION_REQUESTED":
+      if (m.all === true) {
+        const n = typeof m.count === "number" ? m.count : 0;
+        return `all devices (${n})`;
+      }
+      return str(m.name) ?? str(m.deviceId) ?? "a device";
+
+    case "DEVICE_CREDENTIAL_ROTATED":
+    case "DEVICE_CREDENTIAL_ROTATION_FAILED": {
+      const device = str(m.deviceId) ?? "a device";
+      const how = m.automatic === true ? " (automatic)" : "";
+      const error = entry.action === "DEVICE_CREDENTIAL_ROTATION_FAILED" ? str(m.error) : null;
+      return `${device}${how}${error ? `: ${error}` : ""}`;
+    }
 
     case "TEAM_CREATED":
     case "TEAM_DELETED":

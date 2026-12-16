@@ -145,6 +145,8 @@ type Command struct {
 	Transfer   *Transfer         `json:"transfer,omitempty"`  // for type=file_get|file_put
 	Update     *AgentUpdate      `json:"update,omitempty"`    // for type=update_agent
 	Pty        *PtyOpen          `json:"pty,omitempty"`       // for type=pty_open
+	// For type=rotate_credential.
+	Credential *Credential `json:"credential,omitempty"`
 }
 
 // Validate applies the checks that must pass before a command is queued.
@@ -175,6 +177,10 @@ func (c *Command) Validate() error {
 	case TypePtyOpen:
 		if c.Pty == nil || c.Pty.SessionID == "" {
 			return fmt.Errorf("pty_open requires pty.session_id")
+		}
+	case TypeRotateCredential:
+		if c.Credential == nil || c.Credential.Password == "" {
+			return fmt.Errorf("rotate_credential requires credential.password")
 		}
 	case TypeUpdateGroups, TypePing, TypeCollectFacts:
 	default:
@@ -427,4 +433,27 @@ type Status struct {
 	TS           time.Time `json:"ts"`
 	OS           *OSInfo   `json:"os,omitempty"`
 	Metrics      *Metrics  `json:"metrics,omitempty"`
+	// Rotation id of the password this connection authenticated with; only
+	// on the on-connect "online". See TypeRotateCredential.
+	CredentialID string `json:"credential_id,omitempty"`
+}
+
+// ── Credential rotation ─────────────────────────────────────────────────────
+
+// TypeRotateCredential delivers a new broker password. The agent persists it
+// as pending next to the current one and acknowledges with a completed
+// result; only then does the server set it at the broker, which drops the
+// session. The agent falls back to the old password until the new one has
+// worked once, and reports its id as Status.CredentialID on that connect.
+// The command id is the rotation id.
+const TypeRotateCredential = "rotate_credential"
+
+// ErrCredentialFailed: the new password could not be persisted. The server
+// leaves the broker unchanged.
+const ErrCredentialFailed = "credential_failed"
+
+// Credential is the payload of rotate_credential. Password must never be
+// logged or echoed in a result.
+type Credential struct {
+	Password string `json:"password"`
 }

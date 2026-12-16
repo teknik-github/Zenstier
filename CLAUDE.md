@@ -38,6 +38,7 @@ pnpm ssrf:verify       # webhook URL guard
 pnpm approvals:verify  # four-eyes gate, self-approval, expiry, role allowlists
 pnpm access:verify     # IP allow/blocklists, token AND team lists, lockout, spoofed XFF
 pnpm access:reset <team-slug>   # break-glass: clear a team's IP lists
+pnpm rotation:verify   # credential rotation: lock-out safety, old agents, no-ack, bystanders
 pnpm dynsec:reconcile  # broker/DB drift (--fix removes orphaned credentials)
 node --experimental-strip-types src/server/modules/auth/totp.test.mjs   # RFC 6238 vectors
 node --experimental-strip-types src/lib/scripts.test.mjs                # saved-script quoting/wrapper, runs real sh/bash
@@ -98,6 +99,8 @@ The MQTT contract is defined twice: `src/lib/protocol.ts` (zod) and `agent/inter
 ### Broker security (Mosquitto Dynamic Security)
 
 Each device has its own credential. ACLs use `%u` substitution, so a device can only read its own `command` topic and write its own `result`/`status` topics. There are two backend identities: `zenstier-server` (data plane, cannot mint credentials) and `zenstier-provisioner` (control plane, cannot read results). See `infrastructure/mqtt/roles.ts` and `dynsec.ts`. Revocation goes through `deleteClient`, which also kills the live session. Broadcast groups get their own dynsec role and group with receive-only access, and the worker re-pushes `update_groups` every time a device comes online.
+
+Credential rotation (`modules/devices/credential-rotation.ts`, agent `internal/creds`) must never lock a device out, so the broker changes last. The worker generates the password, keeps it only in memory, and sends `rotate_credential` (id prefix `cred-`, no history row). The agent persists it as pending beside the current one before answering `completed`; only then does the worker call `setClientPassword`, which kills the live session. The agent tries each candidate on an auth refusal and promotes the first that works, then reports its id as `credential_id` in the on-connect status, which completes the rotation (state on `Device.credentialRotation*`). No ack (old agent, offline, worker restart) means FAILED with the broker untouched. Web actions only mark devices REQUESTED, since only the worker receives the ack. It bypasses `dispatchCommand` and the approval gate on purpose (nothing runs on the host); `device:rotate_credential` gates it. The password must never reach the DB, logs, audit, Redis or SSE. Run `pnpm rotation:verify` after touching either side.
 
 ### AI console
 

@@ -66,6 +66,8 @@ export const commandTypeSchema = z.enum([
   "update_agent",
   /** Start an interactive terminal; I/O then uses the pty topics. */
   "pty_open",
+  /** Stage a new broker password. See "Credential rotation" below. */
+  "rotate_credential",
 ]);
 
 /**
@@ -147,6 +149,8 @@ export const commandPayloadSchema = z.object({
   update: agentUpdateSpecSchema.optional(),
   /** Present only for type = "pty_open". */
   pty: ptyOpenSchema.optional(),
+  /** Present only for type = "rotate_credential". Never log this payload. */
+  credential: z.lazy(() => credentialRotationSchema).optional(),
 });
 
 export type CommandPayload = z.infer<typeof commandPayloadSchema>;
@@ -176,6 +180,8 @@ export const resultErrorCodeSchema = z.enum([
   "internal",
   "transfer_failed",
   "update_refused",
+  /** rotate_credential: the agent could not persist the new password. */
+  "credential_failed",
 ]);
 
 /**
@@ -410,9 +416,28 @@ export const statusPayloadSchema = z.object({
   ts: z.string().optional(),
   os: osInfoSchema.optional(),
   metrics: metricsSchema.optional(),
+  /** Rotation id of the password this connection used (on-connect only). */
+  credential_id: z.string().max(64).optional(),
 });
 
 export type StatusPayload = z.infer<typeof statusPayloadSchema>;
+
+// ── Credential rotation ─────────────────────────────────────────────────────
+//
+// rotate_credential delivers a new broker password over the device's own
+// command topic. The agent persists it as pending beside the current one and
+// answers `completed`; only then does the server set it at the broker, which
+// drops the session. The agent falls back to the old password until the new
+// one has worked once, and reports the rotation id as `credential_id` in the
+// on-connect status. An agent that predates the type answers `rejected`, and
+// the broker is left alone. See src/server/modules/devices/credential-rotation.ts.
+
+/** System command with no history row; the id is the rotation id. */
+export const CREDENTIAL_ID_PREFIX = "cred-";
+
+export const credentialRotationSchema = z.object({
+  password: z.string().min(32).max(256),
+});
 
 // ── Browser-facing SSE events ───────────────────────────────────────────────
 
