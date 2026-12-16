@@ -15,6 +15,7 @@ export const PERMISSIONS = [
   "device:revoke",
   "device:rotate_credential",
   "device:manage_integrity",
+  "device:manage_network",
   "compliance:manage",
   // Execution
   "command:read",
@@ -93,6 +94,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     label: "Accept agent integrity changes",
     description:
       "Accept a device's current agent binary, unit files and configuration as its new baseline, clearing a tamper suspicion. Seeing the state only needs View devices.",
+    sensitive: true,
+  },
+  {
+    key: "device:manage_network",
+    group: "Devices",
+    label: "Restrict device addresses",
+    description:
+      "Choose which source addresses each device's credential works from, and the team default. A wrong list disconnects the device.",
     sensitive: true,
   },
   {

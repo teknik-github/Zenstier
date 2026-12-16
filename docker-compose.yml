@@ -35,7 +35,10 @@ services:
     networks: [zenstier]
 
   mosquitto:
-    image: eclipse-mosquitto:2.1.2-alpine
+    # eclipse-mosquitto:2.1.2-alpine plus the zenstier-ip-policy plugin, which
+    # mosquitto.conf loads (a stock image would refuse to start with it).
+    build: ./infra/mosquitto
+    image: zenstier-mosquitto:2.1.2-ippolicy1
     container_name: zenstier-mosquitto
     restart: unless-stopped
     environment:

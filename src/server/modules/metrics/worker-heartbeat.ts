@@ -30,6 +30,7 @@ export const WORKER_TIMERS = [
   "file_pruner",
   "rollouts",
   "credential_rotation",
+  "ip_policy_sync",
 ] as const;
 export type WorkerTimer = (typeof WORKER_TIMERS)[number];
 

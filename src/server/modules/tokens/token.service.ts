@@ -250,6 +250,27 @@ export async function consumeEnrollmentToken(
     }
   }
 
+  // A team default address list must be in force at the broker before the
+  // credential is enabled, or the device would be unrestricted until the
+  // next sync. Checked before the secret is taken, so a retry can succeed.
+  const { applyDevicePolicies, effectiveCidrs } = await import(
+    "@/server/modules/devices/ip-policy"
+  );
+  const team = await prisma.team.findUniqueOrThrow({
+    where: { id: token.teamId },
+    select: { deviceAllowedCidrs: true },
+  });
+  if (effectiveCidrs(token.device, team).length > 0) {
+    const pushed = await applyDevicePolicies([token.device.id]);
+    if (!pushed.applied) {
+      throw new EnrollmentError(
+        "The device's address restriction could not be applied at the broker; try again shortly",
+        "ip_policy_unavailable",
+        503,
+      );
+    }
+  }
+
   const mqttPassword = await takePendingSecret(token.id);
   if (!mqttPassword) {
     throw new EnrollmentError(

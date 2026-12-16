@@ -58,7 +58,8 @@ export function IpAccessSettings({
             an empty allowlist any address may connect. Everyone is covered,
             Owners included; if a list ever locks everyone out, a server
             administrator can clear it with <code>pnpm access:reset</code>.
-            Devices are not affected.
+            Devices have their own source-address lists, set per device and
+            as a team default below.
           </p>
           <p className="text-sm">
             Your address as the server sees it:{" "}

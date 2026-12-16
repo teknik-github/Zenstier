@@ -25,6 +25,8 @@ import { deviceIdFromTopic, ptyTopic, topics } from "@/lib/protocol";
 import { REAPER_TIMEOUT_ERROR } from "@/lib/command-status";
 import { publish, deviceChannel } from "@/server/infrastructure/events/bus";
 import { handleResult, handleStatus, STALE_AFTER_MS } from "./handlers";
+import { CONNECTION_EVENTS_TOPIC } from "@/server/infrastructure/mqtt/roles";
+import { parseConnectionEvent } from "@/lib/broker-connection-event";
 import {
   handlePtyOutput,
   reapTerminals,
@@ -54,6 +56,12 @@ const COMPLIANCE_INTERVAL_MS = 10 * 60_000;
 const ROLLOUT_INTERVAL_MS = 15_000;
 /** Broker credential rotation: dispatch, acknowledgement timeouts, interval. */
 const CREDENTIAL_ROTATION_INTERVAL_MS = 5_000;
+/**
+ * Device address policies: the broker plugin's set against the database.
+ * Also run on every broker (re)connect, which is when a restarted broker
+ * with a lost state file needs it.
+ */
+const IP_POLICY_SYNC_INTERVAL_MS = 5 * 60_000;
 
 let graceUntil = 0;
 let client: MqttClient | null = null;
@@ -84,6 +92,19 @@ async function onMessage(topic: string, payload: Buffer) {
         graceUntil = Date.now() + GRACE_WINDOW_MS;
         log.warn("broker restart detected, entering grace window", { seconds });
       }
+      return;
+    }
+
+    if (topic === CONNECTION_EVENTS_TOPIC) {
+      const event = parseConnectionEvent(payload);
+      if (!event) {
+        log.warn("unparseable broker connection event");
+        return;
+      }
+      const { handleConnectionEvent } = await import(
+        "@/server/modules/devices/ip-observations"
+      );
+      await handleConnectionEvent(event);
       return;
     }
 
@@ -214,7 +235,7 @@ async function main() {
     // Retained status messages arrive immediately, giving a full fleet
     // snapshot with no polling.
     client!.subscribe(
-      [topics.allResults, topics.allStatus, topics.allPtyOut, SYS_UPTIME],
+      [topics.allResults, topics.allStatus, topics.allPtyOut, SYS_UPTIME, CONNECTION_EVENTS_TOPIC],
       { qos: 1 },
       (err, granted) => {
         if (err) return log.error("subscribe failed", { error: String(err) });
@@ -227,6 +248,19 @@ async function main() {
         log.info("worker subscribed", {
           topics: (granted ?? []).map((g) => g.topic),
         });
+        // After the subscription, so a device connecting meanwhile is caught
+        // by one or the other.
+        void runIpPolicySync()
+          .then(async () => {
+            const { backfillLiveConnections } = await import(
+              "@/server/modules/devices/ip-observations"
+            );
+            const n = await backfillLiveConnections();
+            if (n) log.info("recorded addresses of already-connected devices", { count: n });
+          })
+          .catch((err) =>
+            log.error("device address policy sync failed", { error: String(err) }),
+          );
       },
     );
   });
@@ -237,6 +271,18 @@ async function main() {
   client.on("reconnect", () => log.info("worker reconnecting"));
 
   const stopHeartbeat = startWorkerHeartbeat(() => client?.connected ?? false);
+
+  const runIpPolicySync = timed("ip_policy_sync", async () => {
+    const { syncBrokerPolicies } = await import(
+      "@/server/modules/devices/ip-policy"
+    );
+    await syncBrokerPolicies();
+  });
+  const ipPolicySync = setInterval(() => {
+    void runIpPolicySync().catch((err) =>
+      log.error("device address policy sync failed", { error: String(err) }),
+    );
+  }, IP_POLICY_SYNC_INTERVAL_MS);
 
   const runReap = timed("reaper", reap);
   const reaper = setInterval(() => void runReap().catch((err) =>
@@ -339,6 +385,7 @@ async function main() {
     stopHeartbeat();
     clearInterval(rollouts);
     clearInterval(credentialRotation);
+    clearInterval(ipPolicySync);
     try {
       await client?.endAsync();
       await prisma.$disconnect();

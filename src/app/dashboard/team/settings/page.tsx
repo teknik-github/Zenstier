@@ -9,6 +9,8 @@ import { IpAccessSettings } from "@/components/teams/ip-access-settings";
 import { CredentialRotationSettings } from "@/components/teams/credential-rotation-settings";
 import { credentialRotationSummary } from "@/server/modules/devices/credential-rotation";
 import { getTeamIpPolicy } from "@/server/modules/access/team-ip-policy.service";
+import { DeviceIpDefaultSettings } from "@/components/teams/device-ip-default-settings";
+import { brokerPolicyStatus } from "@/server/modules/devices/ip-policy";
 import {
   canVerifyClientAddress,
   requestClientAddress,
@@ -17,6 +19,7 @@ import {
 export default async function TeamSettingsPage() {
   const ctx = await requirePermissionPage("team:read");
   const canManageSettings = ctx.can("team:manage_settings");
+  const canManageNetwork = ctx.can("device:manage_network");
 
   const [
     deviceCount,
@@ -28,6 +31,7 @@ export default async function TeamSettingsPage() {
     address,
     rotationTeam,
     rotationSummary,
+    deviceNetwork,
   ] = await Promise.all([
     prisma.device.count({ where: { teamId: ctx.team.id } }),
     prisma.teamMember.count({ where: { teamId: ctx.team.id } }),
@@ -48,6 +52,29 @@ export default async function TeamSettingsPage() {
       select: { credentialRotationDays: true },
     }),
     credentialRotationSummary(ctx.team.id),
+    // Like the member IP lists, device address ranges are only shown to
+    // those who may change them.
+    canManageNetwork
+      ? (async () => {
+          const [team, inheriting, ownLists, status] = await Promise.all([
+            prisma.team.findUniqueOrThrow({
+              where: { id: ctx.team.id },
+              select: { deviceAllowedCidrs: true },
+            }),
+            prisma.device.count({ where: { teamId: ctx.team.id, ipPolicyInherit: true } }),
+            prisma.device.count({
+              where: { teamId: ctx.team.id, ipPolicyInherit: false, NOT: { allowedCidrs: { isEmpty: true } } },
+            }),
+            brokerPolicyStatus(),
+          ]);
+          return {
+            allowlist: team.deviceAllowedCidrs,
+            inheriting,
+            restricted: ownLists + (team.deviceAllowedCidrs.length ? inheriting : 0),
+            brokerProblem: status && !status.ok ? (status.error ?? "unknown error") : (status?.loadError ?? null),
+          };
+        })()
+      : null,
   ]);
 
   return (
@@ -73,6 +100,15 @@ export default async function TeamSettingsPage() {
             currentIp={address.ip}
             canVerify={canVerifyClientAddress()}
             canManage={canManageSettings}
+          />
+        )}
+        {deviceNetwork && (
+          <DeviceIpDefaultSettings
+            allowlist={deviceNetwork.allowlist}
+            inheriting={deviceNetwork.inheriting}
+            restricted={deviceNetwork.restricted}
+            canManage={canManageNetwork}
+            brokerProblem={deviceNetwork.brokerProblem}
           />
         )}
         <CredentialRotationSettings

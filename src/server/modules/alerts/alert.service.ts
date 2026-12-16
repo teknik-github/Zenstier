@@ -13,6 +13,7 @@ import {
 } from "@/server/infrastructure/net/safe-fetch";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
+import { consumeRateLimit } from "@/server/infrastructure/ratelimit/ratelimit";
 import { failingChecksByDevice } from "@/server/modules/compliance/compliance.service";
 import { integrityByDevice } from "@/server/modules/devices/integrity.service";
 import { SEVERITY_LABELS, COMPLIANCE_SEVERITIES } from "@/lib/compliance";
@@ -33,7 +34,19 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   OFFLINE: "Device offline",
   COMPLIANCE: "Compliance violation",
   TAMPER: "Agent tamper suspected",
+  NEW_DEVICE_IP: "Device connected from a new address",
+  DEVICE_IP_BLOCKED: "Device connection refused by address",
 };
+
+/**
+ * Rules on events rather than on a measured value: they fire when the event
+ * happens (see fireDeviceEventAlert), never resolve, and ignore threshold and
+ * forMinutes. The periodic evaluation skips them.
+ */
+export const EVENT_METRICS: readonly AlertMetric[] = [
+  AlertMetric.NEW_DEVICE_IP,
+  AlertMetric.DEVICE_IP_BLOCKED,
+];
 
 export function listRules(teamId: string) {
   return prisma.alertRule.findMany({
@@ -68,7 +81,11 @@ export async function createRule(
     if (![1, 2, 3].includes(input.threshold)) {
       throw new AlertError("Choose a minimum severity");
     }
-  } else if (input.metric !== AlertMetric.OFFLINE && input.metric !== AlertMetric.TAMPER) {
+  } else if (
+    input.metric !== AlertMetric.OFFLINE &&
+    input.metric !== AlertMetric.TAMPER &&
+    !EVENT_METRICS.includes(input.metric)
+  ) {
     if (input.threshold <= 0 || input.threshold > 100) {
       throw new AlertError("Threshold must be between 1 and 100 percent");
     }
@@ -331,6 +348,64 @@ export async function sendTestNotification(
   return result;
 }
 
+// ── Event alerts ────────────────────────────────────────────────────────────
+
+/** One notification per rule, device and key (the address) in this window. */
+const EVENT_ALERT_WINDOW_MS = 60 * 60_000;
+
+/**
+ * Fires every enabled rule of an event metric in the team, at most once per
+ * rule, device and dedupe key per hour, so a device flapping between two
+ * networks or a script hammering the broker pages once. Fails quiet when
+ * Redis is down (the rate limiter answers "wait"): a missed notification is
+ * better than a flood. Returns how many rules fired.
+ */
+export async function fireDeviceEventAlert(input: {
+  teamId: string;
+  metric: AlertMetric;
+  device: { id: string; name: string };
+  /** Sentence after the rule name, e.g. "web-01 connected from 198.51.100.7". */
+  detail: string;
+  dedupeKey: string;
+  metadata?: Record<string, string | number | boolean | null>;
+  at?: Date;
+}): Promise<number> {
+  const rules = await prisma.alertRule.findMany({
+    where: { teamId: input.teamId, metric: input.metric, enabled: true },
+  });
+  const now = input.at ?? new Date();
+  let fired = 0;
+  for (const rule of rules) {
+    const key = `alert:event:${rule.id}:${input.device.id}:${input.dedupeKey}`;
+    if ((await consumeRateLimit(key, 1, EVENT_ALERT_WINDOW_MS)) > 0) continue;
+    fired++;
+    log.warn("event alert fired", { rule: rule.name, device: input.device.name, metric: rule.metric });
+    await prisma.auditLog.create({
+      data: {
+        userId: rule.userId,
+        teamId: rule.teamId,
+        action: AuditAction.ALERT_FIRED,
+        targetType: "alert_rule",
+        targetId: rule.id,
+        metadata: {
+          name: rule.name,
+          device: input.device.name,
+          metric: rule.metric,
+          detail: input.detail,
+          ...input.metadata,
+        },
+      },
+    });
+    await notify(
+      rule,
+      { deviceId: input.device.id, deviceName: input.device.name, value: 1, breached: true, detail: input.detail },
+      "firing",
+      now,
+    );
+  }
+  return fired;
+}
+
 // ── Evaluation ──────────────────────────────────────────────────────────────
 
 interface Reading {
@@ -350,7 +425,9 @@ interface Reading {
  * continuously, and resolves as soon as it stops.
  */
 export async function evaluateAlerts(now: Date = new Date()): Promise<number> {
-  const rules = await prisma.alertRule.findMany({ where: { enabled: true } });
+  const rules = await prisma.alertRule.findMany({
+    where: { enabled: true, metric: { notIn: [...EVENT_METRICS] } },
+  });
   let fired = 0;
 
   for (const rule of rules) {
@@ -553,7 +630,10 @@ async function notify(
       : rule.metric === AlertMetric.OFFLINE
         ? `✅ ${reading.deviceName} is back online (${rule.name})`
         : `✅ ${rule.name} resolved on ${reading.deviceName} (${Math.round(reading.value)}${unit})`;
-  if (rule.metric === AlertMetric.COMPLIANCE) {
+  if (EVENT_METRICS.includes(rule.metric)) {
+    const icon = rule.metric === AlertMetric.DEVICE_IP_BLOCKED ? "🔴" : "🟠";
+    summary = `${icon} ${rule.name}: ${reading.detail ?? reading.deviceName}`;
+  } else if (rule.metric === AlertMetric.COMPLIANCE) {
     const severity =
       SEVERITY_LABELS[COMPLIANCE_SEVERITIES[rule.threshold - 1] ?? "INFO"].toLowerCase();
     const n = Math.round(reading.value);

@@ -400,6 +400,7 @@ it.
 |---|---|
 | Per-device broker credentials, `%u`-scoped ACLs | Mosquitto dynamic security |
 | Revocation kills the live TCP session | `deleteClient` + kicklist |
+| Device credentials bound to source addresses (optional) | `zenstier-ip-policy` broker plugin |
 | Team-scoped queries (no cross-tenant reads) | every service and page |
 | Permission check inside every Server Action | `requirePermission()` |
 | Rank-based authority for role/member changes | `team.service.ts` |

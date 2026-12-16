@@ -1,0 +1,5 @@
+# Only the plugin source goes into the build context; certs/ holds the
+# broker private key.
+*
+!Dockerfile
+!ip-policy/

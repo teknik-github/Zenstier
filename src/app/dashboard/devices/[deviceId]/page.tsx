@@ -27,6 +27,11 @@ import { listDeviceRollbacks } from "@/server/modules/devices/agent-rollback.ser
 import { UpdateRollbacks } from "@/components/updates/update-rollbacks";
 import { IntegrityPanel } from "@/components/devices/integrity-panel";
 import { getIntegrityView } from "@/server/modules/devices/integrity.service";
+import { DeviceNetworkAccess } from "@/components/devices/device-network-access";
+import { listDeviceIpHistory } from "@/server/modules/devices/ip-observations";
+import { brokerPolicyStatus, effectiveCidrs } from "@/server/modules/devices/ip-policy";
+import { canVerifyClientAddress } from "@/server/infrastructure/net/client-ip";
+import { ipMatchesAny } from "@/lib/ip";
 
 export default async function DeviceDetailPage({
   params,
@@ -44,7 +49,11 @@ export default async function DeviceDetailPage({
   // page does not confirm that it exists.
   const device = await prisma.device.findFirst({
     where: { teamId: ctx.team.id, deviceId },
-    include: { facts: true, tokens: { select: { status: true } } },
+    include: {
+      facts: true,
+      tokens: { select: { status: true } },
+      team: { select: { deviceAllowedCidrs: true } },
+    },
   });
   if (!device) notFound();
 
@@ -80,6 +89,11 @@ export default async function DeviceDetailPage({
         acknowledgedAt: integrityView.acknowledgedAt?.toLocaleString() ?? null,
       }
     : null;
+  const effectiveAllowlist = effectiveCidrs(device, device.team);
+  const [ipHistory, ipBroker] = await Promise.all([
+    listDeviceIpHistory(device.id),
+    brokerPolicyStatus(),
+  ]);
 
   const rotation = device.credentialRotationState;
   const rotationInFlight = isRotationInFlight(rotation, device.credentialRotationUpdatedAt);
@@ -288,7 +302,8 @@ export default async function DeviceDetailPage({
           (tabParam === "terminal" && canTerminal) ||
           (tabParam === "files" && canTransfer) ||
           tabParam === "compliance" ||
-          tabParam === "firewall"
+          tabParam === "firewall" ||
+          tabParam === "network"
             ? tabParam
             : "inventory"
         }
@@ -299,6 +314,7 @@ export default async function DeviceDetailPage({
             Compliance{failingChecks > 0 ? ` (${failingChecks} failing)` : ""}
           </TabsTrigger>
           <TabsTrigger value="firewall">Firewall</TabsTrigger>
+          <TabsTrigger value="network">Network access</TabsTrigger>
           {canTerminal && <TabsTrigger value="terminal">Terminal</TabsTrigger>}
           {canTransfer && <TabsTrigger value="files">Files</TabsTrigger>}
         </TabsList>
@@ -335,6 +351,40 @@ export default async function DeviceDetailPage({
                 fail2ban={fail2banFrom(f?.fail2ban)}
                 sshPort={sshListener?.port ?? 22}
                 collectedAt={f?.collectedAt?.toISOString() ?? null}
+              />
+            </CardContent>
+          </Card>
+        </TabsContent>
+        <TabsContent value="network">
+          <Card>
+            <CardContent className="pt-6">
+              <DeviceNetworkAccess
+                deviceId={device.deviceId}
+                deviceName={device.name}
+                observedIp={device.lastBrokerIp}
+                observedAt={device.lastBrokerIpAt?.toLocaleString() ?? null}
+                history={ipHistory.map((h) => ({
+                  ip: h.ip,
+                  firstSeenAt: h.firstSeenAt.toLocaleString(),
+                  lastConnectedAt: h.lastConnectedAt?.toLocaleString() ?? null,
+                  connectCount: h.connectCount,
+                  lastBlockedAt: h.lastBlockedAt?.toLocaleString() ?? null,
+                  blockedCount: h.blockedCount,
+                  allowed: effectiveAllowlist.length === 0 || ipMatchesAny(h.ip, effectiveAllowlist),
+                }))}
+                inherit={device.ipPolicyInherit}
+                allowlist={device.allowedCidrs}
+                teamDefault={device.team.deviceAllowedCidrs}
+                canManage={ctx.can("device:manage_network")}
+                canVerifyHttp={canVerifyClientAddress()}
+                // Only where it matters: an unrestricted device loses nothing.
+                brokerProblem={
+                  effectiveAllowlist.length === 0
+                    ? null
+                    : ipBroker && !ipBroker.ok
+                      ? (ipBroker.error ?? "unknown error")
+                      : (ipBroker?.loadError ?? null)
+                }
               />
             </CardContent>
           </Card>
