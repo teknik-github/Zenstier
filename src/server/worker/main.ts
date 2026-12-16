@@ -66,6 +66,8 @@ const IP_POLICY_SYNC_INTERVAL_MS = 5 * 60_000;
 const AI_RETENTION_INTERVAL_MS = 60 * 60_000;
 /** Telegram bots: start/stop poll loops, send approval cards. */
 const TELEGRAM_INTERVAL_MS = 5_000;
+/** Alert investigations and scheduled AI tasks; cron granularity is a minute. */
+const AI_AUTOMATION_INTERVAL_MS = 30_000;
 
 let graceUntil = 0;
 let client: MqttClient | null = null;
@@ -395,10 +397,19 @@ async function main() {
     );
   tickTelegram();
   const telegramTimer = setInterval(tickTelegram, TELEGRAM_INTERVAL_MS);
+  // Only claims and launches; runs continue in the background, bounded.
+  const { runAiAutomation } = await import("@/server/modules/ai/automation.driver");
+  const runAutomation = timed("ai_automation", () => runAiAutomation());
+  const aiAutomation = setInterval(() => {
+    void runAutomation().catch((err) =>
+      log.error("ai automation failed", { error: String(err) }),
+    );
+  }, AI_AUTOMATION_INTERVAL_MS);
 
   const shutdown = async (signal: string) => {
     log.info("shutting down", { signal });
     clearInterval(aiRetention);
+    clearInterval(aiAutomation);
     clearInterval(reaper);
     clearInterval(retention);
     clearInterval(filePruner);

@@ -33,6 +33,7 @@ export const WORKER_TIMERS = [
   "ip_policy_sync",
   "ai_retention",
   "telegram_gateway",
+  "ai_automation",
 ] as const;
 export type WorkerTimer = (typeof WORKER_TIMERS)[number];
 

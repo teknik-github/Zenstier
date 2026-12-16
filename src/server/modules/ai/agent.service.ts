@@ -14,7 +14,7 @@ import { MAX_PROPOSALS_PER_TURN, recordProposal, type ProposalView } from "./pro
 import { AiError, callModel } from "./provider";
 import { appendMessages, createSession, findOwnSession, loadHistory, titleFrom } from "./session.service";
 import { effectiveModel, getAiSettings } from "./settings.service";
-import { toolDefinitions } from "./tool-schemas";
+import { toolDefinitions, type ToolName } from "./tool-schemas";
 import { availableTools, describeCall, executeTool, type AgentActor, type ToolContext } from "./tools";
 import { recordUsage, remainingQuota } from "./usage.service";
 
@@ -51,6 +51,10 @@ export interface AgentTurnInput {
   deviceIds?: string[];
   /** "web", "telegram", "alert", ...; recorded on the session and usage. */
   channel?: string;
+  /** Title for a new session; defaults to the start of the message. */
+  title?: string;
+  /** Tools withheld from this turn (neither offered nor callable). */
+  excludeTools?: readonly ToolName[];
   signal?: AbortSignal;
 }
 
@@ -135,7 +139,7 @@ export async function prepareAgentTurn(raw: AgentTurnInput): Promise<PreparedTur
     session = own;
   } else {
     session = await createSession(actor, {
-      title: titleFrom(message),
+      title: input.title?.trim() || titleFrom(message),
       channel: input.channel,
       deviceIds: [],
       model: effectiveModel(settings),
@@ -242,7 +246,8 @@ async function executeTurn(turn: PreparedTurn, emit: (e: AgentEvent) => void): P
   const { sessionId, model } = turn;
   emit({ type: "session", sessionId, title: turn.title, created: turn.created, model });
 
-  const toolNames = env.AI_TOOLS === "off" ? [] : availableTools(actor);
+  const excluded = new Set(turn.input.excludeTools ?? []);
+  const toolNames = env.AI_TOOLS === "off" ? [] : availableTools(actor).filter((n) => !excluded.has(n));
   const toolDefs = toolDefinitions(toolNames);
   const toolsOn = toolDefs.length > 0;
 
@@ -273,7 +278,9 @@ async function executeTurn(turn: PreparedTurn, emit: (e: AgentEvent) => void): P
   const toolCtx: ToolContext = {
     actor,
     sessionId,
+    allowedTools: new Set(toolNames),
     proposalsThisTurn: 0,
+    runbookDraftsThisTurn: 0,
     onProposal: (p) => {
       proposals.push(p);
       emit({ type: "proposal", proposal: p });

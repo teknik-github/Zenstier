@@ -92,6 +92,14 @@ const envSchema = z.object({
     z.coerce.number().min(0).optional(),
   ),
   AI_PRICE_OUTPUT_PER_MTOK: z.coerce.number().min(0).default(0),
+  /**
+   * Unattended AI runs (alert investigations, scheduled AI tasks): at most
+   * AI_AUTOMATION_CONCURRENCY at once in the worker, and an alert
+   * investigation at most once per device and once per rule per
+   * AI_INVESTIGATION_COOLDOWN_MIN.
+   */
+  AI_AUTOMATION_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(2),
+  AI_INVESTIGATION_COOLDOWN_MIN: z.coerce.number().int().min(1).max(1440).default(30),
 
   /**
    * Public sign-up. Off by default: this tool executes root commands, so an

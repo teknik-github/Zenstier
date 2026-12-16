@@ -21,8 +21,9 @@ import {
   toggleRuleAction,
   type AlertActionState,
 } from "@/app/_actions/alerts";
+import { setRuleInvestigationAction } from "@/app/_actions/ai-automation";
 import { useFormStatus } from "react-dom";
-import { BellIcon, BellOffIcon, TriangleAlertIcon } from "lucide-react";
+import { BellIcon, BellOffIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
 
 export interface FiringDevice {
   name: string;
@@ -38,6 +39,9 @@ export interface RuleRow {
   forMinutes: number;
   enabled: boolean;
   webhookUrl: string | null;
+  aiInvestigate: boolean;
+  /** Whose permissions the investigation uses (who turned it on). */
+  aiRunAs: string | null;
   firing: FiringDevice[];
 }
 
@@ -86,6 +90,7 @@ export function AlertManager({
   telegramConfigured,
   canManage,
   canManageSettings,
+  canAutomate,
 }: {
   rules: RuleRow[];
   teamWebhook: string | null;
@@ -93,6 +98,8 @@ export function AlertManager({
   telegramConfigured: boolean;
   canManage: boolean;
   canManageSettings: boolean;
+  /** May turn AI investigation on (ai:automate + ai:use). */
+  canAutomate: boolean;
 }) {
   const [createState, createFormAction] = React.useActionState<
     AlertActionState,
@@ -380,6 +387,11 @@ export function AlertManager({
                     {` for ${rule.forMinutes}m`}
                   </Badge>
                   {!rule.enabled && <Badge variant="secondary">disabled</Badge>}
+                  {rule.aiInvestigate && (
+                    <Badge variant="secondary" title={rule.aiRunAs ? `Runs as ${rule.aiRunAs}` : undefined}>
+                      <SparklesIcon className="size-3" /> AI investigates
+                    </Badge>
+                  )}
                   {rule.firing.length > 0 && (
                     <Badge variant="destructive">
                       firing on {rule.firing.length}
@@ -387,6 +399,21 @@ export function AlertManager({
                   )}
                   {canManage && (
                     <div className="ml-auto flex gap-2">
+                      {(rule.aiInvestigate || canAutomate) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={pending}
+                          title={
+                            rule.aiInvestigate
+                              ? "Stop investigating this rule's alerts with AI"
+                              : "When this rule fires, the assistant investigates with your permissions and posts an AI diagnosis to the alert channels. Nothing is run."
+                          }
+                          onClick={() => run(() => setRuleInvestigationAction(rule.id, !rule.aiInvestigate).then((r) => (r.ok ? {} : { error: r.error })))}
+                        >
+                          {rule.aiInvestigate ? "AI off" : "Investigate with AI"}
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="outline"

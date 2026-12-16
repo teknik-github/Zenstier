@@ -256,6 +256,37 @@ member and model.
 Grant the `ai:use` permission under **Team → Roles & permissions**. Owner,
 Admin and Operator receive it by default.
 
+### Alert investigations, scheduled AI tasks, runbooks
+
+These run in the worker (timer `ai_automation`, every 30s) with the same
+read-only agent and limits. Settings (defaults shown):
+
+```bash
+AI_AUTOMATION_CONCURRENCY=2       # unattended runs at once
+AI_INVESTIGATION_COOLDOWN_MIN=30  # per device and per rule
+```
+
+- **Investigate with AI** (Alerts page, per rule): when the rule fires, the
+  assistant investigates once per firing and posts an AI diagnosis as a
+  follow-up on the rule's alert channels, labelled as AI output. It runs with
+  the permissions of the member who turned it on; if that member leaves or
+  loses `ai:use`, the investigation is skipped and the reason shown.
+  Investigations are rate-limited per device and per rule, at most 5 wait per
+  team, and ones that wait over 15 minutes are dropped.
+- **AI tasks** (`/dashboard/ai/tasks`): a prompt on a cron schedule (UTC,
+  missed windows not replayed), run as its creator, results stored and
+  optionally sent to the team channels. A task pauses itself if its creator
+  can no longer use the assistant. Only the creator edits it or runs it now.
+- **Runbooks** (`/dashboard/ai/runbooks`): team procedures the assistant can
+  search and read. It may draft new runbooks or changes; a member with
+  **Manage runbooks** (`ai:manage_runbooks`) accepts, edits or rejects them.
+  Every version records who wrote it and from which AI session.
+
+Unattended runs count against the member's hourly limit and the team quota,
+cannot write memory, and never run a proposed command: proposals wait in the
+AI console for that member to review. Turning these on needs **Automate the
+assistant** (`ai:automate`). Both new permissions go to Owner and Admin.
+
 > Adding a permission to the catalogue does not retroactively grant it to roles
 > that were seeded by an older version. If you add your own permissions later,
 > ship an additive SQL migration the way
@@ -627,7 +658,7 @@ sink id (`sink`).
 | `zenstier_worker_up` | | 1 while the worker's heartbeat is under 45s old |
 | `zenstier_worker_mqtt_connected` | | 1 while the worker is connected to the broker |
 | `zenstier_worker_start_time_seconds` | | Worker process start time |
-| `zenstier_worker_timer_last_run_timestamp_seconds` | `timer` | Last error-free run of `reaper`, `retention`, `scheduler`, `alerts`, `audit_sinks`, `compliance`, `file_pruner`, `rollouts`, `credential_rotation`, `ip_policy_sync`, `ai_retention`, `telegram_gateway` |
+| `zenstier_worker_timer_last_run_timestamp_seconds` | `timer` | Last error-free run of `reaper`, `retention`, `scheduler`, `alerts`, `audit_sinks`, `compliance`, `file_pruner`, `rollouts`, `credential_rotation`, `ip_policy_sync`, `ai_retention`, `telegram_gateway`, `ai_automation` |
 | `zenstier_metrics_scrape_duration_seconds` | | Time the last uncached scrape took |
 
 The worker is a separate process, so it reports through a heartbeat it writes
