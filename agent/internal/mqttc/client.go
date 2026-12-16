@@ -19,6 +19,7 @@ import (
 
 	"github.com/zenstier/agent/internal/buildinfo"
 	"github.com/zenstier/agent/internal/config"
+	"github.com/zenstier/agent/internal/creds"
 	"github.com/zenstier/agent/internal/metrics"
 	"github.com/zenstier/agent/internal/osinfo"
 	"github.com/zenstier/agent/internal/protocol"
@@ -27,6 +28,7 @@ import (
 type Client struct {
 	mqtt      mqtt.Client
 	cfg       *config.Config
+	creds     *creds.Store
 	log       *slog.Logger
 	sessionID string
 	startedAt time.Time
@@ -50,9 +52,11 @@ type Client struct {
 }
 
 // New builds the broker client. onCommand is invoked for every inbound command
-// message and must not block.
+// message and must not block. store supplies the password for each attempt
+// and persists every config change.
 func New(
 	cfg *config.Config,
+	store *creds.Store,
 	onCommand mqtt.MessageHandler,
 	log *slog.Logger,
 ) (*Client, error) {
@@ -74,6 +78,7 @@ func New(
 
 	c := &Client{
 		cfg:       cfg,
+		creds:     store,
 		log:       log,
 		sessionID: randomHex(16),
 		startedAt: time.Now().UTC(),
@@ -96,8 +101,13 @@ func New(
 	opts.AddBroker(fmt.Sprintf("ssl://%s:%d", cfg.MQTT.Host, cfg.MQTT.Port))
 	opts.SetTLSConfig(tlsCfg)
 	opts.SetClientID(cfg.DeviceID)
-	opts.SetUsername(cfg.MQTT.Username)
-	opts.SetPassword(cfg.MQTT.Password)
+	// Asked on every attempt, so a rotated password is picked up on the next
+	// reconnect and a refused one falls back to the previous. See creds.
+	opts.SetCredentialsProvider(store.Credentials)
+	opts.SetConnectionNotificationHandler(store.OnConnectionNotification)
+	// Explicit, so a refused CONNECT is not retried as MQTT 3.1 with the
+	// same password, which would count as two attempts.
+	opts.SetProtocolVersion(4)
 
 	// Retained will, so a dashboard subscribing at any moment sees real state.
 	opts.SetBinaryWill(statusTopic, will, 1, true)
@@ -140,6 +150,15 @@ func New(
 	// Fires on first connect AND every reconnect. With CleanSession the broker
 	// has forgotten our subscriptions, so this is the only place they are set.
 	opts.SetOnConnectHandler(func(client mqtt.Client) {
+		// First, before anything else can fail: the password that worked is
+		// the only one the broker accepts now.
+		if id, err := store.Connected(); id != "" {
+			log.Info("rotated broker credential is now active", "credential_id", id)
+			if err != nil {
+				log.Error("could not persist the active credential", "err", err)
+			}
+		}
+
 		cmdTopic := protocol.CommandTopic(cfg.DeviceID)
 		if t := client.Subscribe(cmdTopic, 1, onCommand); t.Wait() && t.Error() != nil {
 			// Do not announce "online" if we cannot receive commands.
@@ -172,6 +191,7 @@ func New(
 			OS:           osinfo.Cached(),
 			Metrics:      snapshotMetrics(),
 			Rollback:     rollback,
+			CredentialID: store.ActiveID(),
 		})
 		t := client.Publish(statusTopic, 1, true, online)
 		if !t.WaitTimeout(15*time.Second) || t.Error() != nil {
@@ -384,7 +404,7 @@ func (c *Client) currentGroups() []string {
 // UpdateGroups replaces the broadcast subscriptions and persists the change,
 // so a membership edit in the dashboard takes effect without re-enrolling and
 // survives a restart.
-func (c *Client) UpdateGroups(groups []string, configPath string) error {
+func (c *Client) UpdateGroups(groups []string) error {
 	c.groupsMu.Lock()
 	previous := append([]string(nil), c.groups...)
 	c.groups = append([]string(nil), groups...)
@@ -419,11 +439,10 @@ func (c *Client) UpdateGroups(groups []string, configPath string) error {
 		}
 	}
 
-	c.cfg.Groups = append([]string(nil), groups...)
-	if configPath != "" {
-		if err := config.Save(configPath, c.cfg); err != nil {
-			return fmt.Errorf("persist groups: %w", err)
-		}
+	if err := c.creds.Update(func(cfg *config.Config) {
+		cfg.Groups = append([]string(nil), groups...)
+	}); err != nil {
+		return fmt.Errorf("persist groups: %w", err)
 	}
 
 	c.log.Info("broadcast groups updated", "groups", groups)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/zenstier/agent/internal/buildinfo"
 	"github.com/zenstier/agent/internal/config"
+	"github.com/zenstier/agent/internal/creds"
 	"github.com/zenstier/agent/internal/dispatch"
 	"github.com/zenstier/agent/internal/enroll"
 	"github.com/zenstier/agent/internal/logging"
@@ -174,7 +175,14 @@ func Run(args []string) error {
 		stop()
 	})
 
-	client, err = mqttc.New(cfg, d.HandleMessage, log)
+	// Owns every later write of the config file: rotated credentials and
+	// group membership.
+	store := creds.New(cfg, func(c *config.Config) error {
+		return config.Save(*cfgPath, c)
+	})
+	d.SetCredentialStager(store.Stage)
+
+	client, err = mqttc.New(cfg, store, d.HandleMessage, log)
 	if err != nil {
 		return err
 	}
@@ -254,7 +262,7 @@ func Run(args []string) error {
 	// Closes the construction cycle: the client needed the dispatcher's
 	// handler, and the dispatcher needs the client to resubscribe.
 	d.SetGroupUpdater(func(groups []string) error {
-		return client.UpdateGroups(groups, *cfgPath)
+		return client.UpdateGroups(groups)
 	})
 
 	d.Start(ctx)
@@ -364,6 +372,14 @@ func Status(args []string) error {
 	fmt.Printf("device:  %s\n", cfg.DeviceID)
 	fmt.Printf("broker:  %s:%d\n", cfg.MQTT.Host, cfg.MQTT.Port)
 	fmt.Printf("server:  %s\n", cfg.ServerURL)
+	cred := "from enrollment"
+	if cfg.MQTT.CredentialID != "" {
+		cred = "rotated (" + cfg.MQTT.CredentialID + ")"
+	}
+	if n := len(cfg.MQTT.PendingPasswords); n > 0 {
+		cred += fmt.Sprintf(", %d pending", n)
+	}
+	fmt.Printf("credential: %s\n", cred)
 	return nil
 }
 

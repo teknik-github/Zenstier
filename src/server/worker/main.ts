@@ -52,6 +52,8 @@ const AUDIT_SINK_INTERVAL_MS = 15_000;
 const COMPLIANCE_INTERVAL_MS = 10 * 60_000;
 /** Staged agent rollouts; soak and wave timings are minutes. */
 const ROLLOUT_INTERVAL_MS = 15_000;
+/** Broker credential rotation: dispatch, acknowledgement timeouts, interval. */
+const CREDENTIAL_ROTATION_INTERVAL_MS = 5_000;
 
 let graceUntil = 0;
 let client: MqttClient | null = null;
@@ -314,6 +316,17 @@ async function main() {
     );
   }, ROLLOUT_INTERVAL_MS);
 
+  // runCredentialRotation skips a tick while the previous one still runs.
+  const { runCredentialRotation } = await import(
+    "@/server/modules/devices/credential-rotation"
+  );
+  const runRotation = timed("credential_rotation", () => runCredentialRotation());
+  const credentialRotation = setInterval(() => {
+    void runRotation().catch((err) =>
+      log.error("credential rotation failed", { error: String(err) }),
+    );
+  }, CREDENTIAL_ROTATION_INTERVAL_MS);
+
   const shutdown = async (signal: string) => {
     log.info("shutting down", { signal });
     clearInterval(reaper);
@@ -325,6 +338,7 @@ async function main() {
     clearInterval(compliance);
     stopHeartbeat();
     clearInterval(rollouts);
+    clearInterval(credentialRotation);
     try {
       await client?.endAsync();
       await prisma.$disconnect();

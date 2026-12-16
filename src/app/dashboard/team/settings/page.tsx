@@ -6,6 +6,8 @@ import { listSinks } from "@/server/modules/audit/audit-sink.service";
 import { ApprovalPolicySettings } from "@/components/approvals/approval-policy-settings";
 import { getApprovalPolicy } from "@/server/modules/approvals/approval.service";
 import { IpAccessSettings } from "@/components/teams/ip-access-settings";
+import { CredentialRotationSettings } from "@/components/teams/credential-rotation-settings";
+import { credentialRotationSummary } from "@/server/modules/devices/credential-rotation";
 import { getTeamIpPolicy } from "@/server/modules/access/team-ip-policy.service";
 import {
   canVerifyClientAddress,
@@ -16,23 +18,37 @@ export default async function TeamSettingsPage() {
   const ctx = await requirePermissionPage("team:read");
   const canManageSettings = ctx.can("team:manage_settings");
 
-  const [deviceCount, memberCount, sinks, approvalPolicy, approverCount, ipPolicy, address] =
-    await Promise.all([
-      prisma.device.count({ where: { teamId: ctx.team.id } }),
-      prisma.teamMember.count({ where: { teamId: ctx.team.id } }),
-      // Endpoint URLs can embed collector tokens, so only settings managers see them.
-      canManageSettings ? listSinks(ctx.team.id) : Promise.resolve([]),
-      getApprovalPolicy(ctx.team.id),
-      prisma.teamMember.count({
-        where: {
-          teamId: ctx.team.id,
-          role: { permissions: { has: "command:approve" } },
-        },
-      }),
-      // Address ranges describe the team's network; only settings managers see them.
-      canManageSettings ? getTeamIpPolicy(ctx.team.id) : null,
-      requestClientAddress(),
-    ]);
+  const [
+    deviceCount,
+    memberCount,
+    sinks,
+    approvalPolicy,
+    approverCount,
+    ipPolicy,
+    address,
+    rotationTeam,
+    rotationSummary,
+  ] = await Promise.all([
+    prisma.device.count({ where: { teamId: ctx.team.id } }),
+    prisma.teamMember.count({ where: { teamId: ctx.team.id } }),
+    // Endpoint URLs can embed collector tokens, so only settings managers see them.
+    canManageSettings ? listSinks(ctx.team.id) : Promise.resolve([]),
+    getApprovalPolicy(ctx.team.id),
+    prisma.teamMember.count({
+      where: {
+        teamId: ctx.team.id,
+        role: { permissions: { has: "command:approve" } },
+      },
+    }),
+    // Address ranges describe the team's network; only settings managers see them.
+    canManageSettings ? getTeamIpPolicy(ctx.team.id) : null,
+    requestClientAddress(),
+    prisma.team.findUniqueOrThrow({
+      where: { id: ctx.team.id },
+      select: { credentialRotationDays: true },
+    }),
+    credentialRotationSummary(ctx.team.id),
+  ]);
 
   return (
     <div className="flex flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
@@ -59,6 +75,12 @@ export default async function TeamSettingsPage() {
             canManage={canManageSettings}
           />
         )}
+        <CredentialRotationSettings
+          days={rotationTeam.credentialRotationDays}
+          summary={rotationSummary}
+          canManage={canManageSettings}
+          canRotate={ctx.can("device:rotate_credential")}
+        />
         {canManageSettings && (
           <AuditSinks
             sinks={sinks.map((s) => ({

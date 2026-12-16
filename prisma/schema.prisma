@@ -141,6 +141,25 @@ enum AuditAction {
   USER_ACCOUNT_UNLOCKED
   USER_SESSIONS_REVOKED
   AGENT_UPDATE_ROLLED_BACK
+  DEVICE_CREDENTIAL_ROTATION_REQUESTED
+  DEVICE_CREDENTIAL_ROTATED
+  DEVICE_CREDENTIAL_ROTATION_FAILED
+}
+
+/// Where a device's broker credential rotation stands. See
+/// src/server/modules/devices/credential-rotation.ts.
+enum CredentialRotationState {
+  /// Asked for; sent once the device is online.
+  REQUESTED
+  /// rotate_credential published; waiting for the agent to stage it.
+  SENT
+  /// Staged by the agent and set at the broker; waiting for the agent to
+  /// connect with it.
+  SWITCHED
+  COMPLETED
+  /// The broker still holds the previous password, unless the error says
+  /// otherwise; a later report of the new one completes the rotation.
+  FAILED
 }
 
 enum ScriptInterpreter {
@@ -351,6 +370,8 @@ model Team {
   ipAllowlist             String[]     @default([]) @map("ip_allowlist")
   /// Canonical addresses/CIDRs refused outright, members and API tokens alike.
   ipBlocklist             String[]     @default([]) @map("ip_blocklist")
+  /// Rotate every device's broker password this often. Null: never.
+  credentialRotationDays  Int?         @map("credential_rotation_days")
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
@@ -498,6 +519,20 @@ model Device {
 
   groupId String? @map("group_id")
 
+  /// Broker credential rotation. The new password itself is never stored:
+  /// the worker holds it in memory between sending it and the agent's
+  /// acknowledgement.
+  credentialRotationState       CredentialRotationState? @map("credential_rotation_state")
+  /// `cred-…` id of the latest rotation; the agent reports it on connect
+  /// once it authenticates with that rotation's password.
+  credentialRotationId          String?                  @map("credential_rotation_id")
+  credentialRotationUpdatedAt   DateTime?                @map("credential_rotation_updated_at")
+  credentialRotationError       String?                  @map("credential_rotation_error")
+  /// Member who asked; null for the team's automatic rotation.
+  credentialRotationRequestedBy String?                  @map("credential_rotation_requested_by")
+  /// Last completed rotation.
+  credentialRotatedAt           DateTime?                @map("credential_rotated_at")
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -522,6 +557,7 @@ model Device {
   @@index([teamId])
   @@index([groupId])
   @@index([teamId, status])
+  @@index([credentialRotationState])
   @@map("devices")
 }
 

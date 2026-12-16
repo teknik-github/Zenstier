@@ -299,6 +299,26 @@ served from `AGENT_RELEASES_DIR` (default `agent/dist`). Granting the
 `device:update_agent` permission (Owner and Admin by default) controls who may
 trigger an update.
 
+## Optional: rotating device credentials
+
+Each device's broker password is issued at enrollment. **Devices → device →
+Rotate credential** replaces it; **Team → Settings → Device credentials**
+rotates every device at once or on an interval (every N days, counted from
+each device's last rotation or enrollment). Nothing else needs configuring:
+the worker sends rotations a few at a time, to online devices only.
+
+The order makes a lockout impossible: the agent saves the new password beside
+the old one and acknowledges, and only then does the broker switch, which
+makes the agent reconnect. The agent falls back to the old password until the
+new one has worked once. An agent that does not acknowledge within a minute,
+including any agent older than this feature, is reported as failed and keeps
+its old password; update it and try again. The new password is never stored
+by the server (the token keeps a bcrypt hash, as at enrollment).
+
+`device:rotate_credential` (Owner and Admin by default) controls who may
+rotate; the interval needs `team:manage_settings`. `pnpm rotation:verify`
+checks the whole flow against the running broker, database and Redis.
+
 ## Optional: alert delivery
 
 Alerts are recorded regardless; these just decide where they are *sent*.
@@ -454,7 +474,7 @@ sink id (`sink`).
 | `zenstier_worker_up` | | 1 while the worker's heartbeat is under 45s old |
 | `zenstier_worker_mqtt_connected` | | 1 while the worker is connected to the broker |
 | `zenstier_worker_start_time_seconds` | | Worker process start time |
-| `zenstier_worker_timer_last_run_timestamp_seconds` | `timer` | Last error-free run of `reaper`, `retention`, `scheduler`, `alerts`, `audit_sinks`, `compliance`, `file_pruner`, `rollouts` |
+| `zenstier_worker_timer_last_run_timestamp_seconds` | `timer` | Last error-free run of `reaper`, `retention`, `scheduler`, `alerts`, `audit_sinks`, `compliance`, `file_pruner`, `rollouts`, `credential_rotation` |
 | `zenstier_metrics_scrape_duration_seconds` | | Time the last uncached scrape took |
 
 The worker is a separate process, so it reports through a heartbeat it writes

@@ -38,6 +38,21 @@ type MQTTConfig struct {
 	CAFile   string `yaml:"ca_file,omitempty"`
 	// InsecureSkipVerify is deliberately not a config knob. There is no
 	// scenario in which a root agent should skip certificate verification.
+
+	// CredentialID names the rotation that issued Password; empty for the
+	// password from enrollment.
+	CredentialID string `yaml:"credential_id,omitempty"`
+	// PendingPasswords were delivered by rotate_credential and may become the
+	// broker's password at any moment. Newest first. The agent falls back
+	// through them until one works, then drops Password and anything older.
+	// See internal/creds.
+	PendingPasswords []PendingCredential `yaml:"pending_passwords,omitempty"`
+}
+
+// PendingCredential is a staged password and the rotation that issued it.
+type PendingCredential struct {
+	ID       string `yaml:"id"`
+	Password string `yaml:"password"`
 }
 
 type ExecConfig struct {
@@ -209,5 +224,20 @@ func Save(path string, cfg *Config) error {
 		os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	// The rename is only durable once the directory is synced. A staged
+	// credential is acknowledged to the server right after Save returns, so
+	// a power cut must not roll the file back to before it.
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("open config dir: %w", err)
+	}
+	defer dir.Close()
+	if err := dir.Sync(); err != nil {
+		return fmt.Errorf("sync config dir: %w", err)
+	}
+	return nil
 }

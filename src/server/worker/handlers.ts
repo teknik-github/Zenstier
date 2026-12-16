@@ -26,6 +26,11 @@ import {
   handleOpenResult,
   isTerminalCommandId,
 } from "@/server/modules/terminal/terminal.service";
+import {
+  confirmCredentialFromStatus,
+  handleCredentialRotationResult,
+  isCredentialRotationId,
+} from "@/server/modules/devices/credential-rotation";
 
 const log = logger.child({ module: "worker" });
 
@@ -84,6 +89,9 @@ export async function handleStatus(deviceId: string, raw: Buffer) {
       name: true,
       currentSessionId: true,
       groupId: true,
+      credentialRotationId: true,
+      credentialRotationState: true,
+      credentialRotationRequestedBy: true,
       facts: { select: { collectedAt: true, requestedAt: true } },
     },
   });
@@ -129,6 +137,8 @@ export async function handleStatus(deviceId: string, raw: Buffer) {
         agentVersion: payload.agent_version ?? undefined,
       },
     });
+    // Even a stale retained `online` proves the broker accepted that password.
+    await confirmCredentialFromStatus(device, payload.credential_id);
   } else {
     // Drop a will belonging to a session that has already been superseded.
     if (
@@ -272,6 +282,12 @@ export async function handleResult(deviceId: string, raw: Buffer) {
     if (payload.kind === "result") {
       await handleOpenResult(payload.id, payload.status, payload.error ?? undefined);
     }
+    return;
+  }
+
+  // Credential rotations carry a password and have no history row.
+  if (isCredentialRotationId(payload.id)) {
+    await handleCredentialRotationResult(deviceId, payload);
     return;
   }
 

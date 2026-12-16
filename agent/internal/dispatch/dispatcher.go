@@ -42,6 +42,9 @@ type ResultSpooler interface {
 // GroupUpdater applies a new broadcast-group membership list.
 type GroupUpdater func(groups []string) error
 
+// CredentialStager durably records a rotated broker password as pending.
+type CredentialStager func(id, password string) error
+
 type Dispatcher struct {
 	queue    chan job
 	cfg      config.ExecConfig
@@ -61,10 +64,14 @@ type Dispatcher struct {
 	onRestart      func()
 	ptys           *pty.Manager
 	spool          ResultSpooler
+	stageCred      CredentialStager
 }
 
 // SetSpooler routes terminal results through a durable spool.
 func (d *Dispatcher) SetSpooler(s ResultSpooler) { d.spool = s }
+
+// SetCredentialStager enables rotate_credential.
+func (d *Dispatcher) SetCredentialStager(fn CredentialStager) { d.stageCred = fn }
 
 // SetPtyManager enables pty_open.
 func (d *Dispatcher) SetPtyManager(m *pty.Manager) { d.ptys = m }
@@ -202,6 +209,13 @@ func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {
 			Kind: protocol.KindResult, Status: protocol.StatusCompleted,
 			AgentVersion: buildinfo.Version,
 		})
+		return
+	}
+
+	// Control-plane too, and the server gives up on an acknowledgement that
+	// takes more than a minute, so it must not queue behind long execs.
+	if cmd.Type == protocol.TypeRotateCredential {
+		d.rotateCredential(cmd)
 		return
 	}
 
@@ -370,7 +384,10 @@ func (d *Dispatcher) finish(cmdType string, r *protocol.Result) {
 // every connect). Unknown types default to durable: they have a history row.
 func durable(cmdType string) bool {
 	switch cmdType {
-	case protocol.TypeCollectFacts, protocol.TypePtyOpen, protocol.TypeUpdateGroups:
+	case protocol.TypeCollectFacts, protocol.TypePtyOpen, protocol.TypeUpdateGroups,
+		// The server stops waiting for a rotation acknowledgement after a
+		// minute, so a replayed one would only arrive for a closed rotation.
+		protocol.TypeRotateCredential:
 		return false
 	}
 	return true
@@ -495,4 +512,31 @@ func (d *Dispatcher) runUpdate(parent context.Context, cmd protocol.Command) {
 	if d.onRestart != nil {
 		d.onRestart()
 	}
+}
+
+// rotateCredential stages a new broker password. The completed result is the
+// acknowledgement that lets the server switch the broker over, so it is sent
+// only after the password is on disk. Neither the result nor the log carries
+// the password.
+func (d *Dispatcher) rotateCredential(cmd protocol.Command) {
+	if d.stageCred == nil {
+		d.reject(cmd.Type, cmd.ID, protocol.ErrUnsupportedType, "credential rotation not supported")
+		return
+	}
+	if err := d.stageCred(cmd.ID, cmd.Credential.Password); err != nil {
+		d.log.Error("could not stage rotated credential", "id", cmd.ID, "err", err)
+		d.publish(&protocol.Result{
+			V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
+			Kind: protocol.KindResult, Status: protocol.StatusFailed,
+			ErrorCode: protocol.ErrCredentialFailed, Error: err.Error(),
+			AgentVersion: buildinfo.Version,
+		})
+		return
+	}
+	d.log.Info("rotated credential staged", "id", cmd.ID)
+	d.publish(&protocol.Result{
+		V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
+		Kind: protocol.KindResult, Status: protocol.StatusCompleted,
+		AgentVersion: buildinfo.Version,
+	})
 }

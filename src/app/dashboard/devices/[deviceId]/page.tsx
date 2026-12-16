@@ -11,6 +11,8 @@ import {
 } from "@/components/devices/device-inventory";
 import { DeviceFiles } from "@/components/devices/device-files";
 import { AgentUpdateButton } from "@/components/devices/agent-update-button";
+import { CredentialRotationPanel } from "@/components/devices/credential-rotation-panel";
+import { isRotationInFlight } from "@/server/modules/devices/credential-rotation";
 import { DeviceTerminal } from "@/components/devices/device-terminal";
 import { env } from "@/server/config/env";
 import {
@@ -40,7 +42,7 @@ export default async function DeviceDetailPage({
   // page does not confirm that it exists.
   const device = await prisma.device.findFirst({
     where: { teamId: ctx.team.id, deviceId },
-    include: { facts: true },
+    include: { facts: true, tokens: { select: { status: true } } },
   });
   if (!device) notFound();
 
@@ -65,6 +67,9 @@ export default async function DeviceDetailPage({
 
   const online = device.status === "ONLINE";
   const rollbacks = await listDeviceRollbacks(ctx.team.id, device.id);
+
+  const rotation = device.credentialRotationState;
+  const rotationInFlight = isRotationInFlight(rotation, device.credentialRotationUpdatedAt);
 
   const update = ctx.can("device:update_agent")
     ? await (async () => {
@@ -230,6 +235,19 @@ export default async function DeviceDetailPage({
               />
             </div>
           )}
+          <div className="mt-4">
+            <CredentialRotationPanel
+              deviceId={device.deviceId}
+              online={online}
+              enrolled={device.tokens.some((t) => t.status === "CONSUMED")}
+              canRotate={ctx.can("device:rotate_credential")}
+              state={rotation}
+              inFlight={rotationInFlight}
+              rotatedAt={device.credentialRotatedAt?.toLocaleString() ?? null}
+              updatedAt={device.credentialRotationUpdatedAt?.toLocaleString() ?? null}
+              error={device.credentialRotationError}
+            />
+          </div>
           {update && (
             <div className="mt-4">
               <AgentUpdateButton

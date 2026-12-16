@@ -32,7 +32,8 @@
     "dynsec:reconcile": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/reconcile-broker.ts",
     "ssrf:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-ssrf.ts",
     "access:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-access.ts",
-    "access:reset": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/access-reset.ts"
+    "access:reset": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/access-reset.ts",
+    "rotation:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-rotation.ts"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.11.3",
