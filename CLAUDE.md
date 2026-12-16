@@ -50,6 +50,8 @@ node --experimental-strip-types src/lib/ip.test.mjs                     # CIDR/I
 node --experimental-strip-types src/server/modules/devices/integrity-evaluate.test.mjs   # tamper baseline rules
 pnpm integrity:verify  # integrity baseline/tamper/acknowledge flow against the DB (throwaway team)
 node --experimental-strip-types src/lib/broker-connection-event.test.mjs   # broker plugin event parsing
+node --experimental-strip-types src/lib/telegram.test.mjs   # Telegram HTML chunking/escaping, commands, callback signing
+pnpm telegram:verify   # Telegram gateway vs local Bot API + AI stubs: linking, foreign/forged/replayed buttons, approvals, poller, token leaks
 ```
 
 `dynsec:seed` reconciles role ACLs on an existing broker (`createRole` alone is a no-op for roles that exist), so new topics only need adding to `roles.ts`. Run `dynsec:verify` and `rbac:verify` after touching `infra/mosquitto/`, `server/infrastructure/mqtt/`, or the permission model. `e2e:*` scripts exercise dispatch, broadcast and revocation end to end. `./scripts/spawn-test-device.sh <name> [owner-email]` enrolls a Docker container as a throwaway device.
@@ -124,6 +126,10 @@ The AI agent (`modules/ai/`) talks to any OpenAI-compatible endpoint with functi
 - **Memory** (`memory.service.ts`): team notes (edits need `ai:manage_memory`) and per-user notes, always attributed. Team notes the model saves are `PROPOSED` and not injected until accepted. Memory is injected as wrapped data.
 - **Sessions** are private to (team, user): every query is scoped by both. Tool results are stored truncated. The worker's `ai_retention` timer prunes per the team setting.
 - Message order maximises prompt-cache hits (`buildPrompt` in `messages.ts`): system prompt, team memory, roster, user memory, append-only history, the new message, this turn's tool traffic, live context last. Keep that ordering; the static system prompt must stay byte-identical.
+
+### Telegram gateway
+
+`modules/telegram/`: one bot per team (`TelegramGateway`, unique bot id; token sealed by `infrastructure/crypto/secret-box.ts`, never returned to the browser, logged or audited). The worker long-polls it (`poller.ts`, timer `telegram_gateway`, a Redis lock per bot) and sends approval cards to opted-in approvers. Members link with a one-time code (`/link`); `resolveLink` re-checks membership and `sessionVersion` on every use. Chat calls `runAgentTurn` as the member with `channel: "telegram"`. Buttons are `callbacks.ts` records (single-use, signed, bound to team + Telegram user); a press calls `runProposal` / `approveRequest` / `rejectRequest` as the linked member, so it is never a new path to a device. Teams with an IP allowlist get no Telegram channel. Other modules use `deliverToTelegram(userId, teamId, text, { proposalIds, approvalRequestIds })`. Telegram calls use plain fetch to the operator's `TELEGRAM_API_BASE`, not safe-fetch; never log those URLs (the token is in the path).
 
 ### Conventions
 

@@ -164,6 +164,10 @@ enum AuditAction {
   AI_PROPOSAL_RUN
   AI_SETTINGS_UPDATED
   AI_QUOTA_EXCEEDED
+  TELEGRAM_GATEWAY_CONFIGURED
+  TELEGRAM_GATEWAY_REMOVED
+  TELEGRAM_LINKED
+  TELEGRAM_UNLINKED
 }
 
 /// Where a device's broker credential rotation stands. See
@@ -312,6 +316,7 @@ model User {
   aiMemoriesWritten AiMemory[]               @relation("AiMemoryAuthor")
   aiUsage           AiUsage[]
   aiProposals       AiProposal[]
+  telegramLinks     TelegramLink[]
 
   @@map("users")
 }
@@ -437,6 +442,8 @@ model Team {
   aiMemories       AiMemory[]
   aiUsage          AiUsage[]
   aiProposals      AiProposal[]
+  telegramGateway  TelegramGateway?
+  telegramLinks    TelegramLink[]
 
   @@map("teams")
 }
@@ -1705,4 +1712,57 @@ model AiUsage {
   @@index([teamId, createdAt])
   @@index([userId, createdAt])
   @@map("ai_usage")
+}
+
+/// Telegram chat gateway: one bot per team, long-polled by the worker (no
+/// public URL needed). See src/server/modules/telegram.
+model TelegramGateway {
+  id           String    @id @default(cuid())
+  teamId       String    @unique @map("team_id")
+  /// The bot's numeric id (the token's prefix). Unique: a bot serves one
+  /// team, because two pollers on one token would steal each other's updates.
+  botId        String    @unique @map("bot_id")
+  botUsername  String    @map("bot_username")
+  /// AES-256-GCM sealed token (infrastructure/crypto/secret-box.ts). Never
+  /// rendered back to the browser.
+  tokenSealed  String    @map("token_sealed")
+  /// Cleared when Telegram rejects the token; saving a token again re-enables.
+  enabled      Boolean   @default(true)
+  /// Next getUpdates offset.
+  updateOffset BigInt    @default(0) @map("update_offset")
+  lastPollAt   DateTime? @map("last_poll_at")
+  lastError    String?   @map("last_error")
+  createdById  String?   @map("created_by_id")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@map("telegram_gateways")
+}
+
+/// A member's Telegram account, linked with a one-time code from the
+/// dashboard. Private chats only, so chatId equals the Telegram user id today.
+model TelegramLink {
+  id              String    @id @default(cuid())
+  teamId          String    @map("team_id")
+  userId          String    @map("user_id")
+  telegramUserId  BigInt    @map("telegram_user_id")
+  chatId          BigInt    @map("chat_id")
+  username        String?
+  /// Opt-in: approval requests in the team, with Approve/Reject buttons.
+  notifyApprovals Boolean   @default(false) @map("notify_approvals")
+  /// The AI session this chat continues; null starts a new one (/new).
+  aiSessionId     String?   @map("ai_session_id")
+  /// User.sessionVersion at link time: "sign out everywhere" ends the link.
+  sessionVersion  Int       @map("session_version")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  lastUsedAt      DateTime? @map("last_used_at")
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, userId])
+  @@unique([teamId, telegramUserId])
+  @@map("telegram_links")
 }

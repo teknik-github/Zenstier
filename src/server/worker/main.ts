@@ -64,6 +64,8 @@ const CREDENTIAL_ROTATION_INTERVAL_MS = 5_000;
 const IP_POLICY_SYNC_INTERVAL_MS = 5 * 60_000;
 /** Deletes AI conversations past each team's retention setting. */
 const AI_RETENTION_INTERVAL_MS = 60 * 60_000;
+/** Telegram bots: start/stop poll loops, send approval cards. */
+const TELEGRAM_INTERVAL_MS = 5_000;
 
 let graceUntil = 0;
 let client: MqttClient | null = null;
@@ -384,6 +386,16 @@ async function main() {
   pruneAi();
   const aiRetention = setInterval(pruneAi, AI_RETENTION_INTERVAL_MS);
 
+  const { createTelegramGateway } = await import("@/server/modules/telegram/poller");
+  const telegram = createTelegramGateway();
+  const runTelegram = timed("telegram_gateway", () => telegram.tick());
+  const tickTelegram = () =>
+    void runTelegram().catch((err) =>
+      log.error("telegram gateway failed", { error: String(err) }),
+    );
+  tickTelegram();
+  const telegramTimer = setInterval(tickTelegram, TELEGRAM_INTERVAL_MS);
+
   const shutdown = async (signal: string) => {
     log.info("shutting down", { signal });
     clearInterval(aiRetention);
@@ -398,7 +410,9 @@ async function main() {
     clearInterval(rollouts);
     clearInterval(credentialRotation);
     clearInterval(ipPolicySync);
+    clearInterval(telegramTimer);
     try {
+      await telegram.stop();
       await client?.endAsync();
       await prisma.$disconnect();
     } finally {

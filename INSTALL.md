@@ -261,6 +261,55 @@ Admin and Operator receive it by default.
 > ship an additive SQL migration the way
 > `prisma/migrations/*_grant_ai_use_to_system_roles` does.
 
+## Optional: chat with the assistant from Telegram
+
+Members can talk to the AI assistant from a private Telegram chat. The worker
+long-polls the bot (`getUpdates`), so the dashboard needs no public URL and no
+webhook. Requires a configured AI provider (above).
+
+1. In Telegram, open `@BotFather`, send `/newbot`, and copy the token. Use a
+   separate bot for each team (a bot can serve only one team), and not the
+   bot you use for alerts if that one has a webhook.
+2. **Team settings → Telegram gateway** (needs `team:manage_settings`): paste
+   the token. Zenstier checks it with Telegram, removes any webhook on the
+   bot, and stores it encrypted (AES-256-GCM, key derived from `AUTH_SECRET`).
+   It is never shown again or sent to the browser. Changing `AUTH_SECRET`
+   makes it unreadable: paste it again afterwards.
+3. Each member opens **Security → Telegram**, clicks **Link Telegram** and
+   sends `/link ABCD-EFGH` to the bot (or opens the t.me link and presses
+   Start). The code works once, for 10 minutes; guesses are rate limited.
+
+In the chat, plain messages go to the assistant as that member, with the same
+permission (`ai:use`), rate limit and token quota as the web console; `/new`
+starts a fresh conversation, `/unlink` disconnects, `/help` lists commands.
+Commands the assistant proposes arrive with **Run** and **Dismiss** buttons.
+Run is the member's own click: it goes through the same path as the
+console's Run (role allowlist, approval policy, audit, marked as an AI
+proposal), on the devices the card names. Approvers can tick **Send me new
+approval requests** to get Approve/Reject buttons; those call the approval
+service as them, so no self-approval, role and kind checks and expiry apply.
+
+Security model:
+
+- Only linked Telegram accounts are served. Anyone else gets one generic
+  reply per hour and nothing more. Group chats are refused (the bot leaves).
+- A link is bound to one team, member and Telegram user, re-checked on every
+  message (still a member, current role), and ends on **Sign out
+  everywhere**, on `/unlink`, from the Security page, or when the bot is
+  removed.
+- Buttons carry an opaque, signed, expiring reference (no database ids) bound
+  to the team and Telegram user they were sent to, backed by a single-use
+  server-side record. Another user's press, a press on another team's bot, an
+  edited or replayed button are all refused. The model never presses
+  anything; only an update from the linked human does.
+- A team with an **IP allowlist** gets no Telegram channel: messages come
+  from Telegram's servers, so the member's address cannot be checked.
+- If Telegram rejects the token (revoked in BotFather), the gateway stops and
+  the settings card says why; saving a new token resumes it.
+
+`TELEGRAM_API_BASE` also applies here. `pnpm telegram:verify` runs the suite
+against local stubs of Telegram and the AI provider.
+
 ## Optional: single sign-on (OIDC)
 
 Any OpenID Connect provider: Keycloak, Authentik, Google, Entra ID, Okta.
@@ -578,7 +627,7 @@ sink id (`sink`).
 | `zenstier_worker_up` | | 1 while the worker's heartbeat is under 45s old |
 | `zenstier_worker_mqtt_connected` | | 1 while the worker is connected to the broker |
 | `zenstier_worker_start_time_seconds` | | Worker process start time |
-| `zenstier_worker_timer_last_run_timestamp_seconds` | `timer` | Last error-free run of `reaper`, `retention`, `scheduler`, `alerts`, `audit_sinks`, `compliance`, `file_pruner`, `rollouts`, `credential_rotation` |
+| `zenstier_worker_timer_last_run_timestamp_seconds` | `timer` | Last error-free run of `reaper`, `retention`, `scheduler`, `alerts`, `audit_sinks`, `compliance`, `file_pruner`, `rollouts`, `credential_rotation`, `ip_policy_sync`, `ai_retention`, `telegram_gateway` |
 | `zenstier_metrics_scrape_duration_seconds` | | Time the last uncached scrape took |
 
 The worker is a separate process, so it reports through a heartbeat it writes

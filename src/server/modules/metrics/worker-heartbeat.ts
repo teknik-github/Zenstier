@@ -32,6 +32,7 @@ export const WORKER_TIMERS = [
   "credential_rotation",
   "ip_policy_sync",
   "ai_retention",
+  "telegram_gateway",
 ] as const;
 export type WorkerTimer = (typeof WORKER_TIMERS)[number];
 

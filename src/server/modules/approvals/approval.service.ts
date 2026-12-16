@@ -563,6 +563,8 @@ export async function approveRequest(
   teamId: string,
   requestId: string,
   note?: string,
+  /** Where the decision was made ("telegram"); recorded on the audit entry. */
+  meta: { channel?: string } = {},
 ): Promise<ApprovalOutcome> {
   const request = await loadPending(teamId, requestId);
   if (request.requesterId === approverId) {
@@ -588,6 +590,7 @@ export async function approveRequest(
         command: request.command,
         requesterId: request.requesterId,
         ...(decisionNote ? { note: decisionNote } : {}),
+        ...(meta.channel ? { channel: meta.channel } : {}),
       },
     },
   });
@@ -882,6 +885,7 @@ export async function rejectRequest(
   teamId: string,
   requestId: string,
   note?: string,
+  meta: { channel?: string } = {},
 ): Promise<void> {
   const request = await loadPending(teamId, requestId);
   if (request.requesterId === deciderId) {
@@ -906,6 +910,7 @@ export async function rejectRequest(
         command: request.command,
         requesterId: request.requesterId,
         ...(decisionNote ? { note: decisionNote } : {}),
+        ...(meta.channel ? { channel: meta.channel } : {}),
       },
     },
   });

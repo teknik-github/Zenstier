@@ -127,6 +127,10 @@ const ACTION_LABELS: Record<string, string> = {
   AI_PROPOSAL_RUN: "AI-proposed command run",
   AI_SETTINGS_UPDATED: "AI settings changed",
   AI_QUOTA_EXCEEDED: "AI token quota reached",
+  TELEGRAM_GATEWAY_CONFIGURED: "Telegram bot connected",
+  TELEGRAM_GATEWAY_REMOVED: "Telegram bot removed",
+  TELEGRAM_LINKED: "Telegram account linked",
+  TELEGRAM_UNLINKED: "Telegram account unlinked",
 };
 
 function clip(text: string | null, n = 60): string | null {
@@ -280,6 +284,7 @@ export function auditDetail(entry: AuditEntryLike): string {
         targets ? `${targets} device${targets === 1 ? "" : "s"}` : null,
         str(m.note) ? `“${str(m.note)}”` : null,
         m.via === "api" ? "via API" : null,
+        m.channel === "telegram" ? "via Telegram" : null,
         m.ai && typeof m.ai === "object" ? "AI proposal" : null,
       ];
       return parts.filter(Boolean).join(" · ");
@@ -579,7 +584,12 @@ export function auditDetail(entry: AuditEntryLike): string {
     case "AI_PROPOSAL_RUN": {
       const outcome =
         m.outcome === "held" ? "held for approval" : m.outcome === "dispatched" ? "dispatched" : "refused";
-      return [clip(str(m.command)) ?? "a command", outcome, str(m.error) ? clip(str(m.error), 80) : null]
+      return [
+        clip(str(m.command)) ?? "a command",
+        outcome,
+        m.channel === "telegram" ? "via Telegram" : null,
+        str(m.error) ? clip(str(m.error), 80) : null,
+      ]
         .filter(Boolean)
         .join(" · ");
     }
@@ -597,6 +607,35 @@ export function auditDetail(entry: AuditEntryLike): string {
         parts.push(`retention ${show(before.sessionRetentionDays, "d")} → ${show(after.sessionRetentionDays, "d")}`);
       }
       return parts.join(" · ") || "no change";
+    }
+
+    case "TELEGRAM_GATEWAY_CONFIGURED": {
+      const bot = str(m.botUsername);
+      const replaced = str(m.replaced);
+      return [bot ? `@${bot}` : "a bot", replaced && m.sameBot !== true ? `replaced @${replaced}` : replaced ? "new token" : null]
+        .filter(Boolean)
+        .join(" · ");
+    }
+
+    case "TELEGRAM_GATEWAY_REMOVED": {
+      const bot = str(m.botUsername);
+      const n = typeof m.unlinked === "number" ? m.unlinked : 0;
+      return [bot ? `@${bot}` : "a bot", n ? `${n} account${n === 1 ? "" : "s"} unlinked` : null].filter(Boolean).join(" · ");
+    }
+
+    case "TELEGRAM_LINKED":
+      return str(m.telegramUsername) ? `@${str(m.telegramUsername)}` : `Telegram user ${str(m.telegramUserId) ?? ""}`.trim();
+
+    case "TELEGRAM_UNLINKED": {
+      const via: Record<string, string> = {
+        dashboard: "from the dashboard",
+        telegram: "from Telegram",
+        session_revoked: "signed out everywhere",
+        left_team: "left the team",
+      };
+      return [`Telegram user ${str(m.telegramUserId) ?? ""}`.trim(), typeof m.via === "string" ? via[m.via] : null]
+        .filter(Boolean)
+        .join(" · ");
     }
 
     case "AI_QUOTA_EXCEEDED":

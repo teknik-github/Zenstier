@@ -15,6 +15,8 @@ import { AiSettingsCard } from "@/components/ai/ai-settings";
 import { getAiSettings } from "@/server/modules/ai/settings.service";
 import { monthTokens } from "@/server/modules/ai/usage.service";
 import { env, isAiConfigured } from "@/server/config/env";
+import { TelegramGatewaySettings } from "@/components/telegram/telegram-gateway-settings";
+import { getGatewayView } from "@/server/modules/telegram/gateway.service";
 import {
   canVerifyClientAddress,
   requestClientAddress,
@@ -38,6 +40,8 @@ export default async function TeamSettingsPage() {
     deviceNetwork,
     aiSettings,
     aiUsed,
+    telegramGateway,
+    teamIpAllowlist,
   ] = await Promise.all([
     prisma.device.count({ where: { teamId: ctx.team.id } }),
     prisma.teamMember.count({ where: { teamId: ctx.team.id } }),
@@ -83,6 +87,9 @@ export default async function TeamSettingsPage() {
       : null,
     getAiSettings(ctx.team.id),
     isAiConfigured ? monthTokens(ctx.team.id) : 0,
+    // Only settings managers see the bot; the view never includes its token.
+    canManageSettings ? getGatewayView(ctx.team.id) : null,
+    prisma.team.findUniqueOrThrow({ where: { id: ctx.team.id }, select: { ipAllowlist: true } }),
   ]);
 
   return (
@@ -126,6 +133,13 @@ export default async function TeamSettingsPage() {
             allowedModels={env.AI_ALLOWED_MODELS}
             usedThisMonth={aiUsed}
             canManage={canManageSettings}
+          />
+        )}
+        {isAiConfigured && canManageSettings && (
+          <TelegramGatewaySettings
+            gateway={telegramGateway}
+            canManage={canManageSettings}
+            ipRestricted={teamIpAllowlist.ipAllowlist.length > 0}
           />
         )}
         <CredentialRotationSettings

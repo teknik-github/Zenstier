@@ -86,6 +86,8 @@ export async function runProposal(
   actor: { userId: string; teamId: string },
   proposalId: string,
   target: { deviceIds: string[]; groupId?: string | null; broadcast?: boolean; timeoutMs?: number },
+  /** Where the human pressed Run ("telegram"); recorded on the audit entry. */
+  opts: { channel?: string } = {},
 ): Promise<RunProposalResult> {
   const proposal = await prisma.aiProposal.findFirst({
     where: { id: proposalId, teamId: actor.teamId, userId: actor.userId },
@@ -109,6 +111,7 @@ export async function runProposal(
   }
 
   const ai = { sessionId: proposal.sessionId, proposalId: proposal.id };
+  const channel = opts.channel && opts.channel !== "web" ? { channel: opts.channel.slice(0, 32) } : {};
   let outcome: DispatchOutcome;
   try {
     // No `reason`: approvers read that as the requester's own words, and the
@@ -120,7 +123,7 @@ export async function runProposal(
       where: { id: proposal.id },
       data: { status: AiProposalStatus.FAILED, error: message.slice(0, 500), decidedAt: new Date() },
     });
-    await audit(actor, proposal.id, { ...ai, command: proposal.command, outcome: "rejected", error: message.slice(0, 300) });
+    await audit(actor, proposal.id, { ...ai, ...channel, command: proposal.command, outcome: "rejected", error: message.slice(0, 300) });
     throw err;
   }
 
@@ -137,6 +140,7 @@ export async function runProposal(
   });
   await audit(actor, proposal.id, {
     ...ai,
+    ...channel,
     command: proposal.command,
     outcome: outcome.approval ? "held" : "dispatched",
     ...(outcome.approval ? { approvalRequestId: outcome.approval.requestId } : { batchId: outcome.batchId }),
