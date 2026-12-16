@@ -249,6 +249,7 @@ interface InFlight {
  * one that receives results, so the acknowledgement always lands here.
  */
 const inFlight = new Map<string, InFlight>();
+const PROCESS_STARTED_AT = Date.now();
 let ticking = false;
 let lastAutoScan = 0;
 
@@ -326,6 +327,7 @@ async function expireUnacknowledged(now: number) {
       teamId: true,
       credentialRotationId: true,
       credentialRotationRequestedBy: true,
+      credentialRotationUpdatedAt: true,
     },
   });
   for (const row of sent) {
@@ -338,8 +340,21 @@ async function expireUnacknowledged(now: number) {
       requestedBy: row.credentialRotationRequestedBy,
     };
     if (!entry) {
-      // Sent by a previous worker process; its password is gone.
-      await fail(d, id, CredentialRotationState.SENT, `The worker restarted before the agent acknowledged. ${OLD_PASSWORD_KEPT}`);
+      // Sent after this process started, so by another live process (a
+      // verify script, or a worker overlapping a restart) that still holds
+      // the password. Leave it to that process until the ack window closes.
+      const sentAt = row.credentialRotationUpdatedAt?.getTime() ?? 0;
+      const sentByLiveProcess = sentAt >= PROCESS_STARTED_AT;
+      if (sentByLiveProcess && now - sentAt <= ACK_TIMEOUT_MS) continue;
+      await fail(
+        d,
+        id,
+        CredentialRotationState.SENT,
+        sentByLiveProcess
+          ? `The agent did not acknowledge within ${ACK_TIMEOUT_MS / 1000} seconds; it may have gone offline. ${OLD_PASSWORD_KEPT}`
+          : // Sent by a previous worker process; its password is gone.
+            `The worker restarted before the agent acknowledged. ${OLD_PASSWORD_KEPT}`,
+      );
     } else if (entry.phase === "sent" && now - entry.sentAt > ACK_TIMEOUT_MS) {
       inFlight.delete(id!);
       await fail(

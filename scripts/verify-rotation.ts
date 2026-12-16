@@ -383,11 +383,19 @@ async function fullFlow() {
     check("A: old password now refused", !(await accepts(a.deviceId, a.password, a.deviceId)));
     const token = await prisma.authToken.findUniqueOrThrow({ where: { id: a.tokenId } });
     check("A: token hash matches the new password", await bcrypt.compare(sentA!.password, token.mqttPasswordHash));
-    const audits = await prisma.auditLog.findMany({ where: { teamId: team.id } });
+    // The state and the audit row are separate writes, possibly made by a
+    // running worker rather than this process, so give the audit a moment.
     check(
       "A: DEVICE_CREDENTIAL_ROTATED audited",
-      audits.some((r) => r.action === "DEVICE_CREDENTIAL_ROTATED" && r.targetId === ra.id),
+      await waitFor(
+        async () =>
+          (await prisma.auditLog.count({
+            where: { teamId: team.id, action: "DEVICE_CREDENTIAL_ROTATED", targetId: ra.id },
+          })) > 0,
+        5_000,
+      ),
     );
+    const audits = await prisma.auditLog.findMany({ where: { teamId: team.id } });
 
     // C: an agent that predates rotation.
     const rc = await device(c.deviceId);
