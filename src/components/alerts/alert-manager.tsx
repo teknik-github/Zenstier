@@ -47,6 +47,7 @@ const METRIC_LABELS: Record<string, string> = {
   DISK: "Disk usage",
   OFFLINE: "Device offline",
   COMPLIANCE: "Compliance violation",
+  TAMPER: "Agent tamper suspected",
 };
 
 /** COMPLIANCE rules store the minimum severity rank as their threshold. */
@@ -57,7 +58,7 @@ const SEVERITY_THRESHOLDS: Record<string, string> = {
 };
 
 function conditionLabel(metric: string, threshold: number): string {
-  if (metric === "OFFLINE") return "";
+  if (metric === "OFFLINE" || metric === "TAMPER") return "";
   if (metric === "COMPLIANCE") {
     return `: ${SEVERITY_THRESHOLDS[String(threshold)] ?? "any severity"}`;
   }
@@ -108,7 +109,9 @@ export function AlertManager({
     });
 
   const firingCount = rules.reduce((n, r) => n + r.firing.length, 0);
-  const isOffline = metric === "OFFLINE";
+  // Neither takes a threshold: the device is offline, or its agent's
+  // integrity is suspected.
+  const isOffline = metric === "OFFLINE" || metric === "TAMPER";
   const isCompliance = metric === "COMPLIANCE";
   const [minSeverity, setMinSeverity] = React.useState("2");
 
@@ -401,7 +404,9 @@ export function AlertManager({
                         (f) =>
                           rule.metric === "COMPLIANCE"
                             ? `${f.name}: ${Math.round(f.value)} failing`
-                            : `${f.name} at ${Math.round(f.value)}${rule.metric === "OFFLINE" ? "" : "%"}`,
+                            : rule.metric === "TAMPER"
+                              ? f.name
+                              : `${f.name} at ${Math.round(f.value)}${rule.metric === "OFFLINE" ? "" : "%"}`,
                       )
                       .join(" · ")}
                   </p>

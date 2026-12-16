@@ -522,6 +522,7 @@ function configFrom(d: Draft) {
       return { type: d.type, maxAgeHours: d.maxAgeHours };
     case "firewall_enabled":
     case "fail2ban_running":
+    case "agent_integrity":
       return { type: d.type };
     case "firewall_default_incoming":
       return { type: d.type, expect: d.defaultExpect };
@@ -903,6 +904,17 @@ function RuleDialog({
                 default incoming policy is allow.
               </p>
             </div>
+          )}
+
+          {draft.type === "agent_integrity" && (
+            <p className="text-xs text-muted-foreground">
+              Fails while the agent&apos;s binary, unit files, configuration or
+              TLS pins have changed outside Zenstier&apos;s own update and pin
+              pushes, until someone accepts the change on the device page.
+              Unknown until the agent first reports. An attacker with root on
+              the host can forge the report, so this catches drift, not a
+              determined intruder.
+            </p>
           )}
 
           {draft.type === "fail2ban_running" && (

@@ -9,6 +9,7 @@ import {
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { consumeRateLimit } from "@/server/infrastructure/ratelimit/ratelimit";
+import { desiredPins } from "@/server/modules/devices/tls-pins";
 import { clientAddress } from "@/server/infrastructure/net/client-ip";
 import {
   checkInstanceBlocklist,
@@ -95,6 +96,7 @@ export async function POST(request: NextRequest) {
       agentVersion: body.agent_version,
     }, address);
 
+    const tlsPins = desiredPins();
     let caPem: string | null = null;
     if (env.MQTT_CA_FILE) {
       try {
@@ -117,6 +119,9 @@ export async function POST(request: NextRequest) {
       },
       ca_pem: caPem,
       groups: result.groupId ? [result.groupId] : [],
+      // Staged by the agent, enforced once a connection presents a key in
+      // it; omitted when pinning is not configured.
+      ...(tlsPins ? { tls_pins: tlsPins } : {}),
     });
   } catch (err) {
     if (err instanceof EnrollmentError) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,6 +46,9 @@ type GroupUpdater func(groups []string) error
 // CredentialStager durably records a rotated broker password as pending.
 type CredentialStager func(id, password string) error
 
+// PinStager durably records a delivered TLS pin set as pending.
+type PinStager func(update *protocol.PinUpdate) error
+
 type Dispatcher struct {
 	queue    chan job
 	cfg      config.ExecConfig
@@ -61,11 +65,20 @@ type Dispatcher struct {
 	onUpdateGroups GroupUpdater
 	transfers      *transfer.Client
 	serverURL      string
+	updateClient   *http.Client
 	onRestart      func()
 	ptys           *pty.Manager
 	spool          ResultSpooler
 	stageCred      CredentialStager
+	stagePins      PinStager
+	integrity      func() *protocol.Integrity
 }
+
+// SetPinStager enables update_pins.
+func (d *Dispatcher) SetPinStager(fn PinStager) { d.stagePins = fn }
+
+// SetIntegrityReporter attaches an integrity report to every facts result.
+func (d *Dispatcher) SetIntegrityReporter(fn func() *protocol.Integrity) { d.integrity = fn }
 
 // SetSpooler routes terminal results through a durable spool.
 func (d *Dispatcher) SetSpooler(s ResultSpooler) { d.spool = s }
@@ -78,8 +91,9 @@ func (d *Dispatcher) SetPtyManager(m *pty.Manager) { d.ptys = m }
 
 // SetUpdater enables update_agent. restart is called once a new binary is in
 // place; it must stop the agent so the service manager starts the new one.
-func (d *Dispatcher) SetUpdater(serverURL string, restart func()) {
-	d.serverURL, d.onRestart = serverURL, restart
+// client downloads the release (nil: a plain client).
+func (d *Dispatcher) SetUpdater(serverURL string, client *http.Client, restart func()) {
+	d.serverURL, d.updateClient, d.onRestart = serverURL, client, restart
 }
 
 // SetTransferClient enables file_get / file_put against the enrolled server.
@@ -218,6 +232,10 @@ func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {
 		d.rotateCredential(cmd)
 		return
 	}
+	if cmd.Type == protocol.TypeUpdatePins {
+		d.updatePins(cmd)
+		return
+	}
 
 	if first := d.seen.Add(cmd.ID); !first {
 		// A duplicate usually means the original result was lost, so replaying
@@ -274,6 +292,9 @@ func (d *Dispatcher) run(parent context.Context, j job) {
 	case protocol.TypeCollectFacts:
 		startedAt := time.Now()
 		collected := facts.Collect(ctx)
+		if d.integrity != nil {
+			collected.Integrity = d.integrity()
+		}
 		finishedAt := time.Now()
 		duration := finishedAt.Sub(startedAt).Milliseconds()
 		d.finish(j.cmd.Type, &protocol.Result{
@@ -387,7 +408,9 @@ func durable(cmdType string) bool {
 	case protocol.TypeCollectFacts, protocol.TypePtyOpen, protocol.TypeUpdateGroups,
 		// The server stops waiting for a rotation acknowledgement after a
 		// minute, so a replayed one would only arrive for a closed rotation.
-		protocol.TypeRotateCredential:
+		protocol.TypeRotateCredential,
+		// Re-sent on every connect until the agent reports holding it.
+		protocol.TypeUpdatePins:
 		return false
 	}
 	return true
@@ -488,7 +511,7 @@ func (d *Dispatcher) runUpdate(parent context.Context, cmd protocol.Command) {
 	defer cancel()
 
 	startedAt := time.Now()
-	err := update.Apply(ctx, d.serverURL, cmd.Update)
+	err := update.Apply(ctx, d.serverURL, d.updateClient, cmd.Update)
 	finishedAt := time.Now()
 	duration := finishedAt.Sub(startedAt).Milliseconds()
 
@@ -534,6 +557,32 @@ func (d *Dispatcher) rotateCredential(cmd protocol.Command) {
 		return
 	}
 	d.log.Info("rotated credential staged", "id", cmd.ID)
+	d.publish(&protocol.Result{
+		V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
+		Kind: protocol.KindResult, Status: protocol.StatusCompleted,
+		AgentVersion: buildinfo.Version,
+	})
+}
+
+// updatePins stages a delivered pin set. Nothing is enforced until a
+// connection matches it (see internal/pins), so a wrong set cannot cut the
+// device off.
+func (d *Dispatcher) updatePins(cmd protocol.Command) {
+	if d.stagePins == nil {
+		d.reject(cmd.Type, cmd.ID, protocol.ErrUnsupportedType, "pin updates not supported")
+		return
+	}
+	if err := d.stagePins(cmd.TLSPins); err != nil {
+		d.log.Error("could not stage pin set", "id", cmd.TLSPins.ID, "err", err)
+		d.publish(&protocol.Result{
+			V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
+			Kind: protocol.KindResult, Status: protocol.StatusFailed,
+			ErrorCode: protocol.ErrPinsInvalid, Error: err.Error(),
+			AgentVersion: buildinfo.Version,
+		})
+		return
+	}
+	d.log.Info("TLS pin set staged", "id", cmd.TLSPins.ID)
 	d.publish(&protocol.Result{
 		V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
 		Kind: protocol.KindResult, Status: protocol.StatusCompleted,

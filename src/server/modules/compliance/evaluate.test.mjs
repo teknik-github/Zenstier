@@ -235,5 +235,13 @@ check("sshd jail active", evaluate({ type: "fail2ban_jail_active", jail: "sshd" 
 check("recidive not active", evaluate({ type: "fail2ban_jail_active", jail: "recidive" }, withFw({}, f2b()), NOW), "FAIL", "active: sshd");
 check("jail unreadable is unknown", evaluate({ type: "fail2ban_jail_active", jail: "sshd" }, withFw({}, f2b({ jails: [], error: "socket: permission denied" })), NOW), "UNKNOWN");
 
+console.log("agent integrity");
+const integrity = { type: "agent_integrity" };
+check("verified release passes", evaluate(integrity, facts(), NOW, { state: "OK", reasons: [], binaryVerdict: "release" }), "PASS", "signed release");
+check("unsigned build passes on baseline", evaluate(integrity, facts(), NOW, { state: "OK", reasons: [], binaryVerdict: "unsigned" }), "PASS", "baseline");
+check("suspected fails with reasons", evaluate(integrity, facts(), NOW, { state: "SUSPECTED", reasons: ["Unit file changed: /etc/systemd/system/zenstier.service"], binaryVerdict: "release" }), "FAIL", "Unit file changed");
+check("never reported is unknown", evaluate(integrity, facts(), NOW, null), "UNKNOWN", "not reported");
+check("does not need an inventory", evaluate(integrity, null, NOW, { state: "OK", reasons: [], binaryVerdict: "release" }), "PASS");
+
 console.log(`\n${total - failures}/${total} passed`);
 assert.strictEqual(failures, 0, `${failures} case(s) failed`);

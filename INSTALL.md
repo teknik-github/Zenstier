@@ -319,6 +319,80 @@ by the server (the token keeps a bcrypt hash, as at enrollment).
 rotate; the interval needs `team:manage_settings`. `pnpm rotation:verify`
 checks the whole flow against the running broker, database and Redis.
 
+## Optional: TLS pinning for agents
+
+By default an agent accepts any broker certificate that chains to its CA
+file, and any dashboard certificate the system trust store accepts. Pinning
+narrows that to specific public keys, checked **after** normal verification
+(chain and host name still have to pass).
+
+A pin is the base64 SHA-256 of a certificate's public key (SPKI), the value
+curl calls `--pinnedpubkey sha256//<pin>`:
+
+```bash
+pnpm tls:pin infra/mosquitto/certs/server.crt   # broker (bootstrap prints it too)
+pnpm tls:pin /etc/ssl/zenstier/fullchain.pem     # dashboard, the first cert is the leaf
+pnpm tls:pin --key next.key                      # a key you have not deployed yet
+```
+
+```bash
+AGENT_TLS_BROKER_CERT_FILE=infra/mosquitto/certs/server.crt  # its pin is always included
+AGENT_TLS_BROKER_PINS=<pin of the next key>                   # optional extras, comma-separated
+AGENT_TLS_SERVER_CERT_FILE=/etc/ssl/zenstier/fullchain.pem
+AGENT_TLS_SERVER_PINS=
+```
+
+The set goes to new agents in the enrollment response, and to existing agents
+(`update_pins`) every time they connect until they hold it. An agent never
+enforces a delivered set straight away: it keeps it **pending** beside the set
+it enforces, accepts either, and switches when a connection presents a key in
+the new set. So a typo in a pin never cuts a device off; the device page shows
+it as pending.
+
+To rotate a certificate:
+
+1. Generate the new key, add its pin to `AGENT_TLS_*_PINS` and restart the
+   dashboard and worker. Agents pick the set up on their next connect (the
+   current key's pin stays in via `*_CERT_FILE`).
+2. Wait until the device pages show the set as held (enforced or pending) on
+   every device. A device that was offline for the whole of step 1 and 2 only
+   knows the old key, and step 3 would leave it unable to connect.
+3. Deploy the new certificate and update `*_CERT_FILE`. Agents switch to the
+   new set on their next connection; then drop the old pin.
+
+An enrollment can also pin the dashboard for the enrollment request itself:
+the install command shows `--server-pin <pin>` when the dashboard is served
+over https and `AGENT_TLS_SERVER_*` is set (`install.sh` passes it on and pins
+its downloads too). A plain `http://` dashboard cannot be pinned: the agent
+ignores server pins for it and logs a warning. Leaving the variables unset
+delivers nothing; agents that were pinned keep their pins.
+
+## Optional: agent tamper detection
+
+Agents report, on every connect and with each inventory collection, the
+SHA-256 of their running binary, of their systemd unit and drop-ins, and of a
+normalised view of the security-relevant config (broker, CA file and its
+content, server URL, execution limits; not the password, groups or pins,
+which the agent rewrites itself), plus the config file's mode and owner and
+their TLS pins. The first report is the device's baseline.
+
+A later change Zenstier did not make marks the device **tamper suspected**:
+a binary other than the one `update_agent` or a rollout sent (or the one an
+automatic rollback restored), an edited unit or config, or pins Zenstier did
+not deliver. A binary that differs from the signed release for its own
+version and arch is suspicious from the first report; every signed release
+the server has offered is remembered for this. Unsigned (dev) builds are
+simply baselined.
+
+A suspicion is audited, fails the **Agent integrity verified** compliance
+rule, and fires **Agent tamper suspected** alert rules (webhook and Telegram,
+like any alert). It stays until someone with `device:manage_integrity` (Owner
+and Admin by default) clicks **Accept as new baseline** on the device page.
+
+This catches drift and careless tampering. It does **not** stop an attacker
+with root on the host, who can make the agent report whatever they like.
+`pnpm integrity:verify` exercises the server side against the database.
+
 ## Optional: alert delivery
 
 Alerts are recorded regardless; these just decide where they are *sent*.

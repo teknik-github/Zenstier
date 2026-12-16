@@ -11,6 +11,7 @@ import { logger } from "@/server/infrastructure/logger/logger";
 import { publishCommand } from "@/server/infrastructure/mqtt/publisher";
 import { PROTOCOL_VERSION, topics } from "@/lib/protocol";
 import { holdAgentUpdateIfRequired } from "@/server/modules/approvals/agent-update.gate";
+import { expectAgentUpdate } from "@/server/modules/devices/integrity.service";
 
 const log = logger.child({ module: "agent-update" });
 
@@ -150,6 +151,10 @@ export async function sendAgentUpdate(
       },
     }),
   ]);
+
+  // Before publishing: the agent can be back on the new binary within
+  // seconds, and that change must not look like tampering.
+  await expectAgentUpdate(device.id, release);
 
   await publishCommand(topics.command(device.deviceId), {
     v: PROTOCOL_VERSION,

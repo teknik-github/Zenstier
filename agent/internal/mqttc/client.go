@@ -22,6 +22,7 @@ import (
 	"github.com/zenstier/agent/internal/creds"
 	"github.com/zenstier/agent/internal/metrics"
 	"github.com/zenstier/agent/internal/osinfo"
+	"github.com/zenstier/agent/internal/pins"
 	"github.com/zenstier/agent/internal/protocol"
 )
 
@@ -49,20 +50,27 @@ type Client struct {
 	onOnline func()
 	onUp     func()
 	onDown   func()
+	// Builds the integrity report sent with each on-connect status.
+	integrity func() *protocol.Integrity
 }
 
 // New builds the broker client. onCommand is invoked for every inbound command
 // message and must not block. store supplies the password for each attempt
-// and persists every config change.
+// and persists every config change. pinStore, if not nil, checks the broker's
+// chain against the broker pins after normal verification.
 func New(
 	cfg *config.Config,
 	store *creds.Store,
+	pinStore *pins.Store,
 	onCommand mqtt.MessageHandler,
 	log *slog.Logger,
 ) (*Client, error) {
 	tlsCfg := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		ServerName: cfg.MQTT.Host,
+	}
+	if pinStore != nil {
+		tlsCfg.VerifyConnection = pinStore.VerifyConnection(pins.Broker)
 	}
 	if cfg.MQTT.CAFile != "" {
 		pem, err := os.ReadFile(cfg.MQTT.CAFile)
@@ -179,6 +187,10 @@ func New(
 		}
 
 		rollback := c.pendingRollback()
+		var integrity *protocol.Integrity
+		if c.integrity != nil {
+			integrity = c.integrity()
+		}
 		online, _ := json.Marshal(protocol.Status{
 			V:            protocol.Version,
 			State:        "online",
@@ -192,6 +204,7 @@ func New(
 			Metrics:      snapshotMetrics(),
 			Rollback:     rollback,
 			CredentialID: store.ActiveID(),
+			Integrity:    integrity,
 		})
 		t := client.Publish(statusTopic, 1, true, online)
 		if !t.WaitTimeout(15*time.Second) || t.Error() != nil {
@@ -332,6 +345,10 @@ func (c *Client) Probe() {
 	c.mqtt.IsConnectionOpen()
 	c.currentGroups()
 }
+
+// SetIntegrityReporter attaches a report to every on-connect status. Must be
+// called before Connect.
+func (c *Client) SetIntegrityReporter(fn func() *protocol.Integrity) { c.integrity = fn }
 
 // SetOnOnline registers a callback run after every online status the broker
 // acknowledged, on paho's goroutine. Must be called before Connect.

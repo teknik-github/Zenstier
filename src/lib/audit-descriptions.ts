@@ -116,6 +116,8 @@ const ACTION_LABELS: Record<string, string> = {
   DEVICE_CREDENTIAL_ROTATION_REQUESTED: "Credential rotation requested",
   DEVICE_CREDENTIAL_ROTATED: "Credential rotated",
   DEVICE_CREDENTIAL_ROTATION_FAILED: "Credential rotation failed",
+  DEVICE_TAMPER_SUSPECTED: "Agent tamper suspected",
+  DEVICE_TAMPER_ACKNOWLEDGED: "Agent integrity baseline accepted",
 };
 
 const IP_DENY_REASONS: Record<string, string> = {
@@ -416,6 +418,18 @@ export function auditDetail(entry: AuditEntryLike): string {
       return `${device}${how}${error ? `: ${error}` : ""}`;
     }
 
+    case "DEVICE_TAMPER_SUSPECTED":
+    case "DEVICE_TAMPER_ACKNOWLEDGED": {
+      const device = str(m.name) ?? str(m.deviceId) ?? "a device";
+      const reasons = Array.isArray(m.reasons)
+        ? m.reasons.filter((r): r is string => typeof r === "string")
+        : [];
+      if (entry.action === "DEVICE_TAMPER_ACKNOWLEDGED") {
+        return reasons.length ? `${device} (was: ${reasons.join("; ")})` : device;
+      }
+      return reasons.length ? `${device}: ${reasons.join("; ")}` : device;
+    }
+
     case "TEAM_CREATED":
     case "TEAM_DELETED":
       return str(m.name) ?? "the team";
@@ -450,7 +464,7 @@ export function auditDetail(entry: AuditEntryLike): string {
       const name = str(m.name);
       const device = str(m.device);
       const value =
-        typeof m.value !== "number"
+        typeof m.value !== "number" || m.metric === "TAMPER"
           ? null
           : m.metric === "COMPLIANCE"
             ? `${m.value} failing check${m.value === 1 ? "" : "s"}`

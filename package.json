@@ -33,7 +33,9 @@
     "ssrf:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-ssrf.ts",
     "access:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-access.ts",
     "access:reset": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/access-reset.ts",
-    "rotation:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-rotation.ts"
+    "rotation:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-rotation.ts",
+    "integrity:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-integrity.ts",
+    "tls:pin": "sh scripts/tls-pin.sh"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.11.3",

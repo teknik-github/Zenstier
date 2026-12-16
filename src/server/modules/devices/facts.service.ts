@@ -8,6 +8,7 @@ import { publishCommand } from "@/server/infrastructure/mqtt/publisher";
 import { publish, deviceChannel } from "@/server/infrastructure/events/bus";
 import { PROTOCOL_VERSION, topics, type Facts } from "@/lib/protocol";
 import { evaluateDeviceOnFacts } from "@/server/modules/compliance/compliance.service";
+import { recordIntegrity } from "@/server/modules/devices/integrity.service";
 
 const log = logger.child({ module: "facts" });
 
@@ -77,9 +78,19 @@ export async function requestFactsIfDue(device: {
 export async function storeFacts(publicDeviceId: string, facts: Facts) {
   const device = await prisma.device.findUnique({
     where: { deviceId: publicDeviceId },
-    select: { id: true },
+    select: { id: true, deviceId: true, teamId: true, name: true, arch: true, agentVersion: true },
   });
   if (!device) return;
+
+  // Before compliance below, which reads the integrity state. The periodic
+  // collection is what notices an edited unit or config before a restart.
+  if (facts.integrity) {
+    try {
+      await recordIntegrity(device, facts.integrity, { skipCompliance: true });
+    } catch (err) {
+      log.error("could not record agent integrity", { deviceId: publicDeviceId, error: String(err) });
+    }
+  }
 
   const pendingUpdates = facts.updates.length;
   const securityUpdates = facts.updates.filter((u) => u.security).length;

@@ -27,6 +27,13 @@ export interface FactsSnapshot {
   fail2ban?: Fail2banFacts | null;
 }
 
+/** The device's agent integrity state (integrity.service.ts). */
+export interface IntegritySnapshotLite {
+  state: "OK" | "SUSPECTED";
+  reasons: string[];
+  binaryVerdict: string;
+}
+
 export interface Evaluation {
   status: ComplianceStatusName;
   /** Why it passed or failed, or why it could not be decided. */
@@ -92,7 +99,11 @@ export function evaluate(
   rule: RuleConfig,
   facts: FactsSnapshot | null,
   now: Date = new Date(),
+  integrity?: IntegritySnapshotLite | null,
 ): Evaluation {
+  // Integrity is reported on connect, independently of the inventory.
+  if (rule.type === "agent_integrity") return evaluateIntegrity(integrity ?? null);
+
   if (rule.type === "facts_fresh") {
     if (!facts?.collectedAt) return fail("No inventory has been collected");
     const elapsed = now.getTime() - facts.collectedAt.getTime();
@@ -123,6 +134,25 @@ export function evaluate(
     case "fail2ban_jail_active":
       return evaluateFail2ban(rule, facts);
   }
+}
+
+// ── Agent integrity ──────────────────────────────────────────────────────────
+
+function evaluateIntegrity(integrity: IntegritySnapshotLite | null): Evaluation {
+  if (!integrity) {
+    return {
+      status: "UNKNOWN",
+      detail: "The agent has not reported its integrity (it may predate the feature; update it)",
+    };
+  }
+  if (integrity.state === "SUSPECTED") {
+    return fail(integrity.reasons.length ? list(integrity.reasons, 3) : "Tamper suspected");
+  }
+  return pass(
+    integrity.binaryVerdict === "release"
+      ? "Matches its baseline; the binary is a signed release"
+      : "Matches its baseline",
+  );
 }
 
 // ── Firewall ─────────────────────────────────────────────────────────────────

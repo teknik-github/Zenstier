@@ -51,6 +51,9 @@ enum AlertMetric {
   /// Fires while a device fails a compliance check of at least `threshold`
   /// severity (1 info, 2 warning, 3 critical).
   COMPLIANCE
+  /// Fires while a device's agent integrity is suspected (its binary, unit
+  /// or config changed outside Zenstier's own update flow).
+  TAMPER
 }
 
 enum AlertState {
@@ -144,6 +147,8 @@ enum AuditAction {
   DEVICE_CREDENTIAL_ROTATION_REQUESTED
   DEVICE_CREDENTIAL_ROTATED
   DEVICE_CREDENTIAL_ROTATION_FAILED
+  DEVICE_TAMPER_SUSPECTED
+  DEVICE_TAMPER_ACKNOWLEDGED
 }
 
 /// Where a device's broker credential rotation stands. See
@@ -552,6 +557,7 @@ model Device {
   complianceTransitions ComplianceTransition[]
   rolloutEntries        AgentRolloutDevice[]
   updateRollbacks       AgentUpdateRollback[]
+  integrity             DeviceIntegrity?
 
   @@index([userId])
   @@index([teamId])
@@ -1407,4 +1413,68 @@ model AgentUpdateRollback {
   @@unique([deviceId, rolledBackAt])
   @@index([reportedAt])
   @@map("agent_update_rollbacks")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Agent integrity (tamper detection)
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum IntegrityState {
+  OK
+  /// Something changed outside Zenstier's own flows; stays until a member
+  /// accepts the current state as the new baseline.
+  SUSPECTED
+}
+
+/// What a device's agent reported about itself (binary, unit files, config,
+/// TLS pins) against the baseline it is expected to match. A root attacker on
+/// the host can forge the report; this catches drift and careless tampering.
+/// See src/server/modules/devices/integrity.service.ts.
+model DeviceIntegrity {
+  deviceId String @id @map("device_id")
+
+  state          IntegrityState @default(OK)
+  /// Expected values: { binarySha256, agentVersion, units, configSha256,
+  /// configMode, configUid, configGid, pins }.
+  baseline       Json
+  baselineAt     DateTime       @map("baseline_at")
+  /// The latest report, as received.
+  reported       Json
+  reportedAt     DateTime       @map("reported_at")
+  /// "release" (matches a signed release), "unsigned" (no release known for
+  /// its version and arch) or "mismatch" (differs from that release).
+  binaryVerdict  String         @map("binary_verdict")
+  /// Why the state is SUSPECTED; empty when OK.
+  reasons        String[]       @default([])
+  suspectedAt    DateTime?      @map("suspected_at")
+  acknowledgedAt DateTime?      @map("acknowledged_at")
+  acknowledgedBy String?        @map("acknowledged_by")
+  /// Set when Zenstier sends update_agent: { sha256, version, at }. A binary
+  /// change to this hash is the update arriving.
+  expectedBinary Json?          @map("expected_binary")
+  /// The baseline binary an accepted update replaced: { sha256, version,
+  /// replacedAt }. An automatic rollback restores it.
+  previousBinary Json?          @map("previous_binary")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([state])
+  @@map("device_integrity")
+}
+
+/// Binary hashes of signed agent releases Zenstier has offered, kept after
+/// the release files are replaced so older agents can still be checked.
+model AgentReleaseHash {
+  id          String   @id @default(cuid())
+  version     String
+  arch        String
+  sha256      String
+  firstSeenAt DateTime @default(now()) @map("first_seen_at")
+
+  @@unique([version, arch, sha256])
+  @@index([version, arch])
+  @@map("agent_release_hashes")
 }

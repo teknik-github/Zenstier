@@ -6,9 +6,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -18,9 +20,11 @@ import (
 	"github.com/zenstier/agent/internal/creds"
 	"github.com/zenstier/agent/internal/dispatch"
 	"github.com/zenstier/agent/internal/enroll"
+	"github.com/zenstier/agent/internal/integrity"
 	"github.com/zenstier/agent/internal/logging"
 	"github.com/zenstier/agent/internal/mqttc"
 	"github.com/zenstier/agent/internal/osinfo"
+	"github.com/zenstier/agent/internal/pins"
 	"github.com/zenstier/agent/internal/protocol"
 	"github.com/zenstier/agent/internal/pty"
 	"github.com/zenstier/agent/internal/sdnotify"
@@ -44,6 +48,19 @@ func (p outboxPublisher) Publish(payload []byte) spool.Delivery {
 	return p.c.PublishResultPayload(payload)
 }
 
+// listFlag collects a repeatable, comma-separable flag.
+type listFlag []string
+
+func (l *listFlag) String() string { return strings.Join(*l, ",") }
+func (l *listFlag) Set(v string) error {
+	for _, part := range strings.Split(v, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			*l = append(*l, part)
+		}
+	}
+	return nil
+}
+
 // Enroll registers this host and writes the agent config.
 func Enroll(args []string) error {
 	fs := flag.NewFlagSet("enroll", flag.ExitOnError)
@@ -51,6 +68,8 @@ func Enroll(args []string) error {
 	server := fs.String("server", "", "dashboard base URL, e.g. https://zenstier.example.com")
 	cfgPath := fs.String("config", config.DefaultPath, "config file path")
 	force := fs.Bool("force", false, "overwrite an existing configuration")
+	var serverPins listFlag
+	fs.Var(&serverPins, "server-pin", "SPKI pin (base64 SHA-256) the dashboard must present; repeatable")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -58,6 +77,13 @@ func Enroll(args []string) error {
 	if *token == "" || *server == "" {
 		fs.Usage()
 		return fmt.Errorf("--token and --server are required")
+	}
+	flagPins, err := pins.ParseList(serverPins)
+	if err != nil {
+		return fmt.Errorf("--server-pin: %w", err)
+	}
+	if len(flagPins) > 0 && !pins.IsHTTPS(*server) {
+		return fmt.Errorf("--server-pin needs an https:// --server: plain http cannot be pinned")
 	}
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("enroll must run as root (writes %s)", *cfgPath)
@@ -70,7 +96,18 @@ func Enroll(args []string) error {
 	}
 
 	fmt.Printf("Enrolling %s with %s...\n", osinfo.Cached().Hostname, *server)
-	resp, err := enroll.Enroll(*server, *token)
+	var client *http.Client
+	if len(flagPins) > 0 {
+		// The token and the returned credentials only travel to a server
+		// presenting one of these keys.
+		client = pins.NewStore(config.TLSPins{Server: config.EndpointPins{ID: "install", Pins: flagPins}}, nil).
+			HTTPClient(30 * time.Second)
+	}
+	resp, err := enroll.Enroll(*server, *token, client)
+	if err != nil {
+		return err
+	}
+	tlsPins, err := enrollmentPins(resp, flagPins)
 	if err != nil {
 		return err
 	}
@@ -85,6 +122,7 @@ func Enroll(args []string) error {
 		Username: resp.MQTT.Username,
 		Password: resp.MQTT.Password,
 	}
+	cfg.TLSPins = tlsPins
 
 	// A private CA is delivered inside the authenticated enrollment response,
 	// never fetched over an unauthenticated channel.
@@ -105,9 +143,63 @@ func Enroll(args []string) error {
 
 	fmt.Printf("✓ Enrolled as %s\n", resp.DeviceID)
 	fmt.Printf("  config: %s (0600)\n", *cfgPath)
-	fmt.Printf("  broker: %s:%d\n\n", resp.MQTT.Host, resp.MQTT.Port)
+	fmt.Printf("  broker: %s:%d\n", resp.MQTT.Host, resp.MQTT.Port)
+	fmt.Printf("  pins:   broker %s, server %s\n\n", describePins(tlsPins.Broker), describePins(tlsPins.Server))
 	fmt.Println("Next: systemctl enable --now zenstier")
 	return nil
+}
+
+// enrollmentPins decides the pins a new config starts with. Pins given with
+// --server-pin were just enforced on the enrollment request, so they start
+// enforced. The server's own set is staged like any update_pins: enforced
+// once a connection presents a key in it. The server set is first checked
+// against the key the enrollment connection presented, so a misconfigured
+// server set fails here, loudly, rather than on every later transfer.
+func enrollmentPins(resp *enroll.Response, flagPins []string) (config.TLSPins, error) {
+	var initial config.TLSPins
+	if len(flagPins) > 0 {
+		initial.Server = config.EndpointPins{ID: "install", Pins: flagPins}
+	}
+	if resp.TLSPins == nil {
+		return initial, nil
+	}
+	store := pins.NewStore(initial, nil)
+	serverSet := resp.TLSPins.Server
+	if len(serverSet) > 0 {
+		if resp.TLS == nil {
+			fmt.Println("  warning: the server sent dashboard pins but --server is plain http, which cannot be pinned; ignoring them")
+			serverSet = nil
+		} else {
+			canonical, err := pins.ParseList(serverSet)
+			if err != nil {
+				return initial, fmt.Errorf("server sent invalid pins: %w", err)
+			}
+			if !pins.MatchChains(resp.TLS.VerifiedChains, canonical) {
+				return initial, fmt.Errorf("the server's pin set (AGENT_TLS_SERVER_PINS) does not include the key it presented; fix it before enrolling")
+			}
+		}
+	}
+	if err := store.Stage(resp.TLSPins.ID, resp.TLSPins.Broker, serverSet); err != nil {
+		return initial, fmt.Errorf("server sent invalid pins: %w", err)
+	}
+	if resp.TLS != nil {
+		// Promotes the server set: the enrollment connection matched it.
+		_ = store.Verify(pins.Server, resp.TLS.VerifiedChains)
+	}
+	return store.Snapshot(), nil
+}
+
+func describePins(e config.EndpointPins) string {
+	switch {
+	case len(e.Pins) > 0 && len(e.Pending) > 0:
+		return fmt.Sprintf("%d pinned, %d set(s) pending", len(e.Pins), len(e.Pending))
+	case len(e.Pins) > 0:
+		return fmt.Sprintf("%d pinned", len(e.Pins))
+	case len(e.Pending) > 0:
+		return "pending first connection"
+	default:
+		return "not pinned"
+	}
 }
 
 // Run is the daemon entry point invoked by systemd.
@@ -168,24 +260,62 @@ func Run(args []string) error {
 		return client.PublishResult(r)
 	})
 
-	d := dispatch.New(cfg.DeviceID, cfg.Exec, pub, log)
-	d.SetTransferClient(transfer.New(cfg.ServerURL))
-	d.SetUpdater(cfg.ServerURL, func() {
-		restartRequested.Store(true)
-		stop()
-	})
-
-	// Owns every later write of the config file: rotated credentials and
-	// group membership.
+	// Owns every later write of the config file: rotated credentials, group
+	// membership and pins.
 	store := creds.New(cfg, func(c *config.Config) error {
 		return config.Save(*cfgPath, c)
 	})
-	d.SetCredentialStager(store.Stage)
 
-	client, err = mqttc.New(cfg, store, d.HandleMessage, log)
+	pinStore := pins.NewStore(cfg.TLSPins, func(p config.TLSPins) error {
+		return store.Update(func(c *config.Config) { c.TLSPins = p })
+	})
+	pinStore.OnPromote(func(e pins.Endpoint, id string) {
+		log.Info("TLS pin set now enforced", "endpoint", e, "id", id)
+	})
+	if pinStore.Pinned(pins.Server) && !pins.IsHTTPS(cfg.ServerURL) {
+		log.Warn("server pins are configured but server_url is plain http, which cannot be pinned", "server_url", cfg.ServerURL)
+	}
+	serverHTTP := pinStore.HTTPClient(0)
+	probeServer := func() {
+		if !pinStore.HasPending(pins.Server) {
+			return
+		}
+		pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := pinStore.ProbeServer(pctx, cfg.ServerURL); err != nil {
+			log.Warn("could not check the pending server pin set", "err", err)
+		}
+	}
+
+	d := dispatch.New(cfg.DeviceID, cfg.Exec, pub, log)
+	d.SetTransferClient(transfer.New(cfg.ServerURL).WithHTTPClient(serverHTTP))
+	d.SetUpdater(cfg.ServerURL, serverHTTP, func() {
+		restartRequested.Store(true)
+		stop()
+	})
+	d.SetCredentialStager(store.Stage)
+	d.SetPinStager(func(u *protocol.PinUpdate) error {
+		server := u.Server
+		if len(server) > 0 && !pins.IsHTTPS(cfg.ServerURL) {
+			log.Warn("ignoring server pins: server_url is plain http", "server_url", cfg.ServerURL)
+			server = nil
+		}
+		if err := pinStore.Stage(u.ID, u.Broker, server); err != nil {
+			return err
+		}
+		go probeServer()
+		return nil
+	})
+
+	reporter := &integrity.Reporter{ConfigPath: *cfgPath, Pins: pinStore.Snapshot}
+	d.SetIntegrityReporter(reporter.Collect)
+
+	client, err = mqttc.New(cfg, store, pinStore, d.HandleMessage, log)
 	if err != nil {
 		return err
 	}
+	client.SetIntegrityReporter(reporter.Collect)
+	go probeServer()
 
 	// After an automatic rollback, tell the server why this older version
 	// is running again. The report is removed once the broker has it.
@@ -380,6 +510,7 @@ func Status(args []string) error {
 		cred += fmt.Sprintf(", %d pending", n)
 	}
 	fmt.Printf("credential: %s\n", cred)
+	fmt.Printf("pins:    broker %s, server %s\n", describePins(cfg.TLSPins.Broker), describePins(cfg.TLSPins.Server))
 	return nil
 }
 

@@ -14,6 +14,7 @@ import {
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
 import { failingChecksByDevice } from "@/server/modules/compliance/compliance.service";
+import { integrityByDevice } from "@/server/modules/devices/integrity.service";
 import { SEVERITY_LABELS, COMPLIANCE_SEVERITIES } from "@/lib/compliance";
 
 const log = logger.child({ module: "alerts" });
@@ -31,6 +32,7 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   DISK: "Disk usage",
   OFFLINE: "Device offline",
   COMPLIANCE: "Compliance violation",
+  TAMPER: "Agent tamper suspected",
 };
 
 export function listRules(teamId: string) {
@@ -66,7 +68,7 @@ export async function createRule(
     if (![1, 2, 3].includes(input.threshold)) {
       throw new AlertError("Choose a minimum severity");
     }
-  } else if (input.metric !== AlertMetric.OFFLINE) {
+  } else if (input.metric !== AlertMetric.OFFLINE && input.metric !== AlertMetric.TAMPER) {
     if (input.threshold <= 0 || input.threshold > 100) {
       throw new AlertError("Threshold must be between 1 and 100 percent");
     }
@@ -367,6 +369,10 @@ export async function evaluateAlerts(now: Date = new Date()): Promise<number> {
       rule.metric === AlertMetric.COMPLIANCE
         ? await failingChecksByDevice(rule.teamId, rule.threshold)
         : null;
+    const integrity =
+      rule.metric === AlertMetric.TAMPER
+        ? await integrityByDevice(devices.map((d) => d.id))
+        : null;
 
     const readings: Reading[] = devices.map((d) => {
       if (failing) {
@@ -377,6 +383,17 @@ export async function evaluateAlerts(now: Date = new Date()): Promise<number> {
           value: checks.length,
           breached: checks.length > 0,
           detail: checks.join(", "),
+        };
+      }
+      if (integrity) {
+        const row = integrity.get(d.id);
+        const suspected = row?.state === "SUSPECTED";
+        return {
+          deviceId: d.id,
+          deviceName: d.name,
+          value: suspected ? 1 : 0,
+          breached: suspected,
+          detail: suspected ? row!.reasons.join("; ") : undefined,
         };
       }
       if (rule.metric === AlertMetric.OFFLINE) {
@@ -526,7 +543,8 @@ async function notify(
   );
   if (!url && !telegramReady) return;
 
-  const unit = rule.metric === AlertMetric.OFFLINE ? "" : "%";
+  const unit =
+    rule.metric === AlertMetric.OFFLINE || rule.metric === AlertMetric.TAMPER ? "" : "%";
   let summary =
     state === "firing"
       ? rule.metric === AlertMetric.OFFLINE
@@ -543,6 +561,13 @@ async function notify(
       state === "firing"
         ? `🔴 ${rule.name}: ${reading.deviceName} fails ${n} compliance check${n === 1 ? "" : "s"} (${severity} or worse): ${reading.detail}`
         : `✅ ${rule.name}: ${reading.deviceName} passes its ${severity}-or-worse compliance checks again`;
+  }
+
+  if (rule.metric === AlertMetric.TAMPER) {
+    summary =
+      state === "firing"
+        ? `🔴 ${rule.name}: agent integrity on ${reading.deviceName} changed outside Zenstier: ${reading.detail ?? "see the device page"}`
+        : `✅ ${rule.name}: ${reading.deviceName}'s agent state was accepted as its new baseline`;
   }
 
   // Channels are independent: a broken webhook must not suppress Telegram,

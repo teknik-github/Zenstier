@@ -25,6 +25,8 @@ import { DeviceFirewall } from "@/components/firewall/device-firewall";
 import { fail2banFrom, firewallFrom } from "@/server/modules/firewall/firewall-facts";
 import { listDeviceRollbacks } from "@/server/modules/devices/agent-rollback.service";
 import { UpdateRollbacks } from "@/components/updates/update-rollbacks";
+import { IntegrityPanel } from "@/components/devices/integrity-panel";
+import { getIntegrityView } from "@/server/modules/devices/integrity.service";
 
 export default async function DeviceDetailPage({
   params,
@@ -67,6 +69,17 @@ export default async function DeviceDetailPage({
 
   const online = device.status === "ONLINE";
   const rollbacks = await listDeviceRollbacks(ctx.team.id, device.id);
+
+  const integrityView = await getIntegrityView(device.id);
+  const integrity = integrityView
+    ? {
+        ...integrityView,
+        reportedAt: integrityView.reportedAt.toLocaleString(),
+        baselineAt: integrityView.baselineAt.toLocaleString(),
+        suspectedAt: integrityView.suspectedAt?.toLocaleString() ?? null,
+        acknowledgedAt: integrityView.acknowledgedAt?.toLocaleString() ?? null,
+      }
+    : null;
 
   const rotation = device.credentialRotationState;
   const rotationInFlight = isRotationInFlight(rotation, device.credentialRotationUpdatedAt);
@@ -193,6 +206,9 @@ export default async function DeviceDetailPage({
             />
             {device.name}
             <Badge variant="outline">{online ? "online" : "offline"}</Badge>
+            {integrity?.state === "SUSPECTED" && (
+              <Badge variant="destructive">tamper suspected</Badge>
+            )}
             {failingChecks > 0 && (
               <Badge variant="destructive">
                 {failingChecks} failing compliance check{failingChecks === 1 ? "" : "s"}
@@ -246,6 +262,13 @@ export default async function DeviceDetailPage({
               rotatedAt={device.credentialRotatedAt?.toLocaleString() ?? null}
               updatedAt={device.credentialRotationUpdatedAt?.toLocaleString() ?? null}
               error={device.credentialRotationError}
+            />
+          </div>
+          <div className="mt-4">
+            <IntegrityPanel
+              deviceId={device.deviceId}
+              data={integrity}
+              canManage={ctx.can("device:manage_integrity")}
             />
           </div>
           {update && (

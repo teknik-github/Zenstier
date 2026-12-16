@@ -2,6 +2,7 @@ import { headers } from "next/headers";
 import { requirePermissionPage } from "@/server/modules/teams/context";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { DeviceManager, type DeviceRow } from "@/components/devices/device-manager";
+import { desiredPins } from "@/server/modules/devices/tls-pins";
 
 export default async function DevicesPage() {
   const ctx = await requirePermissionPage("device:read");
@@ -47,6 +48,7 @@ export default async function DevicesPage() {
       <DeviceManager
         devices={rows}
         serverUrl={serverUrl}
+        serverPins={desiredPins()?.server ?? []}
         canCreate={ctx.can("device:create")}
         canRevoke={ctx.can("device:revoke")}
         canDelete={ctx.can("device:delete")}

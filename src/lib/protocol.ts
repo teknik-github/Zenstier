@@ -68,6 +68,8 @@ export const commandTypeSchema = z.enum([
   "pty_open",
   /** Stage a new broker password. See "Credential rotation" below. */
   "rotate_credential",
+  /** Deliver a TLS pin set. See "TLS pins and integrity" below. */
+  "update_pins",
 ]);
 
 /**
@@ -151,6 +153,8 @@ export const commandPayloadSchema = z.object({
   pty: ptyOpenSchema.optional(),
   /** Present only for type = "rotate_credential". Never log this payload. */
   credential: z.lazy(() => credentialRotationSchema).optional(),
+  /** Present only for type = "update_pins". */
+  tls_pins: z.lazy(() => pinUpdateSchema).optional(),
 });
 
 export type CommandPayload = z.infer<typeof commandPayloadSchema>;
@@ -182,6 +186,8 @@ export const resultErrorCodeSchema = z.enum([
   "update_refused",
   /** rotate_credential: the agent could not persist the new password. */
   "credential_failed",
+  /** update_pins: the pin set was malformed or could not be saved. */
+  "pins_invalid",
 ]);
 
 /**
@@ -237,6 +243,7 @@ export const factsSchema = z.object({
    */
   firewall: z.lazy(() => firewallFactsSchema).optional().catch(undefined),
   fail2ban: z.lazy(() => fail2banFactsSchema).optional().catch(undefined),
+  integrity: z.lazy(() => integritySchema).optional().catch(undefined),
   truncated: z.boolean().optional(),
   errors: z.record(z.string(), z.string().max(1024)).optional(),
   collected_at: z.string().optional(),
@@ -437,6 +444,8 @@ export const statusPayloadSchema = z.object({
   rollback: updateRollbackSchema.optional().catch(undefined),
   /** Rotation id of the password this connection used (on-connect only). */
   credential_id: z.string().max(64).optional(),
+  /** On-connect only; see "TLS pins and integrity". */
+  integrity: z.lazy(() => integritySchema).optional().catch(undefined),
 });
 
 export type StatusPayload = z.infer<typeof statusPayloadSchema>;
@@ -457,6 +466,64 @@ export const CREDENTIAL_ID_PREFIX = "cred-";
 export const credentialRotationSchema = z.object({
   password: z.string().min(32).max(256),
 });
+
+// ── TLS pins and integrity ──────────────────────────────────────────────────
+//
+// update_pins delivers an SPKI pin set (base64 SHA-256 of the DER
+// SubjectPublicKeyInfo) for the broker and the dashboard. The agent keeps it
+// pending beside the set it enforces until a connection presents a key in it,
+// so a wrong set never cuts a device off (agent/internal/pins). The agent
+// reports both in `integrity.tls_pins`; the worker re-sends the configured set
+// on every connect until the agent holds it.
+//
+// `integrity` rides the on-connect status and facts: hashes of the running
+// binary, unit files and a normalised security-relevant view of the config.
+// A root attacker can forge it; it detects drift and careless tampering. See
+// src/server/modules/devices/integrity.service.ts.
+
+/** System command with no history row. */
+export const PINS_ID_PREFIX = "pins-";
+
+const pinSchema = z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
+const pinListSchema = z.array(pinSchema).max(16);
+
+export const pinUpdateSchema = z.object({
+  id: z.string().min(1).max(64),
+  broker: pinListSchema,
+  server: pinListSchema,
+});
+export type PinUpdate = z.infer<typeof pinUpdateSchema>;
+
+const endpointPinsSchema = z.object({
+  id: z.string().max(64).optional(),
+  pins: z.array(z.string().max(64)).max(16).default([]),
+  pending: z
+    .array(z.object({ id: z.string().max(64), pins: z.array(z.string().max(64)).max(16).default([]) }))
+    .max(5)
+    .default([]),
+});
+export type EndpointPinsReport = z.infer<typeof endpointPinsSchema>;
+
+const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
+
+export const integritySchema = z.object({
+  version: z.string().max(64).optional(),
+  arch: z.string().max(32).optional(),
+  binary_sha256: sha256Hex.optional(),
+  binary_path: z.string().max(512).optional(),
+  units: z
+    .array(z.object({ path: z.string().max(512), sha256: sha256Hex }))
+    .max(50)
+    .default([]),
+  config_sha256: sha256Hex.optional(),
+  config_path: z.string().max(512).optional(),
+  config_mode: z.string().regex(/^[0-7]{3,4}$/).optional(),
+  config_uid: z.number().int().nonnegative().optional(),
+  config_gid: z.number().int().nonnegative().optional(),
+  tls_pins: z.object({ broker: endpointPinsSchema, server: endpointPinsSchema }).optional(),
+  errors: z.record(z.string(), z.string().max(1024)).optional(),
+});
+export type IntegrityReport = z.infer<typeof integritySchema>;
 
 // ── Browser-facing SSE events ───────────────────────────────────────────────
 

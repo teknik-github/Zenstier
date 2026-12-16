@@ -113,6 +113,9 @@ export const ruleConfigSchema = z.discriminatedUnion("type", [
     type: z.literal("fail2ban_jail_active"),
     jail: jailName,
   }),
+  z.object({
+    type: z.literal("agent_integrity"),
+  }),
 ]);
 
 export type RuleConfig = z.infer<typeof ruleConfigSchema>;
@@ -129,6 +132,7 @@ export const RULE_TYPE_LABELS: Record<RuleType, string> = {
   firewall_port_restricted: "Port allowed only from listed sources",
   fail2ban_running: "fail2ban running",
   fail2ban_jail_active: "fail2ban jail active",
+  agent_integrity: "Agent integrity verified",
 };
 
 /** One line describing what the rule requires, for lists and notifications. */
@@ -167,6 +171,8 @@ export function describeRule(config: RuleConfig): string {
       return "fail2ban is running";
     case "fail2ban_jail_active":
       return `fail2ban jail ${config.jail} is active`;
+    case "agent_integrity":
+      return "The agent's binary, units and config match their baseline";
   }
 }
 

@@ -2,7 +2,11 @@
 # Zenstier agent installer.
 #
 #   curl -fsSL https://example.com/install.sh | sudo sh -s -- \
-#       --token zst_ent_xxx --server https://zenstier.example.com
+#       --token zst_ent_xxx --server https://zenstier.example.com \
+#       [--server-pin <base64 SPKI pin>]...
+#
+# --server-pin (repeatable) pins the dashboard's TLS key for the download and
+# the enrollment request: print it with `pnpm tls:pin <cert>` on the server.
 #
 # Wrapped in main() so a truncated download cannot execute a partial script.
 set -eu
@@ -15,7 +19,7 @@ UNIT=/etc/systemd/system/zenstier.service
 die() { echo "error: $*" >&2; exit 1; }
 
 main() {
-  TOKEN=""; SERVER=""; SOURCE=""; VERSION="latest"
+  TOKEN=""; SERVER=""; SOURCE=""; VERSION="latest"; PINS=""
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -23,6 +27,7 @@ main() {
       --server)  SERVER="$2"; shift 2 ;;
       --source)  SOURCE="$2"; shift 2 ;;
       --version) VERSION="$2"; shift 2 ;;
+      --server-pin) PINS="$PINS $2"; shift 2 ;;
       *) die "unknown argument: $1" ;;
     esac
   done
@@ -31,6 +36,18 @@ main() {
   [ -n "$TOKEN" ]  || die "--token is required"
   [ -n "$SERVER" ] || die "--server is required"
   [ -d /run/systemd/system ] || die "systemd is required"
+
+  CURL_PIN=""; ENROLL_PINS=""
+  if [ -n "$PINS" ]; then
+    case "$SERVER" in https://*) ;; *) die "--server-pin needs an https:// --server" ;; esac
+    for p in $PINS; do
+      p="${p#sha256//}"; p="${p#sha256/}"
+      case "$p" in ""|*[!A-Za-z0-9+/=]*) die "invalid --server-pin: $p" ;; esac
+      CURL_PIN="${CURL_PIN:+$CURL_PIN;}sha256//$p"
+      ENROLL_PINS="$ENROLL_PINS --server-pin $p"
+    done
+    CURL_PIN="--pinnedpubkey $CURL_PIN"
+  fi
 
   case "$(uname -m)" in
     x86_64|amd64)  ARCH=amd64 ;;
@@ -52,10 +69,12 @@ main() {
   else
     URL="$SERVER/downloads/$VERSION/zenstier-linux-$ARCH"
     echo "    downloading $URL"
-    curl -fsSL "$URL" -o "$TMP/zenstier" || die "download failed"
+    # shellcheck disable=SC2086 # CURL_PIN is two words or empty
+    curl -fsSL $CURL_PIN "$URL" -o "$TMP/zenstier" || die "download failed"
     # Verify the checksum when the server publishes one. An RMM installer is a
     # high-value supply-chain target; never skip this silently in production.
-    if curl -fsSL "$SERVER/downloads/$VERSION/SHA256SUMS" -o "$TMP/SHA256SUMS" 2>/dev/null; then
+    # shellcheck disable=SC2086
+    if curl -fsSL $CURL_PIN "$SERVER/downloads/$VERSION/SHA256SUMS" -o "$TMP/SHA256SUMS" 2>/dev/null; then
       ( cd "$TMP" && grep "zenstier-linux-$ARCH" SHA256SUMS \
           | sed "s|zenstier-linux-$ARCH|zenstier|" | sha256sum -c - ) \
         || die "checksum verification failed"
@@ -72,7 +91,8 @@ main() {
   # Enroll BEFORE enabling the service: a failed enrollment then leaves no
   # crash-looping daemon behind, only a binary.
   echo "==> Enrolling"
-  "$BIN_DIR/zenstier" enroll --token "$TOKEN" --server "$SERVER" --force \
+  # shellcheck disable=SC2086 # ENROLL_PINS is a flag list or empty
+  "$BIN_DIR/zenstier" enroll --token "$TOKEN" --server "$SERVER" --force $ENROLL_PINS \
     || die "enrollment failed"
 
   echo "==> Installing systemd unit"

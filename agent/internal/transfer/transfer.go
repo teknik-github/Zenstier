@@ -42,6 +42,13 @@ func New(serverURL string) *Client {
 	}
 }
 
+// WithHTTPClient replaces the HTTP client, e.g. with one that enforces the
+// server's TLS pins. It must not follow redirects.
+func (c *Client) WithHTTPClient(h *http.Client) *Client {
+	c.http = h
+	return c
+}
+
 // Result describes what was written or sent.
 type Result struct {
 	Bytes  int64

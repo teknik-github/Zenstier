@@ -15,7 +15,12 @@ import {
   severitiesAtLeast,
   type RuleConfig,
 } from "@/lib/compliance";
-import { evaluate, type Evaluation, type FactsSnapshot } from "./evaluate";
+import {
+  evaluate,
+  type Evaluation,
+  type FactsSnapshot,
+  type IntegritySnapshotLite,
+} from "./evaluate";
 import { fail2banFrom, firewallFrom } from "@/server/modules/firewall/firewall-facts";
 
 const log = logger.child({ module: "compliance" });
@@ -226,12 +231,34 @@ function inScope(rule: RuleRow, device: { groupId: string | null }): boolean {
   return rule.groupId !== null && rule.groupId === device.groupId;
 }
 
-function evaluateRow(rule: RuleRow, facts: FactsSnapshot | null, now: Date): Evaluation {
+function evaluateRow(
+  rule: RuleRow,
+  facts: FactsSnapshot | null,
+  now: Date,
+  integrity?: IntegritySnapshotLite | null,
+): Evaluation {
   const config = parseRuleConfig(rule.type, rule.config);
   if (!config) {
     return { status: "UNKNOWN", detail: "This rule's configuration is no longer valid" };
   }
-  return evaluate(config, facts, now);
+  return evaluate(config, facts, now, integrity);
+}
+
+/** Integrity state per device, read only when some rule needs it. */
+async function loadIntegrity(
+  rules: RuleRow[],
+  deviceIds: string[],
+): Promise<Map<string, IntegritySnapshotLite>> {
+  if (!rules.some((r) => r.type === "agent_integrity") || deviceIds.length === 0) {
+    return new Map();
+  }
+  const rows = await prisma.deviceIntegrity.findMany({
+    where: { deviceId: { in: deviceIds } },
+    select: { deviceId: true, state: true, reasons: true, binaryVerdict: true },
+  });
+  return new Map(
+    rows.map((r) => [r.deviceId, { state: r.state, reasons: r.reasons, binaryVerdict: r.binaryVerdict }]),
+  );
 }
 
 function jsonArray<T>(value: Prisma.JsonValue | undefined): T[] {
@@ -408,8 +435,13 @@ export async function evaluateDevice(
           }),
         );
 
+  const integrity = (await loadIntegrity(rules, [device.id])).get(device.id) ?? null;
   await persist(
-    rules.map((r) => ({ ruleId: r.id, deviceId: device.id, ...evaluateRow(r, snapshot, now) })),
+    rules.map((r) => ({
+      ruleId: r.id,
+      deviceId: device.id,
+      ...evaluateRow(r, snapshot, now, integrity),
+    })),
     now,
   );
 }
@@ -474,11 +506,17 @@ export async function evaluateRule(ruleId: string, now: Date = new Date()) {
       select: { deviceId: true, ...FACTS_SELECT },
     });
     const byDevice = new Map(facts.map((f) => [f.deviceId, f]));
+    const integrity = await loadIntegrity([rule], page.map((d) => d.id));
     await persist(
       page.map((d) => ({
         ruleId,
         deviceId: d.id,
-        ...evaluateRow(rule, snapshotFromRow(byDevice.get(d.id) ?? null), now),
+        ...evaluateRow(
+          rule,
+          snapshotFromRow(byDevice.get(d.id) ?? null),
+          now,
+          integrity.get(d.id) ?? null,
+        ),
       })),
       now,
     );

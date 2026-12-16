@@ -3,6 +3,7 @@ package enroll
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -33,6 +34,11 @@ type Response struct {
 	MQTT     MQTTCreds `json:"mqtt"`
 	CAPem    string    `json:"ca_pem"`
 	Groups   []string  `json:"groups"`
+	// TLSPins is the server's pin set, when it has one configured.
+	TLSPins *protocol.PinUpdate `json:"tls_pins,omitempty"`
+
+	// TLS is the enrollment connection's state; nil over plain http.
+	TLS *tls.ConnectionState `json:"-"`
 }
 
 type apiError struct {
@@ -40,8 +46,9 @@ type apiError struct {
 	Message string `json:"message"`
 }
 
-// Enroll posts the host facts and the token to the dashboard API.
-func Enroll(serverURL, token string) (*Response, error) {
+// Enroll posts the host facts and the token to the dashboard API. client
+// may enforce server pins given on the command line; nil uses a plain one.
+func Enroll(serverURL, token string, client *http.Client) (*Response, error) {
 	facts := osinfo.Cached()
 	body, err := json.Marshal(request{
 		Hostname:     facts.Hostname,
@@ -61,7 +68,9 @@ func Enroll(serverURL, token string) (*Response, error) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("User-Agent", "zenstier-agent/"+buildinfo.Version)
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("contact server: %w", err)
@@ -88,5 +97,6 @@ func Enroll(serverURL, token string) (*Response, error) {
 	if out.DeviceID == "" || out.MQTT.Password == "" {
 		return nil, fmt.Errorf("server returned an incomplete enrollment")
 	}
+	out.TLS = resp.TLS
 	return &out, nil
 }

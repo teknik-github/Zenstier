@@ -147,6 +147,8 @@ type Command struct {
 	Pty        *PtyOpen          `json:"pty,omitempty"`       // for type=pty_open
 	// For type=rotate_credential.
 	Credential *Credential `json:"credential,omitempty"`
+	// For type=update_pins.
+	TLSPins *PinUpdate `json:"tls_pins,omitempty"`
 }
 
 // Validate applies the checks that must pass before a command is queued.
@@ -181,6 +183,10 @@ func (c *Command) Validate() error {
 	case TypeRotateCredential:
 		if c.Credential == nil || c.Credential.Password == "" {
 			return fmt.Errorf("rotate_credential requires credential.password")
+		}
+	case TypeUpdatePins:
+		if c.TLSPins == nil || c.TLSPins.ID == "" {
+			return fmt.Errorf("update_pins requires tls_pins.id")
 		}
 	case TypeUpdateGroups, TypePing, TypeCollectFacts:
 	default:
@@ -271,6 +277,8 @@ type Facts struct {
 	// Nil only from agents that predate them.
 	Firewall *Firewall `json:"firewall,omitempty"`
 	Fail2ban *Fail2ban `json:"fail2ban,omitempty"`
+	// Integrity is the agent's self-report; see Integrity below.
+	Integrity *Integrity `json:"integrity,omitempty"`
 	// Set when a section was cut to keep the message under the broker's size
 	// limit. PackagesTotal still reports the real count.
 	Truncated   bool              `json:"truncated,omitempty"`
@@ -464,6 +472,8 @@ type Status struct {
 	// Rotation id of the password this connection authenticated with; only
 	// on the on-connect "online". See TypeRotateCredential.
 	CredentialID string `json:"credential_id,omitempty"`
+	// Only on the on-connect "online". See Integrity.
+	Integrity *Integrity `json:"integrity,omitempty"`
 }
 
 // ── Credential rotation ─────────────────────────────────────────────────────
@@ -484,4 +494,75 @@ const ErrCredentialFailed = "credential_failed"
 // logged or echoed in a result.
 type Credential struct {
 	Password string `json:"password"`
+}
+
+// ── TLS pins and integrity ──────────────────────────────────────────────────
+
+// TypeUpdatePins delivers a new SPKI pin set for the broker and the
+// dashboard. The agent keeps it pending beside the set it enforces until a
+// connection presents a key in it (see internal/pins), and reports both in
+// Integrity.TLSPins. The server re-sends it on every connect until the agent
+// holds it. Command ids carry the "pins-" prefix and have no history row.
+const TypeUpdatePins = "update_pins"
+
+// ErrPinsInvalid: the pin set was malformed or could not be persisted.
+const ErrPinsInvalid = "pins_invalid"
+
+// PinUpdate is the payload of update_pins. Pins are base64 SHA-256 of the
+// DER SubjectPublicKeyInfo; an empty list unpins that endpoint.
+type PinUpdate struct {
+	ID     string   `json:"id"`
+	Broker []string `json:"broker"`
+	Server []string `json:"server"`
+}
+
+// PinSet is one delivered set.
+type PinSet struct {
+	ID   string   `json:"id"`
+	Pins []string `json:"pins"`
+}
+
+// EndpointPinsReport is what an endpoint enforces (ID/Pins, empty when not
+// pinned) and the delivered sets still waiting for a matching connection.
+type EndpointPinsReport struct {
+	ID      string   `json:"id,omitempty"`
+	Pins    []string `json:"pins"`
+	Pending []PinSet `json:"pending,omitempty"`
+}
+
+// TLSPinsReport is the pin state of both endpoints.
+type TLSPinsReport struct {
+	Broker EndpointPinsReport `json:"broker"`
+	Server EndpointPinsReport `json:"server"`
+}
+
+// FileHash is a file and its SHA-256 (hex).
+type FileHash struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+// Integrity is the agent's report on what it runs as, attached to the
+// on-connect status and to facts. Anyone with root on the host can forge it:
+// it detects drift and careless tampering, not a determined attacker.
+type Integrity struct {
+	// Version and Arch of the running build, to look up the signed release.
+	Version string `json:"version,omitempty"`
+	Arch    string `json:"arch,omitempty"`
+	// SHA-256 of the running image (/proc/self/exe).
+	BinarySHA256 string `json:"binary_sha256,omitempty"`
+	BinaryPath   string `json:"binary_path,omitempty"`
+	// Unit files and drop-ins that exist.
+	Units []FileHash `json:"units,omitempty"`
+	// SHA-256 of the normalised security-relevant config view (see
+	// internal/integrity), as the file reads now.
+	ConfigSHA256 string `json:"config_sha256,omitempty"`
+	ConfigPath   string `json:"config_path,omitempty"`
+	ConfigMode   string `json:"config_mode,omitempty"`
+	ConfigUID    *int   `json:"config_uid,omitempty"`
+	ConfigGID    *int   `json:"config_gid,omitempty"`
+	// TLSPins in force and pending.
+	TLSPins *TLSPinsReport `json:"tls_pins,omitempty"`
+	// Parts that could not be read, by name.
+	Errors map[string]string `json:"errors,omitempty"`
 }

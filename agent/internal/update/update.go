@@ -121,7 +121,10 @@ func IsNewer(candidate, current string) (bool, error) {
 // executable, and puts it on probation. The previous binary is kept beside
 // it as <name>.prev, and a guard running that binary rolls back to it
 // unless the new one confirms itself (see probation.go).
-func Apply(ctx context.Context, serverURL string, u *protocol.AgentUpdate) error {
+//
+// client downloads the release; nil uses a plain client. The agent passes
+// one that enforces the server's TLS pins.
+func Apply(ctx context.Context, serverURL string, client *http.Client, u *protocol.AgentUpdate) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -129,10 +132,14 @@ func Apply(ctx context.Context, serverURL string, u *protocol.AgentUpdate) error
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
-	return applyTo(ctx, serverURL, u, exe)
+	return applyWith(ctx, client, serverURL, u, exe)
 }
 
 func applyTo(ctx context.Context, serverURL string, u *protocol.AgentUpdate, exe string) error {
+	return applyWith(ctx, nil, serverURL, u, exe)
+}
+
+func applyWith(ctx context.Context, client *http.Client, serverURL string, u *protocol.AgentUpdate, exe string) error {
 	key, err := PublicKey()
 	if err != nil {
 		return err
@@ -172,7 +179,9 @@ func applyTo(ctx context.Context, serverURL string, u *protocol.AgentUpdate, exe
 		return err
 	}
 	req.Header.Set("User-Agent", "zenstier-agent/"+buildinfo.Version)
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if client == nil {
+		client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("download: %w", err)

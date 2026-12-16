@@ -68,13 +68,19 @@ function EnrollmentInstructions({
   token,
   deviceId,
   serverUrl,
+  serverPins,
 }: {
   token: string;
   deviceId: string;
   serverUrl: string;
+  /** Pins the enrollment request itself must see; https only. */
+  serverPins: string[];
 }) {
   const [copied, setCopied] = useState(false);
-  const command = `sudo zenstier enroll --token ${token} --server ${serverUrl}`;
+  const pinFlags = serverUrl.startsWith("https://")
+    ? serverPins.map((p) => ` --server-pin ${p}`).join("")
+    : "";
+  const command = `sudo zenstier enroll --token ${token} --server ${serverUrl}${pinFlags}`;
 
   return (
     <div className="space-y-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-4">
@@ -277,12 +283,14 @@ function DeviceList({
 export function DeviceManager({
   devices,
   serverUrl,
+  serverPins = [],
   canCreate,
   canRevoke,
   canDelete,
 }: {
   devices: DeviceRow[];
   serverUrl: string;
+  serverPins?: string[];
   canCreate: boolean;
   canRevoke: boolean;
   canDelete: boolean;
@@ -333,6 +341,7 @@ export function DeviceManager({
                 token={state.token}
                 deviceId={state.deviceId}
                 serverUrl={serverUrl}
+                serverPins={serverPins}
               />
             )}
           </CardContent>

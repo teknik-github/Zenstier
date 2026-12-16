@@ -88,6 +88,32 @@ type Config struct {
 	Agent     AgentConfig `yaml:"agent"`
 	Spool     SpoolConfig `yaml:"spool"`
 	Groups    []string    `yaml:"groups,omitempty"`
+	// TLSPins restricts which keys the broker and the dashboard may present.
+	// Written by enrollment and update_pins; see internal/pins.
+	TLSPins TLSPins `yaml:"tls_pins,omitempty"`
+}
+
+// TLSPins holds the SPKI pin sets per endpoint. A pin is the base64
+// (standard, padded) SHA-256 of a certificate's DER SubjectPublicKeyInfo,
+// the same value as HPKP's pin-sha256 and curl's --pinnedpubkey sha256//.
+type TLSPins struct {
+	Broker EndpointPins `yaml:"broker,omitempty"`
+	Server EndpointPins `yaml:"server,omitempty"`
+}
+
+// EndpointPins is the enforced pin set of one endpoint plus sets the server
+// delivered that have not yet been seen on a connection. Empty Pins means
+// the endpoint is not pinned.
+type EndpointPins struct {
+	ID      string   `yaml:"id,omitempty"`
+	Pins    []string `yaml:"pins,omitempty"`
+	Pending []PinSet `yaml:"pending,omitempty"`
+}
+
+// PinSet is one delivered pin set and the id the server gave it.
+type PinSet struct {
+	ID   string   `yaml:"id"`
+	Pins []string `yaml:"pins"`
 }
 
 func Defaults() Config {
@@ -132,7 +158,12 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
+	return Parse(raw)
+}
 
+// Parse decodes a config file's contents and applies defaults, without the
+// permission check Load makes.
+func Parse(raw []byte) (*Config, error) {
 	cfg := Defaults()
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)

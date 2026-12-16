@@ -35,6 +35,21 @@ const envSchema = z.object({
   AGENT_MQTT_HOST: z.string().min(1).default("localhost"),
   AGENT_MQTT_PORT: z.coerce.number().int().positive().default(8883),
 
+  /**
+   * TLS pinning for agents: SPKI pins (base64 SHA-256 of the DER
+   * SubjectPublicKeyInfo, as printed by scripts/tls-pin.sh), comma-separated,
+   * for the broker and for this dashboard's HTTPS endpoint. The pin of each
+   * *_CERT_FILE is added to its list, so the certificate in use is always
+   * included and the lists only need the next key. Delivered at enrollment
+   * and pushed to agents on every connect; an agent only enforces a set once
+   * a connection has presented a key in it. Unset: agents are not pinned
+   * (and already-pinned agents keep their pins). See INSTALL.md.
+   */
+  AGENT_TLS_BROKER_PINS: z.string().default(""),
+  AGENT_TLS_SERVER_PINS: z.string().default(""),
+  AGENT_TLS_BROKER_CERT_FILE: z.string().optional(),
+  AGENT_TLS_SERVER_CERT_FILE: z.string().optional(),
+
   COMMAND_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(30),
 
   /**

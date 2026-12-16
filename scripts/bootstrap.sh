@@ -99,6 +99,8 @@ else
   ZENSTIER_LAN_IP="$LAN_IP" ./infra/certs/gen-dev-ca.sh >/dev/null
   ok "development CA + broker certificate generated (SAN includes ${LAN_IP})"
 fi
+BROKER_PIN="$(sh scripts/tls-pin.sh infra/mosquitto/certs/server.crt 2>/dev/null || true)"
+[ -n "$BROKER_PIN" ] && ok "broker key pin: ${BROKER_PIN} (optional: AGENT_TLS_BROKER_PINS, see INSTALL.md)"
 
 # ── 5. Infrastructure ───────────────────────────────────────────────────────
 bold "==> Starting Postgres, Redis and Mosquitto"

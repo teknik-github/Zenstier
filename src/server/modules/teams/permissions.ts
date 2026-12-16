@@ -14,6 +14,7 @@ export const PERMISSIONS = [
   "device:delete",
   "device:revoke",
   "device:rotate_credential",
+  "device:manage_integrity",
   "compliance:manage",
   // Execution
   "command:read",
@@ -85,6 +86,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     label: "Rotate credentials",
     description:
       "Replace a device's broker password, for one device or the whole team. The device stays connected through the change.",
+  },
+  {
+    key: "device:manage_integrity",
+    group: "Devices",
+    label: "Accept agent integrity changes",
+    description:
+      "Accept a device's current agent binary, unit files and configuration as its new baseline, clearing a tamper suspicion. Seeing the state only needs View devices.",
+    sensitive: true,
   },
   {
     key: "device:delete",

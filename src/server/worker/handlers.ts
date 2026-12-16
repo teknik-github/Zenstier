@@ -5,6 +5,7 @@ import { logger } from "@/server/infrastructure/logger/logger";
 import { publish, deviceChannel } from "@/server/infrastructure/events/bus";
 import {
   GROUPS_ID_PREFIX,
+  PINS_ID_PREFIX,
   PROTOCOL_VERSION,
   resultPayloadSchema,
   statusPayloadSchema,
@@ -31,6 +32,8 @@ import {
   handleCredentialRotationResult,
   isCredentialRotationId,
 } from "@/server/modules/devices/credential-rotation";
+import { recordIntegrity } from "@/server/modules/devices/integrity.service";
+import { pushPinsIfNeeded } from "@/server/modules/devices/tls-pins";
 
 const log = logger.child({ module: "worker" });
 
@@ -92,6 +95,8 @@ export async function handleStatus(deviceId: string, raw: Buffer) {
       credentialRotationId: true,
       credentialRotationState: true,
       credentialRotationRequestedBy: true,
+      arch: true,
+      agentVersion: true,
       facts: { select: { collectedAt: true, requestedAt: true } },
     },
   });
@@ -106,6 +111,18 @@ export async function handleStatus(deviceId: string, raw: Buffer) {
       await recordUpdateRollback(device, payload.rollback);
     } catch (err) {
       log.error("could not record update rollback", { deviceId, error: String(err) });
+    }
+  }
+
+  // After the rollback above: a rollback that restored the previous binary
+  // is part of the official update flow, not tampering.
+  if (payload.state === "online" && payload.integrity) {
+    try {
+      await recordIntegrity(device, payload.integrity, {
+        agentVersion: payload.agent_version ?? null,
+      });
+    } catch (err) {
+      log.error("could not record agent integrity", { deviceId, error: String(err) });
     }
   }
 
@@ -184,6 +201,10 @@ export async function handleStatus(deviceId: string, raw: Buffer) {
   // survives a reconnect, which is exactly when the push matters.
   if (payload.os) {
     await pushGroups(deviceId, device.groupId ? [device.groupId] : []);
+    // Agents that report integrity understand update_pins; older ones do not.
+    if (payload.integrity) {
+      await pushPinsIfNeeded(deviceId, payload.integrity.tls_pins);
+    }
   }
 
   // Keep the inventory fresh without a separate poller: a live device is
@@ -273,6 +294,14 @@ export async function handleResult(deviceId: string, raw: Buffer) {
         deviceId,
         error: payload.error,
       });
+    }
+    return;
+  }
+
+  // Pin pushes are re-sent on every connect until held; a refusal is news.
+  if (payload.id.startsWith(PINS_ID_PREFIX)) {
+    if (payload.kind === "result" && payload.status !== "completed") {
+      log.warn("device refused TLS pin set", { deviceId, error: payload.error });
     }
     return;
   }
