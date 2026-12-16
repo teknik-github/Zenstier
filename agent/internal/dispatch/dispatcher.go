@@ -33,6 +33,12 @@ type job struct {
 	received time.Time
 }
 
+// ResultSpooler durably queues a terminal result for delivery; see
+// internal/spool. Submit returning nil means the result survives a restart.
+type ResultSpooler interface {
+	Submit(id string, result []byte) error
+}
+
 // GroupUpdater applies a new broadcast-group membership list.
 type GroupUpdater func(groups []string) error
 
@@ -54,7 +60,11 @@ type Dispatcher struct {
 	serverURL      string
 	onRestart      func()
 	ptys           *pty.Manager
+	spool          ResultSpooler
 }
+
+// SetSpooler routes terminal results through a durable spool.
+func (d *Dispatcher) SetSpooler(s ResultSpooler) { d.spool = s }
 
 // SetPtyManager enables pty_open.
 func (d *Dispatcher) SetPtyManager(m *pty.Manager) { d.ptys = m }
@@ -138,14 +148,14 @@ func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {
 	}
 
 	if err := cmd.Validate(); err != nil {
-		d.reject(cmd.ID, protocol.ErrInvalidCommand, err.Error())
+		d.reject(cmd.Type, cmd.ID, protocol.ErrInvalidCommand, err.Error())
 		return
 	}
 
 	// Defence in depth: never run a command whose operational context has
 	// expired, even if the broker delivers it late.
 	if !cmd.ExpiresAt.IsZero() && time.Now().After(cmd.ExpiresAt) {
-		d.reject(cmd.ID, protocol.ErrExpired, "command expired before delivery")
+		d.reject(cmd.Type, cmd.ID, protocol.ErrExpired, "command expired before delivery")
 		return
 	}
 
@@ -160,14 +170,14 @@ func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {
 	// workers, so it is started here and runs on its own goroutines.
 	if cmd.Type == protocol.TypePtyOpen {
 		if d.ptys == nil {
-			d.reject(cmd.ID, protocol.ErrUnsupportedType, "terminals not supported")
+			d.reject(cmd.Type, cmd.ID, protocol.ErrUnsupportedType, "terminals not supported")
 			return
 		}
 		if err := d.ptys.Open(cmd.Pty); err != nil {
-			d.reject(cmd.ID, protocol.ErrSpawnFailed, err.Error())
+			d.reject(cmd.Type, cmd.ID, protocol.ErrSpawnFailed, err.Error())
 			return
 		}
-		d.finish(&protocol.Result{
+		d.finish(cmd.Type, &protocol.Result{
 			V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
 			Kind: protocol.KindResult, Status: protocol.StatusCompleted,
 			AgentVersion: buildinfo.Version,
@@ -179,15 +189,15 @@ func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {
 	// long-running exec would leave the device deaf to its new group.
 	if cmd.Type == protocol.TypeUpdateGroups {
 		if d.onUpdateGroups == nil {
-			d.reject(cmd.ID, protocol.ErrUnsupportedType, "group updates not supported")
+			d.reject(cmd.Type, cmd.ID, protocol.ErrUnsupportedType, "group updates not supported")
 			return
 		}
 		if err := d.onUpdateGroups(cmd.Groups); err != nil {
 			d.log.Error("group update failed", "err", err)
-			d.reject(cmd.ID, protocol.ErrInternal, err.Error())
+			d.reject(cmd.Type, cmd.ID, protocol.ErrInternal, err.Error())
 			return
 		}
-		d.finish(&protocol.Result{
+		d.finish(cmd.Type, &protocol.Result{
 			V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
 			Kind: protocol.KindResult, Status: protocol.StatusCompleted,
 			AgentVersion: buildinfo.Version,
@@ -225,7 +235,7 @@ func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {
 		// Overload: reject loudly. A silent drop produces unfalsifiable
 		// "the command just didn't run?" reports.
 		d.seen.Remove(cmd.ID)
-		d.reject(cmd.ID, protocol.ErrAgentBusy,
+		d.reject(cmd.Type, cmd.ID, protocol.ErrAgentBusy,
 			fmt.Sprintf("queue full (%d queued, %d workers)",
 				cap(d.queue), d.cfg.MaxConcurrent))
 	}
@@ -241,7 +251,7 @@ func (d *Dispatcher) run(parent context.Context, j job) {
 
 	switch j.cmd.Type {
 	case protocol.TypePing:
-		d.finish(&protocol.Result{
+		d.finish(j.cmd.Type, &protocol.Result{
 			V: protocol.Version, ID: j.cmd.ID, DeviceID: d.deviceID,
 			Kind: protocol.KindResult, Status: protocol.StatusCompleted,
 			Stdout: "pong", AgentVersion: buildinfo.Version,
@@ -252,7 +262,7 @@ func (d *Dispatcher) run(parent context.Context, j job) {
 		collected := facts.Collect(ctx)
 		finishedAt := time.Now()
 		duration := finishedAt.Sub(startedAt).Milliseconds()
-		d.finish(&protocol.Result{
+		d.finish(j.cmd.Type, &protocol.Result{
 			V: protocol.Version, ID: j.cmd.ID, DeviceID: d.deviceID,
 			Kind: protocol.KindResult, Status: protocol.StatusCompleted,
 			StartedAt: &startedAt, FinishedAt: &finishedAt, DurationMS: &duration,
@@ -289,7 +299,7 @@ func (d *Dispatcher) run(parent context.Context, j job) {
 
 	res, err := d.exec.Run(ctx, j.cmd, sink)
 	if err != nil {
-		d.finish(&protocol.Result{
+		d.finish(j.cmd.Type, &protocol.Result{
 			V: protocol.Version, ID: j.cmd.ID, DeviceID: d.deviceID,
 			Kind: protocol.KindResult, Status: protocol.StatusRejected,
 			ErrorCode: protocol.ErrSpawnFailed, Error: err.Error(),
@@ -314,7 +324,7 @@ func (d *Dispatcher) run(parent context.Context, j job) {
 	exitCode := res.ExitCode
 	duration := res.DurationMS
 
-	d.finish(&protocol.Result{
+	d.finish(j.cmd.Type, &protocol.Result{
 		V: protocol.Version, ID: j.cmd.ID, DeviceID: d.deviceID,
 		Kind: protocol.KindResult, Status: status,
 		ExitCode: &exitCode,
@@ -334,20 +344,53 @@ func (d *Dispatcher) cancel(targetID string) {
 	}
 }
 
-func (d *Dispatcher) reject(id, code, message string) {
+func (d *Dispatcher) reject(cmdType, id, code, message string) {
 	if id == "" {
 		return
 	}
-	d.publish(&protocol.Result{
+	d.deliver(cmdType, &protocol.Result{
 		V: protocol.Version, ID: id, DeviceID: d.deviceID,
 		Kind: protocol.KindResult, Status: protocol.StatusRejected,
 		ErrorCode: code, Error: message, AgentVersion: buildinfo.Version,
-	})
+	}, nil)
 }
 
-func (d *Dispatcher) finish(r *protocol.Result) {
-	if encoded, err := json.Marshal(r); err == nil {
+func (d *Dispatcher) finish(cmdType string, r *protocol.Result) {
+	encoded, err := json.Marshal(r)
+	if err == nil {
 		d.seen.Complete(r.ID, encoded)
+	}
+	d.deliver(cmdType, r, encoded)
+}
+
+// durable reports whether a command type's final result is worth surviving an
+// agent restart. Not spooled: an inventory snapshot (the server re-requests
+// stale facts, and a replayed one would be old news), a terminal open (the
+// session dies with the process) and a group push (the server re-pushes on
+// every connect). Unknown types default to durable: they have a history row.
+func durable(cmdType string) bool {
+	switch cmdType {
+	case protocol.TypeCollectFacts, protocol.TypePtyOpen, protocol.TypeUpdateGroups:
+		return false
+	}
+	return true
+}
+
+// deliver sends a final result: through the spool when it is durable, so
+// it survives a lost connection and a restart, otherwise directly. A spool
+// that cannot take it (disk full, read-only) degrades to a direct publish.
+func (d *Dispatcher) deliver(cmdType string, r *protocol.Result, encoded []byte) {
+	if d.spool != nil && durable(cmdType) {
+		var err error
+		if encoded == nil {
+			encoded, err = json.Marshal(r)
+		}
+		if err == nil {
+			if err = d.spool.Submit(r.ID, encoded); err == nil {
+				return
+			}
+		}
+		d.log.Warn("could not spool result, publishing directly", "command_id", r.ID, "err", err)
 	}
 	d.publish(r)
 }
@@ -413,7 +456,7 @@ func (d *Dispatcher) runTransfer(parent context.Context, cmd protocol.Command) {
 	if err != nil {
 		d.log.Warn("file transfer failed", "id", cmd.ID, "type", cmd.Type, "err", err)
 	}
-	d.finish(out)
+	d.finish(cmd.Type, out)
 }
 
 // runUpdate installs a signed release, reports, then asks for a restart. The
@@ -441,14 +484,14 @@ func (d *Dispatcher) runUpdate(parent context.Context, cmd protocol.Command) {
 	if err != nil {
 		d.log.Warn("agent update refused", "id", cmd.ID, "err", err)
 		out.Status, out.ErrorCode, out.Error = protocol.StatusFailed, protocol.ErrUpdateRefused, err.Error()
-		d.finish(out)
+		d.finish(cmd.Type, out)
 		return
 	}
 	exit := 0
 	out.Status, out.ExitCode = protocol.StatusCompleted, &exit
 	out.Stdout = fmt.Sprintf("installed %s (was %s); restarting\n", cmd.Update.Version, buildinfo.Version)
 	d.log.Info("agent updated, restarting", "from", buildinfo.Version, "to", cmd.Update.Version)
-	d.finish(out)
+	d.finish(cmd.Type, out)
 	if d.onRestart != nil {
 		d.onRestart()
 	}

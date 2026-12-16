@@ -8,6 +8,7 @@ import {
   useReducer,
 } from "react";
 import type { SseEvent } from "@/lib/protocol";
+import { isReaperTimeout } from "@/lib/command-status";
 
 export interface CommandRun {
   commandId: string;
@@ -196,6 +197,15 @@ function reducer(state: StreamState, action: Action): StreamState {
 
     case "command.result": {
       const run = state.runs[event.commandId];
+      // Same rule as the worker: a real result may replace the reaper's
+      // TIMEOUT, but the reaper's TIMEOUT never replaces a real result.
+      if (
+        run?.finished &&
+        isReaperTimeout(event.status, event.error) &&
+        !isReaperTimeout(run.status, run.error)
+      ) {
+        return state;
+      }
       const lines = run?.lines ?? [];
       // If no chunks streamed, fall back to the final buffered output.
       const fallback =

@@ -23,6 +23,7 @@ import (
 	"github.com/zenstier/agent/internal/protocol"
 	"github.com/zenstier/agent/internal/pty"
 	"github.com/zenstier/agent/internal/sdnotify"
+	"github.com/zenstier/agent/internal/spool"
 	"github.com/zenstier/agent/internal/transfer"
 	"github.com/zenstier/agent/internal/update"
 )
@@ -33,6 +34,14 @@ import (
 type publisherFunc func(*protocol.Result) error
 
 func (f publisherFunc) PublishResult(r *protocol.Result) error { return f(r) }
+
+// outboxPublisher adapts the broker client to the spool outbox.
+type outboxPublisher struct{ c *mqttc.Client }
+
+func (p outboxPublisher) Connected() bool { return p.c.Connected() }
+func (p outboxPublisher) Publish(payload []byte) spool.Delivery {
+	return p.c.PublishResultPayload(payload)
+}
 
 // Enroll registers this host and writes the agent config.
 func Enroll(args []string) error {
@@ -214,6 +223,28 @@ func Run(args []string) error {
 		}()
 	})
 
+	// Final command results are spooled to disk until the broker acknowledges
+	// them. The outbox runs on its own context so it can still drain during
+	// shutdown, after the workers have stopped.
+	var outbox *spool.Outbox
+	results, err := spool.Open(cfg.Spool.Dir, spool.Limits{
+		MaxEntries: cfg.Spool.MaxEntries,
+		MaxBytes:   cfg.Spool.MaxBytes,
+		MaxAge:     cfg.Spool.MaxAge.D,
+	}, log)
+	if err != nil {
+		// Degrade rather than refuse to start: results are then only as
+		// durable as the broker connection.
+		log.Warn("result spool unavailable; results will not survive a restart", "dir", cfg.Spool.Dir, "err", err)
+	} else {
+		outbox = spool.NewOutbox(results, outboxPublisher{client})
+		d.SetSpooler(outbox)
+		client.SetConnectionHooks(outbox.ConnectionUp, outbox.ConnectionDown)
+		outboxCtx, stopOutbox := context.WithCancel(context.Background())
+		defer stopOutbox()
+		go outbox.Run(outboxCtx)
+	}
+
 	terminals := pty.NewManager(4, func(sessionID string, f protocol.PtyFrame) error {
 		return client.PublishPty(sessionID, f)
 	}, log)
@@ -270,6 +301,9 @@ func Run(args []string) error {
 			case <-done:
 			case <-time.After(10 * time.Second):
 				log.Warn("timed out waiting for running commands")
+			}
+			if outbox != nil && client.Connected() && !outbox.Flush(3*time.Second) {
+				log.Warn("results still spooled at shutdown; they are sent on next start")
 			}
 			client.Disconnect()
 			if restartRequested.Load() {

@@ -45,6 +45,8 @@ type Client struct {
 	onRollbackDelivered func(*protocol.UpdateRollback)
 	// Called after each online status the broker acknowledged.
 	onOnline func()
+	onUp     func()
+	onDown   func()
 }
 
 // New builds the broker client. onCommand is invoked for every inbound command
@@ -127,6 +129,9 @@ func New(
 	})
 	opts.SetConnectionLostHandler(func(_ mqtt.Client, err error) {
 		log.Error("broker connection lost", "err", err)
+		if c.onDown != nil {
+			c.onDown()
+		}
 	})
 	opts.SetReconnectingHandler(func(_ mqtt.Client, _ *mqtt.ClientOptions) {
 		log.Info("reconnecting to broker")
@@ -173,11 +178,18 @@ func New(
 			// Not confirmed as delivered: keep the rollback report for the
 			// next connect, and do not count this as being online.
 			log.Warn("online status not acknowledged", "err", t.Error())
+			// Spooled results can still be replayed on this connection.
+			if c.onUp != nil {
+				c.onUp()
+			}
 			return
 		}
 		log.Info("connected and subscribed", "device_id", cfg.DeviceID)
 		if rollback != nil {
 			c.rollbackDelivered(rollback)
+		}
+		if c.onUp != nil {
+			c.onUp()
 		}
 		if c.onOnline != nil {
 			c.onOnline()
@@ -241,6 +253,21 @@ func (c *Client) PublishResult(r *protocol.Result) error {
 	token.Wait()
 	return token.Error()
 }
+
+// PublishResultPayload starts a QoS 1 publish of an already-encoded final
+// result without waiting for it. The spool outbox owns the token: it deletes
+// the spooled copy only once the token completes on the same connection.
+func (c *Client) PublishResultPayload(payload []byte) mqtt.Token {
+	return c.mqtt.Publish(protocol.ResultTopic(c.cfg.DeviceID), 1, false, payload)
+}
+
+// Connected reports whether a broker connection is open right now. Unlike
+// IsConnected it is false while paho is reconnecting.
+func (c *Client) Connected() bool { return c.mqtt.IsConnectionOpen() }
+
+// SetConnectionHooks registers callbacks for every (re)connect and every lost
+// connection. Must be called before Connect.
+func (c *Client) SetConnectionHooks(up, down func()) { c.onUp, c.onDown = up, down }
 
 // Heartbeat publishes non-retained liveness. Retaining it would rewrite the
 // broker's retained store for every device every interval for no benefit.
