@@ -145,6 +145,28 @@ zenstier status
 - **`zenstier-restricted.service`** — hardened, for monitoring-only fleets.
   Administrative commands *will* fail under it. That is the trade.
 
+### Result spool
+
+The agent writes every final command result to `/var/lib/zenstier/spool/`
+(directory `0700`, files `0600`) before publishing it, and deletes the file
+once the broker acknowledges it. Results finished while the broker was
+unreachable are replayed on reconnect and after an agent restart, so the
+dashboard shows the real outcome, even when the worker had already marked the
+command as timed out. Inventory, terminal-open and group-membership replies are
+not spooled. The spool is bounded; when a limit is hit the oldest results are
+dropped with a log line. Defaults, overridable in `config.yaml`:
+
+```yaml
+spool:
+  dir: /var/lib/zenstier/spool
+  max_entries: 1000
+  max_bytes: 67108864   # 64 MiB
+  max_age: 24h
+```
+
+If the directory cannot be created the agent logs a warning and runs without
+it. The restricted unit already allows writes to `/var/lib/zenstier`.
+
 ### Uninstall
 
 ```bash

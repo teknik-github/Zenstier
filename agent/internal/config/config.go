@@ -55,6 +55,15 @@ type AgentConfig struct {
 	LogLevel          string   `yaml:"log_level"`
 }
 
+// SpoolConfig bounds the on-disk store of results awaiting a broker
+// acknowledgement. The oldest entries are dropped first when a limit is hit.
+type SpoolConfig struct {
+	Dir        string   `yaml:"dir"`
+	MaxEntries int      `yaml:"max_entries"`
+	MaxBytes   int64    `yaml:"max_bytes"`
+	MaxAge     Duration `yaml:"max_age"`
+}
+
 type Config struct {
 	Version   int         `yaml:"version"`
 	DeviceID  string      `yaml:"device_id"`
@@ -62,6 +71,7 @@ type Config struct {
 	MQTT      MQTTConfig  `yaml:"mqtt"`
 	Exec      ExecConfig  `yaml:"exec"`
 	Agent     AgentConfig `yaml:"agent"`
+	Spool     SpoolConfig `yaml:"spool"`
 	Groups    []string    `yaml:"groups,omitempty"`
 }
 
@@ -80,6 +90,12 @@ func Defaults() Config {
 		Agent: AgentConfig{
 			HeartbeatInterval: Duration{30 * time.Second},
 			LogLevel:          "info",
+		},
+		Spool: SpoolConfig{
+			Dir:        "/var/lib/zenstier/spool",
+			MaxEntries: 1000,
+			MaxBytes:   64 << 20,
+			MaxAge:     Duration{24 * time.Hour},
 		},
 	}
 }
@@ -132,6 +148,18 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.Agent.HeartbeatInterval.D == 0 {
 		cfg.Agent.HeartbeatInterval = d.Agent.HeartbeatInterval
+	}
+	if cfg.Spool.Dir == "" {
+		cfg.Spool.Dir = d.Spool.Dir
+	}
+	if cfg.Spool.MaxEntries <= 0 {
+		cfg.Spool.MaxEntries = d.Spool.MaxEntries
+	}
+	if cfg.Spool.MaxBytes <= 0 {
+		cfg.Spool.MaxBytes = d.Spool.MaxBytes
+	}
+	if cfg.Spool.MaxAge.D <= 0 {
+		cfg.Spool.MaxAge = d.Spool.MaxAge
 	}
 
 	if cfg.DeviceID == "" {

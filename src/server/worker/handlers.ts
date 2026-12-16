@@ -12,6 +12,7 @@ import {
   type ResultPayload,
   type StatusPayload,
 } from "@/lib/protocol";
+import { REAPER_TIMEOUT_ERROR } from "@/lib/command-status";
 import {
   isFactsRequestId,
   requestFactsIfDue,
@@ -360,8 +361,23 @@ export async function handleResult(deviceId: string, raw: Buffer) {
     ? new Date(payload.finished_at)
     : new Date();
 
-  await prisma.command.update({
-    where: { id: payload.id },
+  // First real result wins. The agent spools results and replays them after a
+  // reconnect or restart, so a result can arrive twice or long after the
+  // reaper gave up. It may replace the reaper's TIMEOUT, which was only a
+  // guess, but never another real result: a duplicate would otherwise re-run
+  // the side effects below and could undo completeTransfer's checksum FAILED.
+  const { count } = await prisma.command.updateMany({
+    where: {
+      id: payload.id,
+      OR: [
+        {
+          status: {
+            in: [CommandStatus.PENDING, CommandStatus.DISPATCHED, CommandStatus.RUNNING],
+          },
+        },
+        { status: CommandStatus.TIMEOUT, error: REAPER_TIMEOUT_ERROR },
+      ],
+    },
     data: {
       status,
       exitCode: payload.exit_code ?? null,
@@ -374,6 +390,14 @@ export async function handleResult(deviceId: string, raw: Buffer) {
       finishedAt,
     },
   });
+  if (count === 0) {
+    log.info("ignoring duplicate or superseded result", {
+      commandId: payload.id,
+      deviceId,
+      status: payload.status,
+    });
+    return;
+  }
 
   await publish(deviceChannel(deviceId), {
     type: "command.result",

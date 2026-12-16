@@ -65,6 +65,8 @@ Prometheus metrics (`GET /api/v1/metrics`, `modules/metrics/`) authenticate with
 
 Messages can arrive out of order. A late `accepted/running` must never overwrite a terminal status. The worker enforces this with conditional `updateMany`, and the browser reducer enforces it again. Presence is fenced by `session_id`.
 
+Results can also arrive twice or late. The agent spools final results to disk (`agent/internal/spool`) and deletes each one only after a PUBACK on the same connection, so a result can be replayed after a reconnect or restart. The worker therefore writes a terminal result only over PENDING/DISPATCHED/RUNNING or over the reaper's own TIMEOUT (`REAPER_TIMEOUT_ERROR` in `src/lib/command-status.ts`). It never writes over another real result, and skips the side effects when it doesn't write. The reaper's write is conditional too, and the browser reducer mirrors both rules.
+
 ### Beyond exec: inventory, transfers, updates, terminal
 
 - **Inventory**: the worker sends `collect_facts` (id prefix `facts-`, no history row) when a device's facts are older than 6h. Results land in `DeviceFacts`.

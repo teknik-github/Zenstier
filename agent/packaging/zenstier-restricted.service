@@ -36,6 +36,8 @@ SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 CapabilityBoundingSet=
 ReadWritePaths=/etc/zenstier /var/lib/zenstier
+StateDirectory=zenstier
+StateDirectoryMode=0750
 
 StandardOutput=journal
 StandardError=journal

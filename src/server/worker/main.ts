@@ -22,6 +22,7 @@ import { logger } from "@/server/infrastructure/logger/logger";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { DeviceStatus, CommandStatus } from "@/generated/prisma/enums";
 import { deviceIdFromTopic, ptyTopic, topics } from "@/lib/protocol";
+import { REAPER_TIMEOUT_ERROR } from "@/lib/command-status";
 import { publish, deviceChannel } from "@/server/infrastructure/events/bus";
 import { handleResult, handleStatus, STALE_AFTER_MS } from "./handlers";
 import {
@@ -160,14 +161,19 @@ async function reap() {
       (cmd.dispatchedAt?.getTime() ?? now) + cmd.timeoutMs + 30_000;
     if (now < deadline) continue;
 
-    await prisma.command.update({
-      where: { id: cmd.id },
+    // Conditional: a result that landed since the query above wins.
+    const { count } = await prisma.command.updateMany({
+      where: {
+        id: cmd.id,
+        status: { in: [CommandStatus.DISPATCHED, CommandStatus.RUNNING] },
+      },
       data: {
         status: CommandStatus.TIMEOUT,
         finishedAt: new Date(),
-        error: "No response from agent before timeout",
+        error: REAPER_TIMEOUT_ERROR,
       },
     });
+    if (count === 0) continue;
     await publish(deviceChannel(cmd.device.deviceId), {
       type: "command.result",
       commandId: cmd.id,
@@ -178,7 +184,7 @@ async function reap() {
       stderr: "",
       truncated: false,
       durationMs: null,
-      error: "No response from agent before timeout",
+      error: REAPER_TIMEOUT_ERROR,
     });
   }
 }
