@@ -45,6 +45,7 @@ export interface PatchScheduleRow {
   nextRunAt: string | null;
   lastRunAt: string | null;
   lastStatus: string | null;
+  maintenanceOnly?: boolean;
 }
 
 const NO_GROUP = "__none__";
@@ -222,6 +223,16 @@ export function PatchSchedules({
             </div>
           )}
 
+          <label className="flex items-start gap-2 text-sm">
+            <Checkbox name="maintenanceOnly" value="on" className="mt-0.5" />
+            <span>
+              Only run inside a maintenance window
+              <span className="block text-xs text-muted-foreground">
+                Each run goes only to targets in a window at that moment; with none, the run is skipped and recorded, not replayed later.
+              </span>
+            </span>
+          </label>
+
           {state.error && <p className="text-sm text-destructive">{state.error}</p>}
           <SaveButton />
         </form>
@@ -246,6 +257,7 @@ export function PatchSchedules({
                   </Badge>
                   <Badge variant="outline">{SCOPES[s.scope]}</Badge>
                   <code className="text-xs text-muted-foreground">{s.cron}</code>
+                  {s.maintenanceOnly && <Badge variant="outline">maintenance windows only</Badge>}
                   <span className="truncate text-xs text-muted-foreground">{s.target}</span>
                   <div className="ml-auto flex gap-2">
                     <Button

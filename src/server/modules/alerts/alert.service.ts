@@ -17,6 +17,7 @@ import { consumeRateLimit } from "@/server/infrastructure/ratelimit/ratelimit";
 import { failingChecksByDevice } from "@/server/modules/compliance/compliance.service";
 import { integrityByDevice } from "@/server/modules/devices/integrity.service";
 import { SEVERITY_LABELS, COMPLIANCE_SEVERITIES } from "@/lib/compliance";
+import { MaintenanceLookup, recordSuppression } from "@/server/modules/maintenance/maintenance.service";
 
 const log = logger.child({ module: "alerts" });
 
@@ -359,6 +360,11 @@ const EVENT_ALERT_WINDOW_MS = 60 * 60_000;
  * networks or a script hammering the broker pages once. Fails quiet when
  * Redis is down (the rate limiter answers "wait"): a missed notification is
  * better than a flood. Returns how many rules fired.
+ *
+ * A device inside a maintenance window that suppresses alerts fires nothing
+ * (and queues no investigation): each rule records the held-back event
+ * instead, without consuming its hourly dedupe slot. This is the one path
+ * every event metric goes through, so new metrics are covered too.
  */
 export async function fireDeviceEventAlert(input: {
   teamId: string;
@@ -374,6 +380,27 @@ export async function fireDeviceEventAlert(input: {
     where: { teamId: input.teamId, metric: input.metric, enabled: true },
   });
   const now = input.at ?? new Date();
+  if (rules.length > 0) {
+    const device = await prisma.device.findFirst({
+      where: { id: input.device.id, teamId: input.teamId },
+      select: { id: true, groupId: true },
+    });
+    const held = device ? await new MaintenanceLookup(now).suppressing(input.teamId, device) : null;
+    if (held) {
+      for (const rule of rules) {
+        await recordSuppression({
+          teamId: input.teamId,
+          window: held.window,
+          rule,
+          device: input.device,
+          detail: input.detail,
+          newFiring: true,
+          at: now,
+        });
+      }
+      return 0;
+    }
+  }
   let fired = 0;
   for (const rule of rules) {
     const key = `alert:event:${rule.id}:${input.device.id}:${input.dedupeKey}`;
@@ -420,11 +447,21 @@ export interface Reading {
  * The `forMinutes` dwell is what makes this usable: without it a single spiky
  * sample pages someone at 03:00. A rule only fires once its condition has held
  * continuously, and resolves as soon as it stops.
+ *
+ * Maintenance windows: when a rule would fire on a device inside a window
+ * that suppresses alerts, it does not. The state stays OK with `since` kept,
+ * so the dwell keeps counting, and `suppressedAt` marks the breach as
+ * recorded. Once the window ends, the next evaluation fires normally if the
+ * condition still holds (it has held for longer than forMinutes), exactly
+ * once, because only a real firing sets FIRING. A breach that clears inside
+ * the window never fires. An alert already FIRING when the window opens
+ * stays firing and still resolves (and notifies) as usual.
  */
 export async function evaluateAlerts(now: Date = new Date()): Promise<number> {
   const rules = await prisma.alertRule.findMany({
     where: { enabled: true, metric: { notIn: [...EVENT_METRICS] } },
   });
+  const maintenance = new MaintenanceLookup(now);
   let fired = 0;
 
   for (const rule of rules) {
@@ -435,9 +472,11 @@ export async function evaluateAlerts(now: Date = new Date()): Promise<number> {
         name: true,
         status: true,
         lastSeenAt: true,
+        groupId: true,
         metrics: { orderBy: { recordedAt: "desc" }, take: 1 },
       },
     });
+    const groupOf = new Map(devices.map((d) => [d.id, d.groupId]));
 
     const failing =
       rule.metric === AlertMetric.COMPLIANCE
@@ -507,8 +546,29 @@ export async function evaluateAlerts(now: Date = new Date()): Promise<number> {
       if (reading.breached) {
         const since = existing?.since ?? now;
         const heldFor = (now.getTime() - since.getTime()) / 60_000;
-        const shouldFire =
+        let shouldFire =
           heldFor >= rule.forMinutes && existing?.state !== AlertState.FIRING;
+        let suppressedAt = existing?.suppressedAt ?? null;
+        if (shouldFire) {
+          const held = await maintenance.suppressing(rule.teamId, {
+            id: reading.deviceId,
+            groupId: groupOf.get(reading.deviceId) ?? null,
+          });
+          if (held) {
+            shouldFire = false;
+            await recordSuppression({
+              teamId: rule.teamId,
+              window: held.window,
+              rule,
+              device: { id: reading.deviceId, name: reading.deviceName },
+              detail: reading.detail ?? `value ${Math.round(reading.value)}`,
+              newFiring: suppressedAt === null,
+              at: now,
+            });
+            suppressedAt ??= now;
+          }
+        }
+        if (shouldFire) suppressedAt = null;
 
         await prisma.alertRuleState.upsert({
           where: {
@@ -521,11 +581,13 @@ export async function evaluateAlerts(now: Date = new Date()): Promise<number> {
             since,
             lastValue: reading.value,
             firedAt: shouldFire ? now : null,
+            suppressedAt,
           },
           update: {
             state: shouldFire ? AlertState.FIRING : (existing?.state ?? AlertState.OK),
             since,
             lastValue: reading.value,
+            suppressedAt,
             ...(shouldFire ? { firedAt: now, resolvedAt: null } : {}),
           },
         });
@@ -542,6 +604,7 @@ export async function evaluateAlerts(now: Date = new Date()): Promise<number> {
             state: AlertState.OK,
             since: null,
             lastValue: reading.value,
+            suppressedAt: null,
             ...(wasFiring ? { resolvedAt: now } : {}),
           },
         });

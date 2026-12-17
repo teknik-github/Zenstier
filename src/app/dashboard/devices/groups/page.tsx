@@ -40,6 +40,7 @@ export default async function GroupsPage() {
         groups={rows}
         devices={devices}
         canEdit={ctx.can("device:update")}
+        canMaintain={ctx.can("maintenance:manage")}
       />
     </div>
   );

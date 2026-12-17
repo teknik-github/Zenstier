@@ -17,6 +17,7 @@ export const PERMISSIONS = [
   "device:manage_integrity",
   "device:manage_network",
   "compliance:manage",
+  "maintenance:manage",
   // Execution
   "command:read",
   "command:execute",
@@ -120,6 +121,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     label: "Manage compliance rules",
     description:
       "Declare how hosts should look and edit those checks. Seeing the results only needs View devices.",
+  },
+  {
+    key: "maintenance:manage",
+    group: "Devices",
+    label: "Manage maintenance windows",
+    description:
+      "Create, edit and end maintenance windows. A window can silence alerts on the devices it covers and lets maintenance-only schedules and rollouts run there. Every change is audited; seeing windows only needs View devices.",
+    sensitive: true,
   },
   {
     key: "command:read",

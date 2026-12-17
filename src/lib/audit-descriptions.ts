@@ -142,6 +142,11 @@ const ACTION_LABELS: Record<string, string> = {
   RUNBOOK_REJECTED: "Runbook draft rejected",
   RUNBOOK_UPDATED: "Runbook saved",
   RUNBOOK_DELETED: "Runbook deleted",
+  MAINTENANCE_WINDOW_CREATED: "Maintenance window created",
+  MAINTENANCE_WINDOW_UPDATED: "Maintenance window changed",
+  MAINTENANCE_WINDOW_DELETED: "Maintenance window deleted",
+  ALERT_SUPPRESSED: "Alert held back by maintenance",
+  SCHEDULE_RUN_SKIPPED: "Schedule run skipped",
 };
 
 function clip(text: string | null, n = 60): string | null {
@@ -736,6 +741,22 @@ export function auditDetail(entry: AuditEntryLike): string {
 
     case "AUDIT_SINK_DELETED":
       return str(m.name) ?? "a stream";
+
+    case "MAINTENANCE_WINDOW_CREATED":
+    case "MAINTENANCE_WINDOW_UPDATED":
+    case "MAINTENANCE_WINDOW_DELETED": {
+      const parts: (string | null)[] = [str(m.name) ?? "a window", str(m.timing)];
+      if (m.suppressAlerts === true) parts.push("silences alerts");
+      if (m.enabled === false) parts.push("disabled");
+      if (entry.action === "MAINTENANCE_WINDOW_UPDATED" && str(m.changed)) parts.push(`changed: ${str(m.changed)}`);
+      return parts.filter(Boolean).join(" · ");
+    }
+
+    case "ALERT_SUPPRESSED":
+      return [str(m.name), str(m.device), str(m.window) ? `window ${str(m.window)}` : null].filter(Boolean).join(" · ") || "an alert";
+
+    case "SCHEDULE_RUN_SKIPPED":
+      return [str(m.name) ?? "a schedule", str(m.reason)].filter(Boolean).join(" · ");
 
     default:
       // Never fall back to a bare cuid: it is noise to a reader.

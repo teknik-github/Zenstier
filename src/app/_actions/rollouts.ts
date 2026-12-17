@@ -62,6 +62,7 @@ const createSchema = z
     failureThresholdPercent: int(L.failureThresholdPercent, "Failure threshold"),
     updateTimeoutMinutes: int(L.updateTimeoutMinutes, "Update timeout"),
     soakMinutes: int(L.soakMinutes, "Soak period"),
+    maintenanceOnly: z.boolean().default(false),
   })
   .superRefine((v, ctx) => {
     const r = v.canaryMode === "percent" ? L.canaryPercent : L.canaryCount;
@@ -90,6 +91,7 @@ export async function createRolloutAction(
     failureThresholdPercent: formData.get("failureThresholdPercent"),
     updateTimeoutMinutes: formData.get("updateTimeoutMinutes"),
     soakMinutes: formData.get("soakMinutes"),
+    maintenanceOnly: formData.get("maintenanceOnly") === "on",
   });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
@@ -109,6 +111,7 @@ export async function createRolloutAction(
         failureThresholdPercent: v.failureThresholdPercent,
         updateTimeoutMinutes: v.updateTimeoutMinutes,
         soakMinutes: v.soakMinutes,
+        maintenanceOnly: v.maintenanceOnly,
       },
     );
     revalidatePath(PATH);

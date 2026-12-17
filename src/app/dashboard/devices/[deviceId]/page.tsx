@@ -32,6 +32,9 @@ import { listDeviceIpHistory } from "@/server/modules/devices/ip-observations";
 import { brokerPolicyStatus, effectiveCidrs } from "@/server/modules/devices/ip-policy";
 import { canVerifyClientAddress } from "@/server/infrastructure/net/client-ip";
 import { ipMatchesAny } from "@/lib/ip";
+import { maintenanceByDevice, summarise } from "@/server/modules/maintenance/maintenance.service";
+import { MaintenanceBanner } from "@/components/maintenance/maintenance-badge";
+import { StartMaintenanceButton } from "@/components/maintenance/start-maintenance-button";
 
 export default async function DeviceDetailPage({
   params,
@@ -78,6 +81,7 @@ export default async function DeviceDetailPage({
 
   const online = device.status === "ONLINE";
   const rollbacks = await listDeviceRollbacks(ctx.team.id, device.id);
+  const maintenance = summarise((await maintenanceByDevice(ctx.team.id, [device])).get(device.id));
 
   const integrityView = await getIntegrityView(device.id);
   const integrity = integrityView
@@ -211,6 +215,8 @@ export default async function DeviceDetailPage({
         ← All devices
       </Link>
 
+      {maintenance && <MaintenanceBanner windows={maintenance.windows} />}
+
       <Card>
         <CardHeader>
           <CardTitle className="flex flex-wrap items-center gap-2 text-base">
@@ -228,6 +234,7 @@ export default async function DeviceDetailPage({
                 {failingChecks} failing compliance check{failingChecks === 1 ? "" : "s"}
               </Badge>
             )}
+            {maintenance && <Badge variant="outline">in maintenance</Badge>}
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -285,6 +292,14 @@ export default async function DeviceDetailPage({
               canManage={ctx.can("device:manage_integrity")}
             />
           </div>
+          {ctx.can("maintenance:manage") && (
+            <div className="mt-4">
+              <StartMaintenanceButton
+                target={{ kind: "device", deviceId: device.deviceId }}
+                label={device.name}
+              />
+            </div>
+          )}
           {update && (
             <div className="mt-4">
               <AgentUpdateButton

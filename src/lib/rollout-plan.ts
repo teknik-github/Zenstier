@@ -221,11 +221,19 @@ export interface PlannerDevice {
   position: number;
   online: boolean;
   finishedAt: number | null;
+  /**
+   * Outside its maintenance window, for a rollout that only sends inside
+   * one. Held devices stay pending and keep the rollout open.
+   */
+  held?: boolean;
 }
 
 export type RolloutStep =
-  /** Something is in flight, or the interval after the last wave runs. */
-  | { kind: "wait"; until: number | null }
+  /**
+   * Something is in flight, the interval after the last wave runs, or
+   * (`held`) the only devices left are waiting for a maintenance window.
+   */
+  | { kind: "wait"; until: number | null; held?: boolean }
   | { kind: "send"; wave: number; deviceIds: string[] }
   | { kind: "halt"; reason: string }
   /** Nothing left to send; `skip` are pending devices that are offline. */
@@ -262,6 +270,8 @@ function waveName(wave: number) {
  * Each wave is drawn from pending devices that are online at that moment, in
  * creation order. Offline devices stay pending and join a later wave if they
  * come back; whatever is still offline when nothing else is left is skipped.
+ * Online devices held outside their maintenance window are never sent to and
+ * never skipped: the rollout waits for their window.
  */
 export function planNextStep(
   strategy: RolloutStrategy,
@@ -292,8 +302,11 @@ export function planNextStep(
   const pending = devices
     .filter((d) => d.state === "PENDING")
     .sort((a, b) => a.position - b.position);
-  const ready = pending.filter((d) => d.online);
-  if (ready.length === 0) return { kind: "complete", skip: pending.map((d) => d.id) };
+  const ready = pending.filter((d) => d.online && !d.held);
+  if (ready.length === 0) {
+    if (pending.some((d) => d.online && d.held)) return { kind: "wait", until: null, held: true };
+    return { kind: "complete", skip: pending.map((d) => d.id) };
+  }
 
   const wave = current === null ? CANARY_WAVE : current + 1;
   const size = wave === CANARY_WAVE ? strategy.canaryCount : strategy.waveSize;

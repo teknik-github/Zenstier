@@ -518,6 +518,35 @@ alert** to confirm before relying on it.
 If the official Telegram host is blocked where you run Zenstier, point
 `TELEGRAM_API_BASE` at a mirror.
 
+## Optional: maintenance windows
+
+**Maintenance** in the sidebar lists planned periods of disruption: one-off
+(start and end) or recurring (a cron expression in UTC plus a duration, with
+an optional end date), covering all devices, some groups or some devices. A
+device or group page also has **Start maintenance now** for 1 to 24 hours.
+
+- **Alerts**: while a window with *Hold back alerts* is open, threshold,
+  offline, compliance, tamper and event alerts on its devices do not notify
+  and queue no AI investigation. Each held firing is recorded (Alerts and
+  Maintenance pages show them, and the first per window, rule and device is
+  audited as `ALERT_SUPPRESSED`). When the window closes, a condition that
+  still holds fires once, at the next evaluation.
+- **Changes**: schedules, patch schedules and agent rollouts can be marked
+  *only inside a maintenance window*. A run then goes only to targets in a
+  window; with none, it is skipped and recorded (`SCHEDULE_RUN_SKIPPED`) and,
+  like any missed run, not replayed. A rollout holds devices outside a window
+  until their next one; updates already sent are not interrupted. Commands
+  run by hand are never blocked.
+
+Managing windows needs `maintenance:manage` (Owner and Admin by default; the
+`grant_maintenance_manage_to_system_roles` migration adds it to existing
+teams). Because a window silences alerts, every change is audited and the
+Alerts page names any window holding alerts back, who opened it and until
+when. One-off windows last at most 14 days and recurring occurrences at most
+24 hours. Nothing needs configuring: the worker's existing alert, schedule
+and rollout timers apply windows. `pnpm maintenance:verify` exercises it all
+against the database.
+
 ## Optional: audit log export and SIEM streaming
 
 The audit log leaves Zenstier in three ways. All need `audit:read` to read,

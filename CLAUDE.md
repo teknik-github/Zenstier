@@ -42,6 +42,8 @@ pnpm rotation:verify   # credential rotation: lock-out safety, old agents, no-ac
 pnpm deviceip:verify   # device source-address policy: broker refusal/kick, exempt backends, HTTP, alerts, sync
 pnpm ai:verify         # AI agent vs a local stub provider: tool scoping/permissions, no execution path, memory, quota, sessions
 pnpm ai-automation:verify  # alert investigations, scheduled AI tasks, runbook review/versioning vs the stub provider
+pnpm maintenance:verify    # maintenance windows: alert suppression + post-window firing, schedule/rollout gating, scoping, isolation
+node --experimental-strip-types src/lib/maintenance.test.mjs   # window timing: recurring across midnight, overlaps, until, UTC
 pnpm dynsec:reconcile  # broker/DB drift (--fix removes orphaned credentials)
 node --experimental-strip-types src/server/modules/auth/totp.test.mjs   # RFC 6238 vectors
 node --experimental-strip-types src/lib/scripts.test.mjs                # saved-script quoting/wrapper, runs real sh/bash
@@ -134,6 +136,10 @@ The AI agent (`modules/ai/`) talks to any OpenAI-compatible endpoint with functi
 ### Telegram gateway
 
 `modules/telegram/`: one bot per team (`TelegramGateway`, unique bot id; token sealed by `infrastructure/crypto/secret-box.ts`, never returned to the browser, logged or audited). The worker long-polls it (`poller.ts`, timer `telegram_gateway`, a Redis lock per bot) and sends approval cards to opted-in approvers. Members link with a one-time code (`/link`); `resolveLink` re-checks membership and `sessionVersion` on every use. Chat calls `runAgentTurn` as the member with `channel: "telegram"`. Buttons are `callbacks.ts` records (single-use, signed, bound to team + Telegram user); a press calls `runProposal` / `approveRequest` / `rejectRequest` as the linked member, so it is never a new path to a device. Teams with an IP allowlist get no Telegram channel. Other modules use `deliverToTelegram(userId, teamId, text, { proposalIds, approvalRequestIds })`. Telegram calls use plain fetch to the operator's `TELEGRAM_API_BASE`, not safe-fetch; never log those URLs (the token is in the path).
+
+### Maintenance windows
+
+`modules/maintenance/` stores team windows (`MaintenanceWindow`: scope ALL/GROUPS/DEVICES with group ids or internal device ids, ONE_OFF start/end or RECURRING UTC cron + duration + optional hard `until`); the timing rules are the pure `src/lib/maintenance.ts` (cron injected as `cronFns`; tests in `maintenance.test.mjs`). Loops use `MaintenanceLookup` (windows loaded once per team per tick). Suppression lives in the shared alert paths, not per metric: `evaluateAlerts` keeps a held breach OK with `since` kept and `AlertRuleState.suppressedAt` set, so it fires exactly once after the window if still true and never while held; `fireDeviceEventAlert` returns before the dedupe slot is used, so a new event metric is covered automatically. Neither path notifies or queues an investigation while held; `recordSuppression` counts the firing in `MaintenanceSuppression` (audit `ALERT_SUPPRESSED` once per window/rule/device). Gating is opt-in via `maintenanceOnly`: `runDueSchedules` restricts the run (command or patch, via `restrictTo`) to targets in any enabled window and skips + audits `SCHEDULE_RUN_SKIPPED` otherwise; the rollout driver marks pending devices outside a window `held` for `planNextStep`, which then waits instead of completing. Interactive dispatch never consults windows. `maintenance:manage` gates every write (Server Actions in `_actions/maintenance.ts`); reading needs `device:read`. Run `pnpm maintenance:verify` after touching alerts, schedules, the rollout driver or this module.
 
 ### Conventions
 

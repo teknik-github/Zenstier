@@ -47,6 +47,7 @@ export interface ScheduleRow {
   nextRunAt: string | null;
   runCount: number;
   owner: string;
+  maintenanceOnly?: boolean;
 }
 
 export interface TargetOption {
@@ -231,6 +232,16 @@ export function ScheduleManager({
                 </div>
               )}
 
+              <label className="flex items-start gap-2 text-sm">
+                <Checkbox name="maintenanceOnly" value="on" className="mt-0.5" />
+                <span>
+                  Only run inside a maintenance window
+                  <span className="block text-xs text-muted-foreground">
+                    Each run goes only to targets in a window at that moment; with none, the run is skipped and recorded, not replayed later.
+                  </span>
+                </span>
+              </label>
+
               {state.error && <p className="text-sm text-destructive">{state.error}</p>}
               <SaveButton />
             </form>
@@ -260,6 +271,7 @@ export function ScheduleManager({
                       {active ? "active" : "paused"}
                     </Badge>
                     <code className="text-xs text-muted-foreground">{s.cron}</code>
+                    {s.maintenanceOnly && <Badge variant="outline">maintenance windows only</Badge>}
                     <Badge variant="outline">
                       {s.groupName ? `group: ${s.groupName}` : `${s.deviceNames.length} device(s)`}
                     </Badge>

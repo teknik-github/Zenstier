@@ -52,6 +52,8 @@ export interface CreateRolloutInput {
   failureThresholdPercent: number;
   updateTimeoutMinutes: number;
   soakMinutes: number;
+  /** Only send to devices while they are inside a maintenance window. */
+  maintenanceOnly?: boolean;
 }
 
 /** Reads the `targets` column; tolerant of a hand-edited row. */
@@ -151,6 +153,7 @@ export async function createRollout(
           failureThresholdPercent: input.failureThresholdPercent,
           updateTimeoutMinutes: input.updateTimeoutMinutes,
           soakMinutes: input.soakMinutes,
+          maintenanceOnly: input.maintenanceOnly ?? false,
           devices: { createMany: { data: rows } },
         },
         select: { id: true },
@@ -168,6 +171,7 @@ export async function createRollout(
             devices: eligible.length,
             canary: canaryCount,
             waveSize: input.waveSize,
+            ...(input.maintenanceOnly ? { maintenanceOnly: true } : {}),
           },
         },
       });
@@ -264,7 +268,7 @@ export async function listRollouts(teamId: string, take = 10) {
       devices: {
         orderBy: { position: "asc" },
         include: {
-          device: { select: { deviceId: true, name: true, status: true, agentVersion: true } },
+          device: { select: { deviceId: true, name: true, status: true, agentVersion: true, groupId: true } },
         },
       },
     },

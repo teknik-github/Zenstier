@@ -32,6 +32,7 @@ import {
   type GroupActionState,
 } from "@/app/_actions/groups";
 import { RadioTowerIcon } from "lucide-react";
+import { StartMaintenanceButton } from "@/components/maintenance/start-maintenance-button";
 
 export interface GroupRow {
   id: string;
@@ -60,11 +61,14 @@ export function GroupManager({
   groups,
   devices,
   canEdit,
+  canMaintain = false,
 }: {
   groups: GroupRow[];
   /** Every device in the team, with its current group (null = ungrouped). */
   devices: (UngroupedDevice & { groupId: string | null })[];
   canEdit: boolean;
+  /** maintenance:manage: offer "Start maintenance now" per group. */
+  canMaintain?: boolean;
 }) {
   const [createState, createFormAction] = useActionState<
     GroupActionState,
@@ -199,6 +203,15 @@ export function GroupManager({
                     </AlertDialog>
                   )}
                 </div>
+
+                {canMaintain && (
+                  <div className="mt-2">
+                    <StartMaintenanceButton
+                      target={{ kind: "group", groupId: group.id }}
+                      label={`Group ${group.name}`}
+                    />
+                  </div>
+                )}
 
                 <details className="mt-2">
                   <summary className="cursor-pointer text-xs text-muted-foreground">

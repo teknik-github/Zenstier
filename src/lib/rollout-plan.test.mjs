@@ -338,5 +338,27 @@ test("an automatic rollback reported by the agent fails the device at once, with
   assert.deepEqual(evaluateSentDevice(obs({ rollback: null })), { kind: "wait" });
 });
 
+test("devices held outside their maintenance window are neither sent to nor skipped", () => {
+  const devices = [dev("a", 0, { held: true }), dev("b", 1), dev("c", 2, { held: true }), dev("d", 3, { online: false })];
+  // Only b is online and inside a window.
+  assert.deepEqual(planNextStep(strategy, devices, 0), { kind: "send", wave: 0, deviceIds: ["b"] });
+  // Nothing ready but online held devices remain: wait, do not complete.
+  const later = [
+    dev("a", 0, { held: true }),
+    dev("b", 1, { state: "SUCCEEDED", wave: 0, finishedAt: 0 }),
+    dev("d", 3, { online: false }),
+  ];
+  assert.deepEqual(planNextStep(strategy, later, 60 * MIN), { kind: "wait", until: null, held: true });
+  // Its window opens: it is sent to in the next wave.
+  later[0] = dev("a", 0);
+  assert.deepEqual(planNextStep(strategy, later, 60 * MIN), { kind: "send", wave: 1, deviceIds: ["a"] });
+  // Only offline devices left (held or not): skipped as before.
+  const offline = [
+    dev("b", 1, { state: "SUCCEEDED", wave: 0, finishedAt: 0 }),
+    dev("e", 4, { online: false, held: true }),
+  ];
+  assert.deepEqual(planNextStep(strategy, offline, 60 * MIN), { kind: "complete", skip: ["e"] });
+});
+
 console.log(`${passed} passed, ${failures} failed`);
 if (failures > 0) process.exit(1);

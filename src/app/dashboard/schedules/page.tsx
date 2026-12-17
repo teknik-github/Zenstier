@@ -35,6 +35,7 @@ export default async function SchedulesPage() {
     nextRunAt: s.nextRunAt?.toISOString() ?? null,
     runCount: s.runCount,
     owner: s.user.name ?? s.user.email,
+    maintenanceOnly: s.maintenanceOnly,
   }));
 
   return (

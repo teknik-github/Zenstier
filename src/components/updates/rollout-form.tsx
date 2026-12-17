@@ -5,6 +5,7 @@ import { useFormStatus } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Select,
   SelectContent,
@@ -217,6 +218,16 @@ export function RolloutForm({
               range={L.soakMinutes}
             />
           </div>
+
+          <label className="flex items-start gap-2 text-sm">
+            <Checkbox name="maintenanceOnly" value="on" className="mt-0.5" />
+            <span>
+              Only send inside maintenance windows
+              <span className="block text-xs text-muted-foreground">
+                Devices outside a window wait for their next one; updates already sent are never interrupted when a window closes.
+              </span>
+            </span>
+          </label>
 
           <p className="text-sm" aria-live="polite">
             {inScope.length} device{inScope.length === 1 ? "" : "s"} in scope.{" "}

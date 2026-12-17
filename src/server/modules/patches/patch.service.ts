@@ -28,6 +28,8 @@ export interface PatchTarget {
   /** Public device ids. Ignored when a group is given. */
   deviceIds?: string[];
   groupId?: string | null;
+  /** Public device ids the run is further limited to (maintenance windows). */
+  restrictTo?: string[] | null;
 }
 
 export interface PatchOutcome {
@@ -69,6 +71,7 @@ export async function dispatchPatch(
       ...(target.groupId
         ? { groupId: target.groupId }
         : { deviceId: { in: target.deviceIds } }),
+      ...(target.restrictTo ? { AND: [{ deviceId: { in: target.restrictTo } }] } : {}),
     },
     select: {
       deviceId: true,
@@ -229,6 +232,7 @@ export interface PatchScheduleInput {
   scope: PatchScope;
   groupId?: string | null;
   deviceIds?: string[];
+  maintenanceOnly?: boolean;
 }
 
 export async function createPatchSchedule(
@@ -249,6 +253,7 @@ export async function createPatchSchedule(
     deviceIds: input.deviceIds,
     timeoutMs: PATCH_TIMEOUT_MS,
     patchScope: input.scope,
+    maintenanceOnly: input.maintenanceOnly ?? false,
   });
 }
 
@@ -266,14 +271,18 @@ export async function findPatchSchedule(teamId: string, scheduleId: string) {
 }
 
 /** Runs a due patch schedule; used by the schedule runner. */
-export function runPatchSchedule(schedule: {
-  id: string;
-  userId: string;
-  teamId: string;
-  patchScope: string | null;
-  groupId: string | null;
-  deviceIds: string[];
-}) {
+export function runPatchSchedule(
+  schedule: {
+    id: string;
+    userId: string;
+    teamId: string;
+    patchScope: string | null;
+    groupId: string | null;
+    deviceIds: string[];
+  },
+  /** Maintenance-only schedules: the targets inside a window. */
+  restrictTo: string[] | null = null,
+) {
   if (!isPatchScope(schedule.patchScope)) {
     throw new PatchError(`Unknown patch scope: ${schedule.patchScope}`);
   }
@@ -283,7 +292,7 @@ export function runPatchSchedule(schedule: {
     schedule.userId,
     schedule.teamId,
     schedule.patchScope,
-    { groupId: schedule.groupId, deviceIds: schedule.deviceIds },
+    { groupId: schedule.groupId, deviceIds: schedule.deviceIds, restrictTo },
     { scheduleId: schedule.id },
   );
 }

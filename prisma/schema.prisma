@@ -179,6 +179,11 @@ enum AuditAction {
   RUNBOOK_REJECTED
   RUNBOOK_UPDATED
   RUNBOOK_DELETED
+  MAINTENANCE_WINDOW_CREATED
+  MAINTENANCE_WINDOW_UPDATED
+  MAINTENANCE_WINDOW_DELETED
+  ALERT_SUPPRESSED
+  SCHEDULE_RUN_SKIPPED
 }
 
 /// Where a device's broker credential rotation stands. See
@@ -329,6 +334,7 @@ model User {
   aiProposals       AiProposal[]
   telegramLinks     TelegramLink[]
   aiTasks           AiTask[]
+  maintenanceWindows MaintenanceWindow[]
 
   @@map("users")
 }
@@ -460,6 +466,8 @@ model Team {
   aiInvestigations AiInvestigation[]
   runbooks         Runbook[]
   runbookDrafts    RunbookDraft[]
+  maintenanceWindows      MaintenanceWindow[]
+  maintenanceSuppressions MaintenanceSuppression[]
 
   @@map("teams")
 }
@@ -1101,6 +1109,10 @@ model Schedule {
   /// device package manager, and `command` is only a label.
   patchScope String? @map("patch_scope")
 
+  /// Only run on target devices inside a maintenance window; outside one the
+  /// run is skipped and recorded. See modules/maintenance.
+  maintenanceOnly Boolean @default(false) @map("maintenance_only")
+
   lastRunAt  DateTime? @map("last_run_at")
   lastStatus String?   @map("last_status")
   nextRunAt  DateTime? @map("next_run_at")
@@ -1167,6 +1179,9 @@ model AlertRuleState {
   lastValue  Float      @default(0) @map("last_value")
   firedAt    DateTime?  @map("fired_at")
   resolvedAt DateTime?  @map("resolved_at")
+  /// Set when a firing was held back by a maintenance window, so one breach
+  /// is recorded once; cleared when the condition clears or the rule fires.
+  suppressedAt DateTime? @map("suppressed_at")
 
   rule   AlertRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
   device Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
@@ -1431,6 +1446,8 @@ model AgentRollout {
   updateTimeoutMinutes    Int  @default(10) @map("update_timeout_minutes")
   /// How long it must then stay online in the same agent process.
   soakMinutes             Int  @default(5) @map("soak_minutes")
+  /// Only send to a device while it is inside a maintenance window.
+  maintenanceOnly         Boolean @default(false) @map("maintenance_only")
 
   /// Why the rollout halted or stopped.
   haltReason String?   @map("halt_reason")
@@ -1992,4 +2009,82 @@ model RunbookDraft {
 
   @@index([teamId, status])
   @@map("runbook_drafts")
+}
+
+// ── Maintenance windows ─────────────────────────────────────────────────────
+
+enum MaintenanceScope {
+  ALL
+  GROUPS
+  DEVICES
+}
+
+enum MaintenanceKind {
+  ONE_OFF
+  RECURRING
+}
+
+/// A period in which devices are expected to be disrupted: alerts on them are
+/// held back (suppressAlerts) and opt-in schedules and rollouts may run.
+/// See src/server/modules/maintenance and src/lib/maintenance.ts.
+model MaintenanceWindow {
+  id              String           @id @default(cuid())
+  teamId          String           @map("team_id")
+  createdById     String?          @map("created_by_id")
+  /// Last member to edit it.
+  updatedById     String?          @map("updated_by_id")
+  name            String
+  description     String           @default("")
+  scope           MaintenanceScope @default(ALL)
+  /// Device group ids (GROUPS) or internal device ids (DEVICES). Ids that no
+  /// longer exist simply match nothing.
+  groupIds        String[]         @default([]) @map("group_ids")
+  deviceIds       String[]         @default([]) @map("device_ids")
+  kind            MaintenanceKind  @default(ONE_OFF)
+  /// ONE_OFF: the window itself.
+  startsAt        DateTime?        @map("starts_at")
+  endsAt          DateTime?        @map("ends_at")
+  /// RECURRING: each cron occurrence (UTC) opens the window for
+  /// durationMinutes; nothing is open at or after `until`.
+  cron            String?
+  durationMinutes Int?             @map("duration_minutes")
+  until           DateTime?
+  enabled         Boolean          @default(true)
+  suppressAlerts  Boolean          @default(true) @map("suppress_alerts")
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  team         Team                     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  createdBy    User?                    @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  suppressions MaintenanceSuppression[]
+
+  @@index([teamId, enabled])
+  @@map("maintenance_windows")
+}
+
+/// Alert firings a maintenance window held back, per window, rule and
+/// device. Names are snapshots, so the record survives renames; it survives
+/// the window's deletion too (windowId becomes null).
+model MaintenanceSuppression {
+  id         String      @id @default(cuid())
+  teamId     String      @map("team_id")
+  windowId   String?     @map("window_id")
+  windowName String      @map("window_name")
+  ruleId     String      @map("rule_id")
+  ruleName   String      @map("rule_name")
+  metric     AlertMetric
+  deviceId   String      @map("device_id")
+  deviceName String      @map("device_name")
+  /// Firings held back: one per breach for measured rules, one per event.
+  count      Int         @default(1)
+  firstAt    DateTime    @default(now()) @map("first_at")
+  lastAt     DateTime    @default(now()) @map("last_at")
+  lastDetail String?     @map("last_detail")
+
+  team   Team               @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  window MaintenanceWindow? @relation(fields: [windowId], references: [id], onDelete: SetNull)
+
+  @@unique([windowId, ruleId, deviceId])
+  @@index([teamId, lastAt])
+  @@map("maintenance_suppressions")
 }

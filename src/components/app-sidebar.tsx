@@ -41,6 +41,7 @@ import {
   BookOpenIcon,
   CalendarClockIcon,
   BrickWallIcon,
+  WrenchIcon,
 } from "lucide-react"
 
 const navMain = [
@@ -90,6 +91,12 @@ const navMain = [
     title: "Alerts",
     url: "/dashboard/alerts",
     icon: <BellIcon />,
+    permission: "device:read",
+  },
+  {
+    title: "Maintenance",
+    url: "/dashboard/maintenance",
+    icon: <WrenchIcon />,
     permission: "device:read",
   },
   {

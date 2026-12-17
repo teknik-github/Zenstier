@@ -3,6 +3,7 @@ import { CronExpressionParser } from "cron-parser";
 import { AuditAction, ScheduleStatus } from "@/generated/prisma/enums";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
+import { MaintenanceLookup } from "@/server/modules/maintenance/maintenance.service";
 
 const log = logger.child({ module: "schedules" });
 
@@ -64,6 +65,8 @@ export interface ScheduleInput {
   timeoutMs?: number;
   /** Patch schedules only; see modules/patches. */
   patchScope?: string | null;
+  /** Only run on targets inside a maintenance window. */
+  maintenanceOnly?: boolean;
 }
 
 async function validateTargets(teamId: string, input: ScheduleInput) {
@@ -110,6 +113,7 @@ export async function createSchedule(
       deviceIds: input.groupId ? [] : (input.deviceIds ?? []),
       timeoutMs: input.timeoutMs ?? 60_000,
       patchScope: input.patchScope ?? null,
+      maintenanceOnly: input.maintenanceOnly ?? false,
       nextRunAt: next,
     },
   });
@@ -121,7 +125,7 @@ export async function createSchedule(
       action: AuditAction.SCHEDULE_CREATED,
       targetType: "schedule",
       targetId: schedule.id,
-      metadata: { name, cron: input.cron, command },
+      metadata: { name, cron: input.cron, command, ...(input.maintenanceOnly ? { maintenanceOnly: true } : {}) },
     },
   });
   log.info("schedule created", { id: schedule.id, cron: input.cron });
@@ -195,6 +199,11 @@ export async function deleteSchedule(
  * A missed window is not replayed. If the worker was down for six hours, a
  * five-minute job runs once on recovery rather than seventy-two times — which
  * for a command that restarts services is the only safe reading.
+ *
+ * A `maintenanceOnly` schedule runs only on the targets that are inside a
+ * maintenance window at the due time; the others are left out of that run.
+ * With none inside, the run is skipped and recorded (SCHEDULE_RUN_SKIPPED),
+ * and, as with any missed run, it is not replayed when a window opens.
  */
 export async function runDueSchedules(now: Date = new Date()): Promise<number> {
   const due = await prisma.schedule.findMany({
@@ -206,6 +215,7 @@ export async function runDueSchedules(now: Date = new Date()): Promise<number> {
   });
 
   let dispatched = 0;
+  const maintenance = new MaintenanceLookup(now);
 
   for (const schedule of due) {
     const claimed = await prisma.schedule.updateMany({
@@ -213,6 +223,44 @@ export async function runDueSchedules(now: Date = new Date()): Promise<number> {
       data: { nextRunAt: nextRun(schedule.cron, now) },
     });
     if (claimed.count === 0) continue; // another worker took it
+
+    let inWindow: string[] | null = null;
+    let outsideWindow = 0;
+    if (schedule.maintenanceOnly) {
+      const targets = await prisma.device.findMany({
+        where: {
+          teamId: schedule.teamId,
+          ...(schedule.groupId ? { groupId: schedule.groupId } : { deviceId: { in: schedule.deviceIds } }),
+        },
+        select: { id: true, deviceId: true, groupId: true },
+      });
+      inWindow = [];
+      for (const d of targets) {
+        if ((await maintenance.active(schedule.teamId, d)).length > 0) inWindow.push(d.deviceId);
+      }
+      outsideWindow = targets.length - inWindow.length;
+      if (inWindow.length === 0) {
+        await prisma.schedule.update({
+          where: { id: schedule.id },
+          data: {
+            lastRunAt: now,
+            lastStatus: `skipped: ${targets.length === 0 ? "no target devices" : "no target device is in a maintenance window"}`,
+          },
+        });
+        await prisma.auditLog.create({
+          data: {
+            userId: schedule.userId,
+            teamId: schedule.teamId,
+            action: AuditAction.SCHEDULE_RUN_SKIPPED,
+            targetType: "schedule",
+            targetId: schedule.id,
+            metadata: { name: schedule.name, reason: "outside maintenance window", devices: targets.length },
+          },
+        });
+        log.info("schedule skipped outside maintenance window", { id: schedule.id });
+        continue;
+      }
+    }
 
     try {
       const { dispatchCommand } = await import(
@@ -223,13 +271,15 @@ export async function runDueSchedules(now: Date = new Date()): Promise<number> {
       const result = schedule.patchScope
         ? await (
             await import("@/server/modules/patches/patch.service")
-          ).runPatchSchedule(schedule)
+          ).runPatchSchedule(schedule, inWindow)
         : await dispatchCommand(
             schedule.userId,
             schedule.teamId,
             {
               command: schedule.command,
-              deviceIds: schedule.groupId ? [] : schedule.deviceIds,
+              // Explicit ids alongside the group restrict a maintenance-only
+              // run to the members inside a window.
+              deviceIds: inWindow ?? (schedule.groupId ? [] : schedule.deviceIds),
               groupId: schedule.groupId,
               timeoutMs: schedule.timeoutMs,
               useBroadcastTopic: false,
@@ -241,7 +291,7 @@ export async function runDueSchedules(now: Date = new Date()): Promise<number> {
         where: { id: schedule.id },
         data: {
           lastRunAt: now,
-          lastStatus: `dispatched to ${result.dispatched.length} device(s)`,
+          lastStatus: `dispatched to ${result.dispatched.length} device(s)${outsideWindow ? `, ${outsideWindow} outside a maintenance window` : ""}`,
           runCount: { increment: 1 },
         },
       });
@@ -256,6 +306,7 @@ export async function runDueSchedules(now: Date = new Date()): Promise<number> {
             name: schedule.name,
             devices: result.dispatched.length,
             skipped: result.skipped.length,
+            ...(schedule.maintenanceOnly ? { outsideWindow } : {}),
           },
         },
       });

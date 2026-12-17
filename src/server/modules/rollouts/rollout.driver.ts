@@ -15,6 +15,7 @@ import {
   type RolloutDeviceState,
 } from "@/lib/rollout-plan";
 import { readTargets } from "./rollout.service";
+import { MaintenanceLookup } from "@/server/modules/maintenance/maintenance.service";
 
 /**
  * Worker side of staged rollouts. One tick:
@@ -29,6 +30,11 @@ import { readTargets } from "./rollout.service";
  * pause or cancel from the dashboard, or a second worker, changes nothing it
  * should not. A device is claimed PENDING -> SENT before update_agent is
  * recorded and published, so it is sent to at most once per rollout.
+ *
+ * A `maintenanceOnly` rollout holds every pending device that is outside a
+ * maintenance window: no wave includes it, and the rollout waits rather than
+ * completing while such devices are online. Updates already sent are never
+ * interrupted when a window closes; they are observed as usual.
  */
 
 const log = logger.child({ module: "rollout-driver" });
@@ -202,6 +208,7 @@ function loadRunning() {
       waveSize: true,
       waveIntervalMinutes: true,
       failureThresholdPercent: true,
+      maintenanceOnly: true,
       devices: {
         select: {
           id: true,
@@ -209,14 +216,21 @@ function loadRunning() {
           wave: true,
           position: true,
           finishedAt: true,
-          device: { select: { status: true } },
+          device: { select: { id: true, status: true, groupId: true } },
         },
       },
     },
   });
 }
 
-async function advance(rollout: RunningRollout, now: Date) {
+async function advance(rollout: RunningRollout, now: Date, maintenance: MaintenanceLookup) {
+  const held = new Set<string>();
+  if (rollout.maintenanceOnly) {
+    for (const d of rollout.devices) {
+      if (d.state !== AgentRolloutDeviceState.PENDING) continue;
+      if ((await maintenance.active(rollout.teamId, d.device)).length === 0) held.add(d.id);
+    }
+  }
   const step = planNextStep(
     {
       canaryCount: rollout.canaryCount,
@@ -231,6 +245,7 @@ async function advance(rollout: RunningRollout, now: Date) {
       position: d.position,
       online: d.device.status === DeviceStatus.ONLINE,
       finishedAt: d.finishedAt?.getTime() ?? null,
+      held: held.has(d.id),
     })),
     now.getTime(),
   );
@@ -375,9 +390,10 @@ export async function advanceRollouts(now: Date = new Date()): Promise<void> {
   running = true;
   try {
     await observeSentDevices(now);
+    const maintenance = new MaintenanceLookup(now);
     for (const rollout of await loadRunning()) {
       try {
-        await advance(rollout, now);
+        await advance(rollout, now, maintenance);
       } catch (err) {
         log.error("rollout step failed", { rolloutId: rollout.id, error: String(err) });
       }

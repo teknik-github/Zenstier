@@ -18,6 +18,8 @@ import {
   type RolloutView,
 } from "@/components/updates/rollout-list";
 
+import { maintenanceByDevice } from "@/server/modules/maintenance/maintenance.service";
+
 type Rollout = Awaited<ReturnType<typeof listRollouts>>[number];
 
 function utc(ms: number) {
@@ -25,7 +27,7 @@ function utc(ms: number) {
 }
 
 /** What the driver will do next, in words, from the same planner it runs. */
-function nextStep(r: Rollout, now: number): string | null {
+function nextStep(r: Rollout, now: number, held: Set<string>): string | null {
   if (r.status === "PAUSED") return "Paused: nothing new is sent until it is resumed.";
   if (r.status !== "RUNNING") return null;
   const step = planNextStep(
@@ -42,11 +44,13 @@ function nextStep(r: Rollout, now: number): string | null {
       position: d.position,
       online: d.device.status === "ONLINE",
       finishedAt: d.finishedAt?.getTime() ?? null,
+      held: held.has(d.id),
     })),
     now,
   );
   switch (step.kind) {
     case "wait":
+      if (step.held) return "Waiting for the remaining devices' maintenance windows to open.";
       return step.until
         ? `Next wave after ${utc(step.until)}.`
         : "Waiting for devices in the current wave to come back on the new version.";
@@ -61,7 +65,7 @@ function nextStep(r: Rollout, now: number): string | null {
   }
 }
 
-function toView(r: Rollout, now: number): RolloutView {
+function toView(r: Rollout, now: number, held: Set<string>): RolloutView {
   const devices: (RolloutDeviceView & { wave: number | null })[] = r.devices.map((d) => ({
     name: d.device.name,
     deviceId: d.device.deviceId,
@@ -121,15 +125,35 @@ function toView(r: Rollout, now: number): RolloutView {
       failed: count("FAILED"),
       skipped: count("SKIPPED"),
     },
-    next: nextStep(r, now),
+    next: nextStep(r, now, held),
     groups,
+    maintenanceOnly: r.maintenanceOnly,
+    heldOutsideWindow: r.maintenanceOnly ? held.size : 0,
   };
 }
 
-/** Rendered per request; the planner needs a clock to say what comes next. */
-function toViews(rollouts: Rollout[]): RolloutView[] {
+/**
+ * Rendered per request; the planner needs a clock to say what comes next,
+ * and, for maintenance-only rollouts, which pending devices are outside a
+ * window (as the driver computes it).
+ */
+async function toViews(teamId: string, rollouts: Rollout[]): Promise<RolloutView[]> {
   const now = Date.now();
-  return rollouts.map((r) => toView(r, now));
+  const views: RolloutView[] = [];
+  for (const r of rollouts) {
+    const held = new Set<string>();
+    if (r.maintenanceOnly && (r.status === "RUNNING" || r.status === "PAUSED")) {
+      const pending = r.devices.filter((d) => d.state === "PENDING");
+      const open = await maintenanceByDevice(
+        teamId,
+        pending.map((d) => ({ id: d.deviceId, groupId: d.device.groupId })),
+        new Date(now),
+      );
+      for (const d of pending) if (!open.has(d.deviceId)) held.add(d.id);
+    }
+    views.push(toView(r, now, held));
+  }
+  return views;
 }
 
 export default async function AgentUpdatesPage() {
@@ -146,7 +170,7 @@ export default async function AgentUpdatesPage() {
     listTeamRollbacks(ctx.team.id),
   ]);
 
-  const views = toViews(rollouts);
+  const views = await toViews(ctx.team.id, rollouts);
   const active = views.find((r) => r.status === "RUNNING" || r.status === "PAUSED") ?? null;
 
   return (

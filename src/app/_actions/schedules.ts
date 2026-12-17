@@ -40,6 +40,7 @@ const createSchema = z
     groupId: z.string().optional().nullable(),
     deviceIds: z.array(z.string()).default([]),
     timeoutMs: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
+    maintenanceOnly: z.boolean().default(false),
   })
   .refine((v) => v.groupId || v.deviceIds.length > 0, {
     message: "Pick at least one device, or a group",
@@ -62,6 +63,7 @@ export async function createScheduleAction(
     groupId: rawGroup && rawGroup !== "__none__" ? rawGroup : null,
     deviceIds: formData.getAll("deviceIds").map(String).filter(Boolean),
     timeoutMs: formData.get("timeoutMs") ?? 60_000,
+    maintenanceOnly: formData.get("maintenanceOnly") === "on",
   });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };

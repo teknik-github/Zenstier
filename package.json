@@ -39,7 +39,8 @@
     "deviceip:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-device-ip.ts",
     "ai:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-ai.ts",
     "telegram:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-telegram.ts",
-    "ai-automation:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-ai-automation.ts"
+    "ai-automation:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-ai-automation.ts",
+    "maintenance:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-maintenance.ts"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.11.3",

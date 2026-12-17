@@ -71,6 +71,10 @@ export interface RolloutView {
   };
   next: string | null;
   groups: { label: string; devices: RolloutDeviceView[] }[];
+  /** Only sends to devices inside a maintenance window. */
+  maintenanceOnly?: boolean;
+  /** Pending devices outside their window right now. */
+  heldOutsideWindow?: number;
 }
 
 const POLL_MS = 10_000;
@@ -150,6 +154,12 @@ function RolloutCard({ r, canManage }: { r: RolloutView; canManage: boolean }) {
           {r.targets.map((t) => `${t.version} (${t.arch})`).join(", ") || "No target"}
         </span>
         <Badge variant={badge.variant}>{badge.label}</Badge>
+        {r.maintenanceOnly && (
+          <Badge variant="outline">
+            maintenance windows only
+            {r.heldOutsideWindow ? ` · ${r.heldOutsideWindow} waiting` : ""}
+          </Badge>
+        )}
         <span className="text-xs text-muted-foreground">
           {r.scope} · by {r.createdBy} · {when(r.createdAt)}
           {r.finishedAt && <> · ended {when(r.finishedAt)}</>}

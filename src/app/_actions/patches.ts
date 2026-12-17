@@ -108,6 +108,7 @@ const scheduleSchema = z
     scope: z.enum(PATCH_SCOPES),
     groupId: z.string().min(1).max(64).nullable(),
     deviceIds: z.array(z.string().min(1).max(128)).max(500).default([]),
+    maintenanceOnly: z.boolean().default(false),
   })
   .refine((v) => v.groupId || v.deviceIds.length > 0, {
     message: "Pick at least one device, or a group",
@@ -126,6 +127,7 @@ export async function createPatchScheduleAction(
     scope: formData.get("scope"),
     groupId: rawGroup && rawGroup !== "__none__" ? rawGroup : null,
     deviceIds: formData.getAll("deviceIds").map(String).filter(Boolean),
+    maintenanceOnly: formData.get("maintenanceOnly") === "on",
   });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };

@@ -25,6 +25,7 @@ import {
   type CreateDeviceState,
 } from "@/app/_actions/devices";
 import { useEventStream } from "@/components/realtime/event-stream";
+import { MaintenanceBadge } from "@/components/maintenance/maintenance-badge";
 
 export interface DeviceRow {
   deviceId: string;
@@ -43,6 +44,8 @@ export interface DeviceRow {
   /** From the last inventory collection; null until one has landed. */
   securityUpdates?: number | null;
   rebootRequired?: boolean | null;
+  /** End of the maintenance window the device is in now, if any (ISO). */
+  maintenanceUntil?: string | null;
   /** Most recent stored sample; live SSE updates supersede it. */
   metrics?: {
     cpuPercent: number;
@@ -219,6 +222,9 @@ function DeviceList({
                   <Badge variant="outline" className="text-xs">
                     awaiting enrollment
                   </Badge>
+                )}
+                {device.maintenanceUntil && (
+                  <MaintenanceBadge until={device.maintenanceUntil} />
                 )}
               </div>
               <p className="truncate text-xs text-muted-foreground">
