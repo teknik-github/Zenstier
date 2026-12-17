@@ -60,6 +60,10 @@ enum AlertMetric {
   /// Event-driven: a device's credential was refused (or its session
   /// dropped) because the address is outside its allowlist.
   DEVICE_IP_BLOCKED
+  /// Event-driven: a vulnerability scan found new advisories on a device at
+  /// or above `threshold` severity (1 low, 2 medium, 3 high, 4 critical).
+  /// The first scan of a device is its baseline and never fires.
+  VULNERABILITY
 }
 
 enum AlertState {
@@ -179,6 +183,8 @@ enum AuditAction {
   RUNBOOK_REJECTED
   RUNBOOK_UPDATED
   RUNBOOK_DELETED
+  VULN_IGNORED
+  VULN_IGNORE_REMOVED
 }
 
 /// Where a device's broker credential rotation stands. See
@@ -329,6 +335,7 @@ model User {
   aiProposals       AiProposal[]
   telegramLinks     TelegramLink[]
   aiTasks           AiTask[]
+  vulnIgnores       VulnIgnore[]
 
   @@map("users")
 }
@@ -460,6 +467,8 @@ model Team {
   aiInvestigations AiInvestigation[]
   runbooks         Runbook[]
   runbookDrafts    RunbookDraft[]
+  vulnFindings     VulnFinding[]
+  vulnIgnores      VulnIgnore[]
 
   @@map("teams")
 }
@@ -629,6 +638,9 @@ model Device {
   updateRollbacks       AgentUpdateRollback[]
   integrity             DeviceIntegrity?
   ipObservations        DeviceIpObservation[]
+  vulnScan              DeviceVulnScan?
+  vulnFindings          VulnFinding[]
+  vulnIgnores           VulnIgnore[]
 
   @@index([userId])
   @@index([teamId])
@@ -1992,4 +2004,141 @@ model RunbookDraft {
 
   @@index([teamId, status])
   @@map("runbook_drafts")
+}
+
+// ── Vulnerability scanning ───────────────────────────────────────────────────
+// See src/server/modules/vulnerabilities. Advisories and OSV query results
+// are public data, cached once for every team; findings, ignores and scan
+// state are team-owned through their device.
+
+enum VulnSeverity {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+  UNKNOWN
+}
+
+enum VulnScanStatus {
+  /// The whole package list was checked.
+  OK
+  /// The agent cut the package list to fit the broker's message limit, so
+  /// only part of it was checked and absent packages resolve nothing.
+  PARTIAL
+  /// No advisory feed for this OS (see src/lib/vuln/ecosystem.ts).
+  UNSUPPORTED
+  /// The advisory source could not be reached; findings are left as they were.
+  FAILED
+}
+
+/// One OSV advisory, compacted. Global: advisory data is public.
+model VulnAdvisory {
+  /// OSV id, e.g. UBUNTU-CVE-2024-1234, USN-7000-1, ALSA-2024:1234.
+  id          String       @id
+  /// CVE ids first, then other aliases.
+  aliases     String[]     @default([])
+  summary     String       @default("")
+  severity    VulnSeverity @default(UNKNOWN)
+  /// Highest CVSS base score computed from the record's vectors.
+  score       Float?
+  /// Fixed versions per (ecosystem, package): [{ e, n, f: [fixed…] }].
+  affected    Json         @default("[]")
+  publishedAt DateTime?    @map("published_at")
+  modifiedAt  DateTime?    @map("modified_at")
+  fetchedAt   DateTime     @map("fetched_at")
+
+  findings VulnFinding[]
+
+  @@index([fetchedAt])
+  @@map("vuln_advisories")
+}
+
+/// Which advisories OSV lists for one (ecosystem, package, version). Global
+/// cache, refreshed daily so new advisories reach unchanged inventories.
+model VulnPackageQuery {
+  ecosystem String
+  name      String
+  version   String
+  /// [{ id, modified }] as OSV's querybatch returned them.
+  vulns     Json     @default("[]")
+  fetchedAt DateTime @map("fetched_at")
+
+  @@id([ecosystem, name, version])
+  @@index([fetchedAt])
+  @@map("vuln_package_queries")
+}
+
+/// Latest scan of one device.
+model DeviceVulnScan {
+  deviceId         String         @id @map("device_id")
+  status           VulnScanStatus
+  ecosystem        String?
+  /// Why the scan is UNSUPPORTED or FAILED.
+  error            String?
+  /// Hash of the ecosystem and queried (name, version) pairs: an unchanged
+  /// inventory is only re-queried on the daily refresh.
+  inventoryHash    String?        @map("inventory_hash")
+  /// collectedAt of the facts this scan looked at.
+  factsCollectedAt DateTime?      @map("facts_collected_at")
+  /// Last time OSV was actually consulted for this device.
+  scannedAt        DateTime       @map("scanned_at")
+  packagesScanned  Int            @default(0) @map("packages_scanned")
+  packagesTotal    Int            @default(0) @map("packages_total")
+  /// Set after the first successful scan: later new findings may alert.
+  baselined        Boolean        @default(false)
+  /// Ask the worker to scan on its next tick (Rescan button).
+  requestedAt      DateTime?      @map("requested_at")
+
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@map("device_vuln_scans")
+}
+
+/// An advisory that applies to a package on a device. Kept after it is
+/// resolved, for history.
+model VulnFinding {
+  id               String    @id @default(cuid())
+  teamId           String    @map("team_id")
+  deviceId         String    @map("device_id")
+  advisoryId       String    @map("advisory_id")
+  /// The name queried: the source package on Debian/Ubuntu, the binary on
+  /// RPM distros, the origin on Alpine.
+  packageName      String    @map("package_name")
+  installedVersion String    @map("installed_version")
+  /// Lowest fixed version above the installed one, when one is released.
+  fixedVersion     String?   @map("fixed_version")
+  /// Installed binary packages to upgrade for this finding.
+  binaryPackages   String[]  @default([]) @map("binary_packages")
+  firstSeenAt      DateTime  @default(now()) @map("first_seen_at")
+  lastSeenAt       DateTime  @default(now()) @map("last_seen_at")
+  resolvedAt       DateTime? @map("resolved_at")
+
+  team     Team         @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  device   Device       @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  advisory VulnAdvisory @relation(fields: [advisoryId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, advisoryId, packageName])
+  @@index([teamId, resolvedAt])
+  @@index([advisoryId])
+  @@map("vuln_findings")
+}
+
+/// Accepted risk: an advisory ignored on one device or team-wide (deviceId
+/// null), with a reason and an optional expiry.
+model VulnIgnore {
+  id          String    @id @default(cuid())
+  teamId      String    @map("team_id")
+  advisoryId  String    @map("advisory_id")
+  deviceId    String?   @map("device_id")
+  reason      String
+  expiresAt   DateTime? @map("expires_at")
+  createdById String?   @map("created_by_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  team      Team    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  device    Device? @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  createdBy User?   @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([teamId, advisoryId])
+  @@map("vuln_ignores")
 }

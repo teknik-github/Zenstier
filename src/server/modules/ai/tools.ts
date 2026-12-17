@@ -27,6 +27,8 @@ import {
   searchRunbooksText,
 } from "./runbook.service";
 import type { ToolCall } from "./stream";
+import { loadTeamFindings } from "@/server/modules/vulnerabilities/vuln.service";
+import { SEVERITY_RANK } from "@/lib/vuln/severity";
 import {
   TOOL_NAMES,
   TOOL_PERMISSIONS,
@@ -726,6 +728,51 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
         unknownScripts.length ? `Unknown saved scripts were dropped: ${unknownScripts.join(", ")}.` : "",
       ].filter(Boolean).join(" "),
       summary: "runbook change drafted",
+    };
+  },
+
+  async list_vulnerabilities(ctx, a) {
+    const device = a.device ? await resolveDevice(ctx.actor.teamId, a.device) : null;
+    const { rows } = await loadTeamFindings(ctx.actor.teamId, { deviceRowId: device?.id });
+    const min = a.severity ? SEVERITY_RANK[a.severity] : 0;
+    const matching = rows.filter(
+      (r) =>
+        SEVERITY_RANK[r.severity] >= min &&
+        (a.fixAvailable === undefined || (r.fixedVersion !== null) === a.fixAvailable) &&
+        (a.includeIgnored || !r.ignored),
+    );
+    const scans = await prisma.deviceVulnScan.findMany({
+      where: { device: { teamId: ctx.actor.teamId }, ...(device ? { deviceId: device.id } : {}) },
+      take: device ? 1 : 200,
+      orderBy: { scannedAt: "desc" },
+      select: { status: true, ecosystem: true, error: true, scannedAt: true, packagesScanned: true, packagesTotal: true, device: { select: { name: true } } },
+    });
+    const header: string[] = [];
+    if (device) {
+      const s = scans[0];
+      header.push(
+        s
+          ? `${device.name}: scan ${s.status}${s.ecosystem ? ` (${s.ecosystem})` : ""} at ${iso(s.scannedAt)}, ${s.packagesScanned}/${s.packagesTotal} packages${s.error ? ` — ${s.error.slice(0, 160)}` : ""}`
+          : `${device.name}: not scanned yet.`,
+      );
+    } else {
+      const notFull = scans.filter((s) => s.status !== "OK");
+      header.push(`${scans.length} device(s) scanned${notFull.length ? `; not fully: ${notFull.slice(0, 10).map((s) => `${s.device.name} ${s.status}`).join(", ")}` : ""}.`);
+    }
+    const counts = new Map<string, number>();
+    for (const r of matching) counts.set(r.severity, (counts.get(r.severity) ?? 0) + 1);
+    header.push(
+      `${matching.length} finding(s)${matching.length ? ` (${[...counts].map(([s, n]) => `${n} ${s.toLowerCase()}`).join(", ")})` : ""}${matching.length > a.limit ? `, showing ${a.limit}` : ""}.`,
+    );
+    const lines = matching.slice(0, a.limit).map((r) => {
+      const ids = r.cves.length ? `${r.advisoryId} (${r.cves.slice(0, 3).join(", ")})` : r.advisoryId;
+      const fix = r.fixedVersion ? `fixed in ${r.fixedVersion}` : "no fix released";
+      const ignored = r.ignored ? ` [ignored${r.ignored.teamWide ? " team-wide" : ""}: ${r.ignored.reason.slice(0, 80)}]` : "";
+      return `- ${r.deviceName} · ${ids} [${r.severity}${r.score !== null ? ` ${r.score}` : ""}] ${r.packageName} ${r.installedVersion}, ${fix}, since ${iso(r.firstSeenAt)}${ignored} — ${r.summary.slice(0, 140)}`;
+    });
+    return {
+      content: [...header, ...lines].join("\n"),
+      summary: `${device ? `${device.name} · ` : ""}${matching.length} vulnerabilities`,
     };
   },
 };

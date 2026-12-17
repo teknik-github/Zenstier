@@ -60,8 +60,9 @@ export interface DispatchOrigin {
   /**
    * Set by the patches module for the install commands it builds. Marks the
    * batch so the worker refreshes inventory when each command finishes.
+   * "packages" upgrades named packages (vulnerability findings).
    */
-  patch?: "security" | "all";
+  patch?: "security" | "all" | "packages";
   /**
    * Set by the firewall module for the change scripts it builds: a one-line
    * description of the change. Marks the batch so the worker refreshes

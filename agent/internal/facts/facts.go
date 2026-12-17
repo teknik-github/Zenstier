@@ -23,9 +23,13 @@ import (
 	"github.com/zenstier/agent/internal/protocol"
 )
 
-// MaxBytes keeps the encoded facts well under the broker's 256 KiB
-// message_size_limit, leaving room for the rest of the result envelope.
-const MaxBytes = 200_000
+// MaxBytes keeps the encoded facts under the broker's 256 KiB
+// message_size_limit (262144 bytes), leaving over 20 KB for the rest of the
+// result envelope, which is a few hundred bytes. The server scans the package
+// list for known vulnerabilities, so the budget is as large as is safe: a
+// typical Ubuntu host (1500 to 2500 packages, about 70 bytes each with source
+// names) fits whole.
+const MaxBytes = 240_000
 
 const stepTimeout = 30 * time.Second
 
@@ -60,9 +64,10 @@ func Collect(ctx context.Context) *protocol.Facts {
 	return f
 }
 
-// Fit trims sections, largest and least actionable first, until the encoded
-// facts fit in max bytes. Updates and listeners are kept longest because they
-// are what an operator acts on.
+// Fit trims sections, least actionable first, until the encoded facts fit in
+// max bytes. Services go first: the package list feeds the server's
+// vulnerability scan, which reports a cut list as a partial scan. Updates and
+// listeners are kept longest because they are what an operator acts on.
 func Fit(f *protocol.Facts, max int) {
 	size := func() int {
 		b, _ := json.Marshal(f)
@@ -70,11 +75,11 @@ func Fit(f *protocol.Facts, max int) {
 	}
 	for size() > max {
 		switch {
-		case len(f.Packages) > 0:
-			// Halve rather than pop one at a time: re-encoding is O(n).
-			f.Packages = f.Packages[:len(f.Packages)/2]
 		case len(f.Services) > 0:
+			// Halve rather than pop one at a time: re-encoding is O(n).
 			f.Services = f.Services[:len(f.Services)/2]
+		case len(f.Packages) > 0:
+			f.Packages = f.Packages[:len(f.Packages)/2]
 		case len(f.Updates) > 0:
 			f.Updates = f.Updates[:len(f.Updates)/2]
 		case len(f.Listeners) > 0:
@@ -146,25 +151,32 @@ func collectPackages(ctx context.Context, f *protocol.Facts) error {
 	switch {
 	case have("dpkg-query"):
 		f.PackageManager = "dpkg"
-		out, err = run(ctx, "dpkg-query", "-W", "-f", "${db:Status-Abbrev}\t${Package}\t${Version}\n")
+		out, err = run(ctx, "dpkg-query", "-W", "-f", "${db:Status-Abbrev}\t${Package}\t${Version}\t${source:Package}\t${source:Version}\n")
 		if err != nil {
 			return err
 		}
 		f.Packages = ParseDpkg(out)
 	case have("rpm"):
 		f.PackageManager = "rpm"
-		out, err = run(ctx, "rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\n")
+		out, err = run(ctx, "rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{EPOCH}\t%{SOURCERPM}\n")
 		if err != nil {
 			return err
 		}
-		f.Packages = parseTabPairs(out)
+		f.Packages = ParseRpm(out)
 	case have("apk"):
 		f.PackageManager = "apk"
-		out, err = run(ctx, "apk", "info", "-v")
-		if err != nil {
-			return err
+		// The installed database carries each package's origin (its source
+		// package), which Alpine's advisories are keyed on.
+		if db, dbErr := os.ReadFile(apkInstalledDB); dbErr == nil {
+			f.Packages = ParseApkInstalled(db)
 		}
-		f.Packages = ParseApk(out)
+		if len(f.Packages) == 0 {
+			out, err = run(ctx, "apk", "info", "-v")
+			if err != nil {
+				return err
+			}
+			f.Packages = ParseApk(out)
+		}
 	default:
 		return fmt.Errorf("no supported package manager (dpkg, rpm, apk)")
 	}
@@ -173,32 +185,125 @@ func collectPackages(ctx context.Context, f *protocol.Facts) error {
 	return nil
 }
 
+const apkInstalledDB = "/lib/apk/db/installed"
+
 // ParseDpkg keeps only installed packages ("ii"); dpkg also lists packages
-// that were removed but still have config files ("rc").
+// that were removed but still have config files ("rc"). Lines may carry the
+// source package and version as two more fields.
 func ParseDpkg(out []byte) []protocol.Package {
 	var pkgs []protocol.Package
 	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
-		parts := strings.SplitN(sc.Text(), "\t", 3)
-		if len(parts) != 3 || !strings.HasPrefix(strings.TrimSpace(parts[0]), "ii") {
+		parts := strings.Split(sc.Text(), "\t")
+		if len(parts) < 3 || !strings.HasPrefix(strings.TrimSpace(parts[0]), "ii") {
 			continue
 		}
-		pkgs = append(pkgs, protocol.Package{Name: parts[1], Version: parts[2]})
+		p := protocol.Package{Name: parts[1], Version: parts[2]}
+		if len(parts) >= 5 {
+			p.Source = differs(parts[3], p.Name)
+			p.SourceVersion = differs(parts[4], p.Version)
+		}
+		pkgs = append(pkgs, p)
 	}
 	return pkgs
 }
 
-func parseTabPairs(out []byte) []protocol.Package {
+// ParseRpm reads "name\tversion-release\tepoch\tsourcerpm" lines. Version
+// stays without the epoch, as dnf shows it; SourceVersion carries the
+// epoch-qualified form advisories compare against, when there is an epoch.
+func ParseRpm(out []byte) []protocol.Package {
 	var pkgs []protocol.Package
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	for sc.Scan() {
-		parts := strings.SplitN(sc.Text(), "\t", 2)
-		if len(parts) != 2 || parts[0] == "" {
+		parts := strings.Split(sc.Text(), "\t")
+		if len(parts) < 2 || parts[0] == "" {
 			continue
 		}
-		pkgs = append(pkgs, protocol.Package{Name: parts[0], Version: parts[1]})
+		p := protocol.Package{Name: parts[0], Version: parts[1]}
+		if len(parts) >= 3 {
+			if e := strings.TrimSpace(parts[2]); e != "" && e != "(none)" && e != "0" {
+				p.SourceVersion = e + ":" + p.Version
+			}
+		}
+		if len(parts) >= 4 {
+			p.Source = differs(SourceRPMName(parts[3]), p.Name)
+		}
+		pkgs = append(pkgs, p)
 	}
 	return pkgs
+}
+
+// SourceRPMName extracts the name from a source RPM file name:
+// "openssl-3.0.7-24.el9.src.rpm" is "openssl". Empty when there is none
+// (gpg-pubkey reports "(none)").
+func SourceRPMName(srpm string) string {
+	s := strings.TrimSpace(srpm)
+	if !strings.HasSuffix(s, ".rpm") {
+		return ""
+	}
+	s = strings.TrimSuffix(s, ".rpm")
+	if i := strings.LastIndexByte(s, '.'); i >= 0 {
+		s = s[:i] // architecture: src or nosrc
+	}
+	// Drop release, then version.
+	for n := 0; n < 2; n++ {
+		i := strings.LastIndexByte(s, '-')
+		if i <= 0 {
+			return ""
+		}
+		s = s[:i]
+	}
+	return s
+}
+
+// ParseApkInstalled reads apk's installed database: blank-line separated
+// records of "X:value" lines, where P is the name, V the version and o the
+// origin (source) package.
+func ParseApkInstalled(db []byte) []protocol.Package {
+	var (
+		pkgs []protocol.Package
+		cur  protocol.Package
+	)
+	flush := func() {
+		if cur.Name != "" && cur.Version != "" {
+			cur.Source = differs(cur.Source, cur.Name)
+			pkgs = append(pkgs, cur)
+		}
+		cur = protocol.Package{}
+	}
+	sc := bufio.NewScanner(bytes.NewReader(db))
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		if line == "" {
+			flush()
+			continue
+		}
+		if len(line) < 2 || line[1] != ':' {
+			continue
+		}
+		switch line[0] {
+		case 'P':
+			cur.Name = line[2:]
+		case 'V':
+			cur.Version = line[2:]
+		case 'o':
+			cur.Source = line[2:]
+		}
+	}
+	flush()
+	return pkgs
+}
+
+// differs returns v unless it is empty or the same as base, so unchanged
+// source fields cost nothing on the wire.
+func differs(v, base string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || v == base {
+		return ""
+	}
+	return v
 }
 
 // ParseApk splits "name-1.2.3-r0" into name and version. The version starts

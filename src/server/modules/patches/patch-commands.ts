@@ -2,8 +2,10 @@
  * Install commands for patch runs.
  *
  * Every script here is a constant chosen by (package manager, scope). Nothing
- * a user typed, and nothing read from a device, is ever interpolated, so the
- * device:patch permission grants exactly these scripts and no shell.
+ * a user typed is ever interpolated, so the device:patch permission grants
+ * exactly these scripts and no shell. The one exception, named package
+ * upgrades for vulnerability findings, takes names from the device's own
+ * inventory and only after they pass a strict pattern (see below).
  *
  * The package manager is the one the agent reported in its inventory
  * (`dpkg`, `rpm` or `apk`). `rpm` covers dnf, yum and zypper, which the script
@@ -106,6 +108,82 @@ apk upgrade --update-cache`;
 export type PatchCommand =
   | { ok: true; command: string }
   | { ok: false; reason: string };
+
+// ── Named package upgrades ───────────────────────────────────────────────────
+//
+// Upgrading the packages a vulnerability scan flagged is the one place a
+// patch script carries names, and they come from the device's own inventory.
+// Each must match this pattern (no shell metacharacters, no leading dash), is
+// single-quoted anyway, and a name that fails it is refused, never escaped.
+// The script still only ever upgrades already-installed packages.
+
+const PACKAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9+._~:@-]{0,127}$/;
+
+/** Most names one upgrade command carries. */
+export const MAX_UPGRADE_PACKAGES = 300;
+
+export function isSafePackageName(name: string): boolean {
+  return PACKAGE_NAME.test(name);
+}
+
+/**
+ * The script that upgrades these installed packages, or why there is none.
+ * Names are sorted, so devices with the same set share one batch.
+ */
+export function packageUpgradeCommandFor(
+  packageManager: string | null | undefined,
+  names: readonly string[],
+): PatchCommand {
+  const unique = [...new Set(names)].sort();
+  if (unique.length === 0) return { ok: false, reason: "no packages to upgrade" };
+  if (unique.length > MAX_UPGRADE_PACKAGES) {
+    return { ok: false, reason: `more than ${MAX_UPGRADE_PACKAGES} packages; use Install all updates` };
+  }
+  const bad = unique.find((n) => !isSafePackageName(n));
+  if (bad !== undefined) return { ok: false, reason: `unexpected package name ${JSON.stringify(bad.slice(0, 40))}` };
+  const list = unique.map((n) => `'${n}'`).join(" ");
+  switch (packageManager) {
+    case "dpkg":
+      return {
+        ok: true,
+        command: `# Zenstier patch run: upgrade packages with known vulnerabilities (apt)
+set -eu
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+apt-get update -q
+apt-get install --only-upgrade ${APT_OPTS} ${list}`,
+      };
+    case "rpm":
+      return {
+        ok: true,
+        command: `# Zenstier patch run: upgrade packages with known vulnerabilities (rpm)
+set -eu
+export LC_ALL=C
+if command -v dnf >/dev/null 2>&1; then
+  dnf -y upgrade ${list}
+elif command -v yum >/dev/null 2>&1; then
+  yum -y update ${list}
+elif command -v zypper >/dev/null 2>&1; then
+${zypper(`update --auto-agree-with-licenses ${list}`)}
+else
+  echo "No supported package manager found (dnf, yum, zypper)." >&2
+  exit 1
+fi`,
+      };
+    case "apk":
+      return {
+        ok: true,
+        command: `# Zenstier patch run: upgrade packages with known vulnerabilities (apk)
+set -eu
+apk add --upgrade --update-cache ${list}`,
+      };
+    case null:
+    case undefined:
+    case "":
+      return { ok: false, reason: "package manager unknown (no inventory yet)" };
+    default:
+      return { ok: false, reason: `unsupported package manager: ${packageManager}` };
+  }
+}
 
 /**
  * The script for one package manager and scope, or why there is none. A

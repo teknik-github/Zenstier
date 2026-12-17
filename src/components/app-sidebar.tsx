@@ -41,6 +41,7 @@ import {
   BookOpenIcon,
   CalendarClockIcon,
   BrickWallIcon,
+  ShieldAlertIcon,
 } from "lucide-react"
 
 const navMain = [
@@ -66,6 +67,12 @@ const navMain = [
     title: "Patches",
     url: "/dashboard/patches",
     icon: <PackageCheckIcon />,
+    permission: "device:read",
+  },
+  {
+    title: "Vulnerabilities",
+    url: "/dashboard/vulnerabilities",
+    icon: <ShieldAlertIcon />,
     permission: "device:read",
   },
   {

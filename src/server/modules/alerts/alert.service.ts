@@ -36,6 +36,7 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   TAMPER: "Agent tamper suspected",
   NEW_DEVICE_IP: "Device connected from a new address",
   DEVICE_IP_BLOCKED: "Device connection refused by address",
+  VULNERABILITY: "New vulnerability found",
 };
 
 /**
@@ -46,6 +47,7 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
 export const EVENT_METRICS: readonly AlertMetric[] = [
   AlertMetric.NEW_DEVICE_IP,
   AlertMetric.DEVICE_IP_BLOCKED,
+  AlertMetric.VULNERABILITY,
 ];
 
 export function listRules(teamId: string) {
@@ -79,6 +81,11 @@ export async function createRule(
   if (input.metric === AlertMetric.COMPLIANCE) {
     // The threshold is the minimum severity rank: 1 info, 2 warning, 3 critical.
     if (![1, 2, 3].includes(input.threshold)) {
+      throw new AlertError("Choose a minimum severity");
+    }
+  } else if (input.metric === AlertMetric.VULNERABILITY) {
+    // Minimum advisory severity: 1 low, 2 medium, 3 high, 4 critical.
+    if (![1, 2, 3, 4].includes(input.threshold)) {
       throw new AlertError("Choose a minimum severity");
     }
   } else if (
@@ -369,6 +376,11 @@ export async function fireDeviceEventAlert(input: {
   dedupeKey: string;
   metadata?: Record<string, string | number | boolean | null>;
   at?: Date;
+  /**
+   * Per-rule detail, for events a rule's threshold filters (VULNERABILITY):
+   * returns the sentence for this rule, or null when nothing reaches it.
+   */
+  detailFor?: (rule: { threshold: number }) => string | null;
 }): Promise<number> {
   const rules = await prisma.alertRule.findMany({
     where: { teamId: input.teamId, metric: input.metric, enabled: true },
@@ -376,6 +388,8 @@ export async function fireDeviceEventAlert(input: {
   const now = input.at ?? new Date();
   let fired = 0;
   for (const rule of rules) {
+    const detail = input.detailFor ? input.detailFor(rule) : input.detail;
+    if (detail === null) continue;
     const key = `alert:event:${rule.id}:${input.device.id}:${input.dedupeKey}`;
     if ((await consumeRateLimit(key, 1, EVENT_ALERT_WINDOW_MS)) > 0) continue;
     fired++;
@@ -391,12 +405,12 @@ export async function fireDeviceEventAlert(input: {
           name: rule.name,
           device: input.device.name,
           metric: rule.metric,
-          detail: input.detail,
+          detail,
           ...input.metadata,
         },
       },
     });
-    const reading = { deviceId: input.device.id, deviceName: input.device.name, value: 1, breached: true, detail: input.detail };
+    const reading = { deviceId: input.device.id, deviceName: input.device.name, value: 1, breached: true, detail };
     await notify(rule, reading, "firing", now);
     await queueAiInvestigation(rule, reading, now);
   }
@@ -652,7 +666,10 @@ async function notify(
         ? `✅ ${reading.deviceName} is back online (${rule.name})`
         : `✅ ${rule.name} resolved on ${reading.deviceName} (${Math.round(reading.value)}${unit})`;
   if (EVENT_METRICS.includes(rule.metric)) {
-    const icon = rule.metric === AlertMetric.DEVICE_IP_BLOCKED ? "🔴" : "🟠";
+    const icon =
+      rule.metric === AlertMetric.DEVICE_IP_BLOCKED || (rule.metric === AlertMetric.VULNERABILITY && rule.threshold >= 4)
+        ? "🔴"
+        : "🟠";
     summary = `${icon} ${rule.name}: ${reading.detail ?? reading.deviceName}`;
   } else if (rule.metric === AlertMetric.COMPLIANCE) {
     const severity =

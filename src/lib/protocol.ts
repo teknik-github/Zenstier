@@ -199,7 +199,20 @@ export const factsSchema = z.object({
   package_manager: z.string().max(32).optional(),
   packages_total: z.number().int().nonnegative().default(0),
   packages: z
-    .array(z.object({ name: z.string().max(256), version: z.string().max(256) }))
+    .array(
+      z.object({
+        name: z.string().max(256),
+        version: z.string().max(256),
+        /**
+         * What distribution advisories are keyed on: the Debian/Ubuntu source
+         * package, source RPM name or Alpine origin, and the source (or
+         * epoch-qualified) version. Omitted when equal to name / version, and
+         * by agents that predate them.
+         */
+        source: z.string().max(256).optional(),
+        source_version: z.string().max(256).optional(),
+      }),
+    )
     .max(20_000)
     .default([]),
   updates: z

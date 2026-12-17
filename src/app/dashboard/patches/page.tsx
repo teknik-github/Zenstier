@@ -80,7 +80,7 @@ export default async function PatchesPage() {
     commandId: c.id,
     device: c.device.name,
     deviceId: c.device.deviceId,
-    scope: c.batch?.patchScope === "all" ? "all" : "security",
+    scope: c.batch?.patchScope === "all" ? "all" : c.batch?.patchScope === "packages" ? "packages" : "security",
     status: c.status,
     exitCode: c.exitCode,
     createdAt: c.createdAt.toISOString(),

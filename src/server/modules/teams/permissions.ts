@@ -17,6 +17,7 @@ export const PERMISSIONS = [
   "device:manage_integrity",
   "device:manage_network",
   "compliance:manage",
+  "vuln:manage",
   // Execution
   "command:read",
   "command:execute",
@@ -120,6 +121,13 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     label: "Manage compliance rules",
     description:
       "Declare how hosts should look and edit those checks. Seeing the results only needs View devices.",
+  },
+  {
+    key: "vuln:manage",
+    group: "Devices",
+    label: "Manage vulnerabilities",
+    description:
+      "Accept the risk of an advisory (ignore it on a device or team-wide, with a reason and optional expiry) and request rescans. Seeing findings only needs View devices; upgrading packages needs Install updates.",
   },
   {
     key: "command:read",
