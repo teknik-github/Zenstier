@@ -21,7 +21,7 @@ import { env } from "@/server/config/env";
 import { logger } from "@/server/infrastructure/logger/logger";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { DeviceStatus, CommandStatus } from "@/generated/prisma/enums";
-import { deviceIdFromTopic, ptyTopic, topics } from "@/lib/protocol";
+import { deviceIdFromTopic, logTopics, logsTopic, ptyTopic, topics } from "@/lib/protocol";
 import { REAPER_TIMEOUT_ERROR } from "@/lib/command-status";
 import { publish, deviceChannel } from "@/server/infrastructure/events/bus";
 import { handleResult, handleStatus, STALE_AFTER_MS } from "./handlers";
@@ -35,6 +35,7 @@ import {
   startWorkerHeartbeat,
   timed,
 } from "@/server/modules/metrics/worker-heartbeat";
+import { relayLogsFrame } from "@/server/modules/logs/relay";
 
 const log = logger.child({ module: "worker" });
 
@@ -117,6 +118,12 @@ async function onMessage(topic: string, payload: Buffer) {
     const pty = ptyTopic(topic);
     if (pty) {
       await handlePtyOutput(pty.deviceId, pty.sessionId, payload);
+      return;
+    }
+
+    const logs = logsTopic(topic);
+    if (logs) {
+      await relayLogsFrame(logs.deviceId, logs.sessionId, payload);
       return;
     }
 
@@ -241,7 +248,7 @@ async function main() {
     // Retained status messages arrive immediately, giving a full fleet
     // snapshot with no polling.
     client!.subscribe(
-      [topics.allResults, topics.allStatus, topics.allPtyOut, SYS_UPTIME, CONNECTION_EVENTS_TOPIC],
+      [topics.allResults, topics.allStatus, topics.allPtyOut, logTopics.allOut, SYS_UPTIME, CONNECTION_EVENTS_TOPIC],
       { qos: 1 },
       (err, granted) => {
         if (err) return log.error("subscribe failed", { error: String(err) });

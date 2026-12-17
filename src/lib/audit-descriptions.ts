@@ -142,6 +142,8 @@ const ACTION_LABELS: Record<string, string> = {
   RUNBOOK_REJECTED: "Runbook draft rejected",
   RUNBOOK_UPDATED: "Runbook saved",
   RUNBOOK_DELETED: "Runbook deleted",
+  DEVICE_LOGS_QUERIED: "Device logs read",
+  DEVICE_LOGS_FOLLOWED: "Device logs followed live",
 };
 
 function clip(text: string | null, n = 60): string | null {
@@ -649,6 +651,23 @@ export function auditDetail(entry: AuditEntryLike): string {
         .join(" · ");
     }
 
+    case "DEVICE_LOGS_QUERIED":
+    case "DEVICE_LOGS_FOLLOWED": {
+      const units = Array.isArray(m.units) ? m.units.filter((u): u is string => typeof u === "string") : [];
+      const source =
+        m.source === "file" ? clip(str(m.path), 60) ?? "a file" : m.source === "files" ? "list of log files" : units.length ? units.join(", ") : "journal";
+      return [
+        str(m.deviceName) ?? entry.targetId ?? "a device",
+        source,
+        str(m.since) ? `since ${str(m.since)}` : null,
+        typeof m.priority === "number" ? `priority ≤ ${m.priority}` : null,
+        str(m.filter) ? `filter "${clip(str(m.filter), 40)}"` : null,
+        m.via === "ai" ? "by the AI assistant" : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    }
+
     case "AI_SETTINGS_UPDATED": {
       const before = (m.before ?? {}) as Record<string, unknown>;
       const after = (m.after ?? {}) as Record<string, unknown>;
@@ -660,6 +679,9 @@ export function auditDetail(entry: AuditEntryLike): string {
       }
       if (before.sessionRetentionDays !== after.sessionRetentionDays) {
         parts.push(`retention ${show(before.sessionRetentionDays, "d")} → ${show(after.sessionRetentionDays, "d")}`);
+      }
+      if ((before.logAccess === true) !== (after.logAccess === true)) {
+        parts.push(after.logAccess === true ? "log access turned on" : "log access turned off");
       }
       return parts.join(" · ") || "no change";
     }

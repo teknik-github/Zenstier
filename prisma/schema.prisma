@@ -179,6 +179,8 @@ enum AuditAction {
   RUNBOOK_REJECTED
   RUNBOOK_UPDATED
   RUNBOOK_DELETED
+  DEVICE_LOGS_QUERIED
+  DEVICE_LOGS_FOLLOWED
 }
 
 /// Where a device's broker credential rotation stands. See
@@ -417,6 +419,9 @@ model Team {
   aiMonthlyTokenQuota     Int?         @map("ai_monthly_token_quota")
   /// Delete AI sessions untouched for this many days. Null: keep forever.
   aiSessionRetentionDays  Int?         @map("ai_session_retention_days")
+  /// Lets the assistant's read_logs tool read device logs for members who
+  /// hold device:read_logs. Off by default. See src/server/modules/logs.
+  aiLogAccess             Boolean      @default(false) @map("ai_log_access")
   /// Canonical addresses/CIDRs members may use this team from. Empty: any.
   /// See src/server/modules/access.
   ipAllowlist             String[]     @default([]) @map("ip_allowlist")

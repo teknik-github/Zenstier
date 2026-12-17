@@ -40,6 +40,8 @@ type Client struct {
 	groups    []string
 	onCommand mqtt.MessageHandler
 	onPty     func(sessionID string, payload []byte)
+	onLogs    func(sessionID string, payload []byte)
+	onLost    []func()
 
 	// An automatic update rollback to report on the next online status, and
 	// what to call once the broker has acknowledged it.
@@ -150,6 +152,9 @@ func New(
 		if c.onDown != nil {
 			c.onDown()
 		}
+		for _, fn := range c.onLost {
+			fn()
+		}
 	})
 	opts.SetReconnectingHandler(func(_ mqtt.Client, _ *mqtt.ClientOptions) {
 		log.Info("reconnecting to broker")
@@ -177,6 +182,12 @@ func New(
 			filter := protocol.PtyInFilter(cfg.DeviceID)
 			if t := client.Subscribe(filter, 1, c.handlePty); t.Wait() && t.Error() != nil {
 				log.Error("terminal subscribe failed", "topic", filter, "err", t.Error())
+			}
+		}
+		if c.onLogs != nil {
+			filter := protocol.LogsInFilter(cfg.DeviceID)
+			if t := client.Subscribe(filter, 1, c.handleLogs); t.Wait() && t.Error() != nil {
+				log.Error("log session subscribe failed", "topic", filter, "err", t.Error())
 			}
 		}
 		for _, group := range c.currentGroups() {
@@ -406,6 +417,36 @@ func (c *Client) PublishPty(sessionID string, f protocol.PtyFrame) error {
 		qos = 1
 	}
 	token := c.mqtt.Publish(protocol.PtyOutTopic(c.cfg.DeviceID, sessionID), qos, false, payload)
+	if !token.WaitTimeout(30 * time.Second) {
+		return errors.New("publish timed out")
+	}
+	return token.Error()
+}
+
+// SetLogsHandler enables live log sessions. Must be called before Connect.
+func (c *Client) SetLogsHandler(h func(sessionID string, payload []byte)) { c.onLogs = h }
+
+// OnConnectionLost adds a hook run when the broker connection drops. Must be
+// called before Connect.
+func (c *Client) OnConnectionLost(fn func()) { c.onLost = append(c.onLost, fn) }
+
+func (c *Client) handleLogs(_ mqtt.Client, m mqtt.Message) {
+	// zenstier/{device}/logs/{session}/in
+	parts := strings.Split(m.Topic(), "/")
+	if len(parts) != 5 || parts[1] != c.cfg.DeviceID || parts[2] != "logs" || parts[4] != "in" {
+		return
+	}
+	c.onLogs(parts[3], m.Payload())
+}
+
+// PublishLogs sends one log follow frame at QoS 1: frames are batched, so
+// there are few, and a lost one would be a silent gap in the log.
+func (c *Client) PublishLogs(sessionID string, f protocol.LogFrame) error {
+	payload, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	token := c.mqtt.Publish(protocol.LogsOutTopic(c.cfg.DeviceID, sessionID), 1, false, payload)
 	if !token.WaitTimeout(30 * time.Second) {
 		return errors.New("publish timed out")
 	}

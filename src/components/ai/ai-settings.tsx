@@ -25,7 +25,12 @@ export function AiSettingsCard({
   usedThisMonth,
   canManage,
 }: {
-  settings: { model: string | null; monthlyTokenQuota: number | null; sessionRetentionDays: number | null };
+  settings: {
+    model: string | null;
+    monthlyTokenQuota: number | null;
+    sessionRetentionDays: number | null;
+    logAccess: boolean;
+  };
   defaultModel: string;
   allowedModels: string[];
   usedThisMonth: number;
@@ -34,6 +39,7 @@ export function AiSettingsCard({
   const [state, formAction] = useActionState<AiSettingsState, FormData>(updateAiSettingsAction, {});
   const [quotaOn, setQuotaOn] = useState(settings.monthlyTokenQuota !== null);
   const [retentionOn, setRetentionOn] = useState(settings.sessionRetentionDays !== null);
+  const [logAccess, setLogAccess] = useState(settings.logAccess);
 
   return (
     <Card>
@@ -147,6 +153,26 @@ export function AiSettingsCard({
             </div>
             <p className="text-xs text-muted-foreground">
               The audit log keeps what was asked and what was run either way.
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <Checkbox
+                name="logAccess"
+                value="on"
+                checked={logAccess}
+                onCheckedChange={(v) => setLogAccess(v === true)}
+                disabled={!canManage}
+              />
+              Let the assistant read device logs
+            </label>
+            <p className="text-xs text-muted-foreground">
+              Offers the read_logs tool, which sends a fixed, read-only journal
+              query to a device, in the console, Telegram, alert investigations
+              and scheduled tasks. It only works for members who can read device
+              logs themselves, and every read is audited. Logs can contain
+              secrets, which then reach the AI provider.
             </p>
           </div>
 

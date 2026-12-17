@@ -60,6 +60,12 @@ export const deviceRole = {
     { acltype: "unsubscribePattern", topic: "zenstier/%u/pty/+/in", priority: 0, allow: true },
     { acltype: "publishClientSend", topic: "zenstier/%u/pty/+/out", priority: 0, allow: true },
 
+    // Live log views: keepalive/close in, log frames out, own device only.
+    { acltype: "subscribePattern", topic: "zenstier/%u/logs/+/in", priority: 0, allow: true },
+    { acltype: "publishClientReceive", topic: "zenstier/%u/logs/+/in", priority: 0, allow: true },
+    { acltype: "unsubscribePattern", topic: "zenstier/%u/logs/+/in", priority: 0, allow: true },
+    { acltype: "publishClientSend", topic: "zenstier/%u/logs/+/out", priority: 0, allow: true },
+
     // Devices may never reach the control plane or broker internals.
     { acltype: "publishClientSend", topic: "$CONTROL/#", priority: 100, allow: false },
     { acltype: "subscribePattern", topic: "$CONTROL/#", priority: 100, allow: false },
@@ -85,6 +91,11 @@ export const serverRole = {
     { acltype: "publishClientReceive", topic: "zenstier/+/status", priority: 0, allow: true },
     { acltype: "unsubscribePattern", topic: "zenstier/#", priority: 0, allow: true },
 
+    // Live log views: keepalives/close to devices, frames from them.
+    { acltype: "publishClientSend", topic: "zenstier/+/logs/+/in", priority: 0, allow: true },
+    { acltype: "subscribePattern", topic: "zenstier/+/logs/+/out", priority: 0, allow: true },
+    { acltype: "publishClientReceive", topic: "zenstier/+/logs/+/out", priority: 0, allow: true },
+
     { acltype: "subscribePattern", topic: "$SYS/broker/uptime", priority: 0, allow: true },
     { acltype: "publishClientReceive", topic: "$SYS/broker/uptime", priority: 0, allow: true },
     { acltype: "subscribePattern", topic: CONNECTION_EVENTS_TOPIC, priority: 0, allow: true },
@@ -95,6 +106,7 @@ export const serverRole = {
     // into the audit trail, nor mint credentials.
     { acltype: "publishClientSend", topic: "zenstier/+/result", priority: 100, allow: false },
     { acltype: "publishClientSend", topic: "zenstier/+/pty/+/out", priority: 100, allow: false },
+    { acltype: "publishClientSend", topic: "zenstier/+/logs/+/out", priority: 100, allow: false },
     { acltype: "publishClientSend", topic: "$CONTROL/#", priority: 100, allow: false },
     { acltype: "subscribePattern", topic: "$CONTROL/#", priority: 100, allow: false },
   ],

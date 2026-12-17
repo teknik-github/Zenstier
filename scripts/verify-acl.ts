@@ -178,6 +178,8 @@ async function main() {
   check("publish own status topic", await publishReaches(server, a, `zenstier/${A}/status`));
   check("subscribe own terminal input", await subscribeAllowed(a, `zenstier/${A}/pty/+/in`));
   check("publish own terminal output", await publishReaches(server, a, `zenstier/${A}/pty/sess-0001/out`));
+  check("subscribe own log session input", await subscribeAllowed(a, `zenstier/${A}/logs/+/in`));
+  check("publish own log frames", await publishReaches(server, a, `zenstier/${A}/logs/logs-0001/out`));
 
   console.log("\nDENIED operations (isolation):");
   check("subscribe ANOTHER device's command topic", !(await subscribeAllowed(a, `zenstier/${B}/command`)));
@@ -192,6 +194,10 @@ async function main() {
   check("subscribe ANOTHER device's terminal input", !(await subscribeAllowed(a, `zenstier/${B}/pty/+/in`)));
   check("subscribe wildcard terminal input", !(await subscribeAllowed(a, "zenstier/+/pty/+/in")));
   check("subscribe ANOTHER device's terminal output", !(await subscribeAllowed(a, `zenstier/${B}/pty/+/out`)));
+  check("subscribe ANOTHER device's log session input", !(await subscribeAllowed(a, `zenstier/${B}/logs/+/in`)));
+  check("subscribe wildcard log session input", !(await subscribeAllowed(a, "zenstier/+/logs/+/in")));
+  check("subscribe ANOTHER device's log frames", !(await subscribeAllowed(a, `zenstier/${B}/logs/+/out`)));
+  check("subscribe OWN log frames (server-bound)", !(await subscribeAllowed(a, `zenstier/${A}/logs/+/out`)));
 
   console.log("\nDENIED publishes (command injection):");
   check("publish to OWN command topic", !(await publishReaches(server, a, `zenstier/${A}/command`)));
@@ -202,6 +208,23 @@ async function main() {
   check("publish keystrokes to ANOTHER device's terminal", !(await publishReaches(server, a, `zenstier/${B}/pty/sess-0001/in`)));
   check("forge ANOTHER device's terminal output", !(await publishReaches(server, a, `zenstier/${B}/pty/sess-0001/out`)));
   check("forge a broker connection event", !(await publishReaches(server, a, CONNECTION_EVENTS_TOPIC)));
+  check("publish keepalive/close to OWN log session input", !(await publishReaches(server, a, `zenstier/${A}/logs/logs-0001/in`)));
+  check("close ANOTHER device's log session", !(await publishReaches(server, a, `zenstier/${B}/logs/logs-0001/in`)));
+  check("forge ANOTHER device's log frames", !(await publishReaches(server, a, `zenstier/${B}/logs/logs-0001/out`)));
+
+  console.log("\nBackend data-plane identity (log sessions):");
+  const backend = await mqtt.connectAsync(url, {
+    clientId: `zenstier-acltest-backend-${process.pid}`,
+    username: process.env.MQTT_BACKEND_USERNAME,
+    password: process.env.MQTT_BACKEND_PASSWORD,
+    protocolVersion: 4,
+    clean: true,
+    ...(ca ? { ca, rejectUnauthorized: true } : {}),
+  });
+  check("backend may subscribe to every device's log frames", await subscribeAllowed(backend, "zenstier/+/logs/+/out"));
+  check("backend may send log keepalive/close", await publishReaches(server, backend, `zenstier/${A}/logs/logs-0001/in`));
+  check("backend cannot forge a device's log frames", !(await publishReaches(server, backend, `zenstier/${A}/logs/logs-0001/out`)));
+  await backend.endAsync();
 
   console.log("\nRevocation kills the LIVE session:");
   const wasConnected = a.connected;

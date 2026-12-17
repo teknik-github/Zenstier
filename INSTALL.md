@@ -503,6 +503,31 @@ This catches drift and careless tampering. It does **not** stop an attacker
 with root on the host, who can make the agent report whatever they like.
 `pnpm integrity:verify` exercises the server side against the database.
 
+## Remote logs
+
+The **Logs** tab on a device page reads the systemd journal (by unit, time
+range, priority, boot, kernel only) or a regular file under `/var/log`, as a
+one-off query (up to 2000 lines) or a live follow. It needs
+`device:read_logs` (Owner and Admin by default; grant it deliberately, logs
+often hold secrets) and an agent built with remote logs; older agents are
+reported as too old. Hosts without `journalctl` can still read files.
+
+Nothing runs a shell: the agent builds a fixed `journalctl -o json` argv from
+validated fields, filters text itself (literal or RE2), refuses paths that
+resolve outside `/var/log`, and caps lines, bytes and duration (a live view
+lasts at most 30 minutes, three per device, four per member). Each read is
+audited with its filters; the log content is relayed through Redis and never
+stored. Run `pnpm dynsec:seed` after upgrading: live views need the new
+`zenstier/+/logs/+/{in,out}` ACLs. `pnpm logs:verify` exercises the whole
+path against your broker, database and Redis.
+
+**AI access.** The assistant's `read_logs` tool (journal only, at most 200
+lines from the last 7 days) is off until someone with `team:manage_settings`
+ticks **Let the assistant read device logs** under Team settings → AI
+assistant. It then works for members who hold `device:read_logs`, in the
+console, Telegram, alert investigations and scheduled tasks. What it reads is
+sent to your AI provider.
+
 ## Optional: alert delivery
 
 Alerts are recorded regardless; these just decide where they are *sent*.
@@ -815,7 +840,8 @@ If the release changes `infra/mosquitto/` (the broker image or
 
 `dynsec:seed` is safe to re-run. It adds any ACL the running broker lacks and
 leaves the rest alone. The interactive terminal, for example, needs the
-`pty` topic ACLs and does not work until the seed has run.
+`pty` topic ACLs and does not work until the seed has run; live log views
+likewise need the `logs` topic ACLs.
 
 ## Production notes
 

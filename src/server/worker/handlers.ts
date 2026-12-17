@@ -34,6 +34,7 @@ import {
 } from "@/server/modules/devices/credential-rotation";
 import { recordIntegrity } from "@/server/modules/devices/integrity.service";
 import { pushPinsIfNeeded } from "@/server/modules/devices/tls-pins";
+import { isLogsRequestId, relayLogsResult } from "@/server/modules/logs/relay";
 
 const log = logger.child({ module: "worker" });
 
@@ -284,6 +285,13 @@ export async function handleResult(deviceId: string, raw: Buffer) {
     payload = resultPayloadSchema.parse(JSON.parse(raw.toString()));
   } catch (err) {
     log.warn("invalid result payload", { deviceId, error: String(err) });
+    return;
+  }
+
+  // Log reads have no history row and their content is never stored: relay
+  // the answer to the request waiting on Redis, and nothing else.
+  if (isLogsRequestId(payload.id)) {
+    await relayLogsResult(deviceId, payload);
     return;
   }
 

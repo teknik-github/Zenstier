@@ -12,6 +12,7 @@ import { prisma } from "@/server/infrastructure/db/prisma";
 import { auditDetail, auditLabel } from "@/lib/audit-descriptions";
 import { assertCommandAllowed } from "@/server/modules/approvals/approval.gate";
 import { isPermission, type Permission } from "@/server/modules/teams/permissions";
+import { LogsError, queryLogs } from "@/server/modules/logs/logs.service";
 import { auditRecordingView, transcript, TerminalError } from "@/server/modules/terminal/terminal.service";
 import type { ToolResult } from "./loop";
 import { addMemory } from "./memory.service";
@@ -60,6 +61,8 @@ export interface ToolContext {
   runbookDraftsThisTurn: number;
   /** The tools offered this turn; anything else is refused even if named. */
   allowedTools?: ReadonlySet<ToolName>;
+  /** "web", "telegram", "alert", "task"; recorded on audited device reads. */
+  channel?: string;
 }
 
 // Fail at startup, not at call time, if a permission slug drifts.
@@ -97,7 +100,7 @@ export function describeCall(call: ToolCall): string {
     /* shown without detail */
   }
   const bits: string[] = [];
-  for (const key of ["device", "section", "query", "status", "state", "action", "scope", "sessionId", "id", "title"]) {
+  for (const key of ["device", "section", "unit", "query", "status", "state", "action", "scope", "sessionId", "id", "title"]) {
     const v = args[key];
     if (typeof v === "string" && v) bits.push(v.length > 40 ? `${v.slice(0, 40)}…` : v);
   }
@@ -135,7 +138,13 @@ export async function executeTool(ctx: ToolContext, call: ToolCall): Promise<Too
       content: wrapUntrusted(`TOOL RESULT ${parsed.name}`, body),
     };
   } catch (err) {
-    if (err instanceof ToolFailure || err instanceof AiError || err instanceof TerminalError || err instanceof RunbookError) {
+    if (
+      err instanceof ToolFailure ||
+      err instanceof AiError ||
+      err instanceof TerminalError ||
+      err instanceof RunbookError ||
+      err instanceof LogsError
+    ) {
       return { ok: false, summary: err.message.slice(0, 80), content: `Tool error: ${err.message}` };
     }
     throw err;
@@ -726,6 +735,61 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
         unknownScripts.length ? `Unknown saved scripts were dropped: ${unknownScripts.join(", ")}.` : "",
       ].filter(Boolean).join(" "),
       summary: "runbook change drafted",
+    };
+  },
+
+  // The one tool that reaches a device: a fixed, validated, read-only
+  // journal query through the logs service, which re-checks the human's
+  // device:read_logs and the team's AI log access switch and audits the read.
+  async read_logs(ctx, a) {
+    const d = await resolveDevice(ctx.actor.teamId, a.device);
+    const outcome = await queryLogs(
+      { userId: ctx.actor.userId, teamId: ctx.actor.teamId },
+      d.deviceId,
+      {
+        source: "journal",
+        ...(a.unit ? { units: [a.unit] } : {}),
+        since: a.since,
+        ...(a.priority !== undefined ? { priority: a.priority } : {}),
+        ...(a.filter ? { filter: a.filter } : {}),
+        lines: a.lines,
+      },
+      { via: "ai", aiSessionId: ctx.sessionId, channel: (ctx.channel ?? "web").slice(0, 32) },
+    );
+    const r = outcome.result;
+    const scope = [
+      a.unit ? `unit ${a.unit}` : "all units",
+      `last ${a.since}`,
+      a.priority !== undefined ? `priority <= ${a.priority}` : null,
+      a.filter ? `containing "${a.filter}"` : null,
+    ]
+      .filter(Boolean)
+      .join(", ");
+    if (r.entries.length === 0) {
+      return {
+        content: `No journal entries on ${d.name} for ${scope}.${r.notice ? ` Note from the device: ${r.notice.slice(0, 200)}` : ""}`,
+        summary: `${d.name} · 0 entries`,
+      };
+    }
+    // Newest entries matter most: fill the budget from the end.
+    const budget = MAX_RESULT_CHARS - 400;
+    const rendered: string[] = [];
+    let used = 0;
+    for (let i = r.entries.length - 1; i >= 0; i--) {
+      const e = r.entries[i]!;
+      const who = e.u || e.i || "-";
+      const line = `${e.t ? e.t.slice(0, 19) + "Z" : "?"} p${e.p ?? "?"} ${who}${e.pid ? `[${e.pid}]` : ""}: ${stripAnsi(e.m).replace(/\n/g, " ").slice(0, 400)}`;
+      if (used + line.length + 1 > budget) break;
+      rendered.unshift(line);
+      used += line.length + 1;
+    }
+    const omitted = r.entries.length - rendered.length;
+    return {
+      content: [
+        `${r.entries.length} journal entries from ${d.name} (${scope})${r.truncated ? ", more exist" : ""}${omitted ? `; the oldest ${omitted} are omitted here` : ""}:`,
+        ...rendered,
+      ].join("\n"),
+      summary: `${d.name} · ${r.entries.length} entries`,
     };
   },
 };

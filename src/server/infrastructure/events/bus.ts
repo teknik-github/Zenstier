@@ -101,6 +101,54 @@ export async function publish(
   await core().pub.publish(channel, JSON.stringify(event));
 }
 
+/**
+ * Like `subscribe`, for relays that are not browser events (log replies),
+ * and resolving only once Redis has confirmed the subscription, so a caller
+ * can safely trigger the message it is waiting for afterwards.
+ */
+export async function subscribeJson<T>(
+  channels: string[],
+  onMessage: (payload: T) => void,
+): Promise<() => void> {
+  const handler = onMessage as unknown as (event: SseEvent) => void;
+  const { sub, local, refs } = core();
+  const fresh: string[] = [];
+  for (const channel of channels) {
+    const next = (refs.get(channel) ?? 0) + 1;
+    refs.set(channel, next);
+    if (next === 1) fresh.push(channel);
+    local.on(channel, handler);
+  }
+  const unsubscribe = () => {
+    const gone: string[] = [];
+    for (const channel of channels) {
+      local.off(channel, handler);
+      const next = (refs.get(channel) ?? 1) - 1;
+      if (next <= 0) {
+        refs.delete(channel);
+        gone.push(channel);
+      } else {
+        refs.set(channel, next);
+      }
+    }
+    if (gone.length) void sub.unsubscribe(...gone);
+  };
+  if (fresh.length) {
+    try {
+      await sub.subscribe(...fresh);
+    } catch (err) {
+      unsubscribe();
+      throw err;
+    }
+  }
+  return unsubscribe;
+}
+
+/** Publishes any JSON value; the counterpart of `subscribeJson`. */
+export async function publishJson(channel: string, payload: unknown): Promise<void> {
+  await core().pub.publish(channel, JSON.stringify(payload));
+}
+
 /** Shared Redis connection for non-pubsub use (rate limiting). */
 export function redis(): Redis {
   return core().pub;
