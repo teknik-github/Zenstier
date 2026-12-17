@@ -30,6 +30,8 @@ import {
 import type { ToolCall } from "./stream";
 import { loadTeamFindings } from "@/server/modules/vulnerabilities/vuln.service";
 import { SEVERITY_RANK } from "@/lib/vuln/severity";
+import { effectiveSudoUsers, principalLabel } from "@/server/modules/host-access/diff";
+import { hostAccessFrom } from "@/server/modules/host-access/host-access-facts";
 import {
   TOOL_NAMES,
   TOOL_PERMISSIONS,
@@ -838,5 +840,51 @@ const HANDLERS: { [N in ToolName]: Handler<N> } = {
       ].join("\n"),
       summary: `${d.name} · ${r.entries.length} entries`,
     };
+  },
+
+  async list_host_access(ctx, a) {
+    const d = await resolveDevice(ctx.actor.teamId, a.device);
+    const facts = await prisma.deviceFacts.findUnique({
+      where: { deviceId: d.id },
+      select: { hostAccess: true, collectedAt: true },
+    });
+    const ha = hostAccessFrom(facts?.hostAccess);
+    if (!ha) {
+      return { content: `No host access facts for ${d.name} (agent too old or inventory not collected).`, summary: `${d.name} · none` };
+    }
+    const only = a.user;
+    if (only && !ha.users.some((u) => u.name === only) && !ha.keys.some((k) => k.user === only)) {
+      return { content: `${d.name} reports no account named ${only}.`, summary: `${d.name} · no ${only}` };
+    }
+    const sudoUsers = effectiveSudoUsers(ha);
+    const keyCount = new Map<string, number>();
+    for (const k of ha.keys) keyCount.set(k.user, (keyCount.get(k.user) ?? 0) + 1);
+    // Without a filter, only accounts that matter for access.
+    const users = ha.users
+      .filter((u) => (only ? u.name === only : u.login || u.uid === 0 || keyCount.has(u.name) || sudoUsers.has(u.name)))
+      .slice(0, 60)
+      .map((u) => {
+        const sudo = sudoUsers.get(u.name);
+        return `${u.name} uid ${u.uid} ${u.shell ?? ""}${u.login ? "" : " (no login)"}${u.password ? `, password ${u.password}` : ""}${u.expired ? ", expired" : ""}${sudo ? `, sudo${sudo.via ? ` via ${sudo.via}` : ""}${sudo.nopasswd ? " NOPASSWD" : ""}` : ""}${u.groups.length ? `, groups ${u.groups.join(",")}` : ""}, ${keyCount.get(u.name) ?? 0} key(s)${u.keys_error ? `, keys unreadable: ${u.keys_error}` : ""}`;
+      });
+    const keys = ha.keys.filter((k) => !only || k.user === only);
+    const s = ha.sshd;
+    const body = [
+      `${d.name} host access (collected ${iso(facts?.collectedAt)}): ${ha.users_total} accounts, ${ha.keys.length} key(s)${ha.keys_truncated ? " (key list truncated by the agent)" : ""}${ha.shadow_readable ? "" : "; /etc/shadow unreadable, password state unknown"}`,
+      s
+        ? s.installed
+          ? `sshd (${s.source ?? "?"}): PermitRootLogin ${s.permit_root_login ?? "?"}, PasswordAuthentication ${s.password_authentication ?? "?"}, PubkeyAuthentication ${s.pubkey_authentication ?? "?"}, KbdInteractive ${s.kbd_interactive_authentication ?? "?"}, ports ${s.ports.join(",") || "?"}${s.authorized_keys_command ? `, AuthorizedKeysCommand ${s.authorized_keys_command}` : ""}${s.error ? `; error: ${s.error}` : ""}`
+          : "sshd: not installed"
+        : "sshd: not reported",
+      `sudo principals: ${(ha.sudo?.principals ?? []).map((p) => `${principalLabel(p)}${p.all_commands ? " ALL" : ""}${p.nopasswd ? " NOPASSWD" : ""}`).join("; ") || "none"}`,
+      ...(ha.errors ? [`unreadable: ${Object.entries(ha.errors).map(([k, v]) => `${k} (${v})`).join("; ")}`] : []),
+      "accounts:",
+      ...users,
+      `keys (${keys.length}${keys.length > a.limit ? `, showing ${a.limit}` : ""}):`,
+      ...keys.slice(0, a.limit).map(
+        (k) => `${k.user} ${k.type} ${k.fingerprint}${k.comment ? ` "${k.comment}"` : ""}${k.options.length ? ` [${k.options.join(",")}]` : ""} in ${k.file}`,
+      ),
+    ].join("\n");
+    return { content: body, summary: `${d.name} · ${users.length} accounts, ${keys.length} keys` };
   },
 };

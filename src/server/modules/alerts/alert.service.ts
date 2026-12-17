@@ -38,6 +38,9 @@ export const METRIC_LABELS: Record<AlertMetric, string> = {
   NEW_DEVICE_IP: "Device connected from a new address",
   DEVICE_IP_BLOCKED: "Device connection refused by address",
   VULNERABILITY: "New vulnerability found",
+  SSH_KEY_ADDED: "SSH key added to an account",
+  SUDO_GRANTED: "Sudo granted",
+  LOCAL_USER_ADDED: "Local login account created",
 };
 
 /**
@@ -49,6 +52,9 @@ export const EVENT_METRICS: readonly AlertMetric[] = [
   AlertMetric.NEW_DEVICE_IP,
   AlertMetric.DEVICE_IP_BLOCKED,
   AlertMetric.VULNERABILITY,
+  AlertMetric.SSH_KEY_ADDED,
+  AlertMetric.SUDO_GRANTED,
+  AlertMetric.LOCAL_USER_ADDED,
 ];
 
 export function listRules(teamId: string) {

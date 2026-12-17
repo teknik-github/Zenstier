@@ -9,6 +9,7 @@ import { publish, deviceChannel } from "@/server/infrastructure/events/bus";
 import { PROTOCOL_VERSION, topics, type Facts } from "@/lib/protocol";
 import { evaluateDeviceOnFacts } from "@/server/modules/compliance/compliance.service";
 import { recordIntegrity } from "@/server/modules/devices/integrity.service";
+import { recordHostAccess } from "@/server/modules/host-access/host-access-record";
 
 const log = logger.child({ module: "facts" });
 
@@ -90,6 +91,14 @@ export async function storeFacts(publicDeviceId: string, facts: Facts) {
     } catch (err) {
       log.error("could not record agent integrity", { deviceId: publicDeviceId, error: String(err) });
     }
+  }
+
+  // Accounts, sudo and SSH keys: diffed against the previous report (audit
+  // and event alerts) and stored in their own column.
+  try {
+    await recordHostAccess(device, facts.host_access);
+  } catch (err) {
+    log.error("could not record host access", { deviceId: publicDeviceId, error: String(err) });
   }
 
   const pendingUpdates = facts.updates.length;

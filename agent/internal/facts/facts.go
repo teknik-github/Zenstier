@@ -55,6 +55,7 @@ func Collect(ctx context.Context) *protocol.Facts {
 	// the rest of the inventory.
 	f.Firewall = collectFirewall(ctx)
 	f.Fail2ban = collectFail2ban(ctx)
+	f.HostAccess = collectHostAccess(ctx)
 	if len(f.Errors) == 0 {
 		f.Errors = nil
 	}

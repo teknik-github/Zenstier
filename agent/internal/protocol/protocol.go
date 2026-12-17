@@ -299,6 +299,9 @@ type Facts struct {
 	Fail2ban *Fail2ban `json:"fail2ban,omitempty"`
 	// Integrity is the agent's self-report; see Integrity below.
 	Integrity *Integrity `json:"integrity,omitempty"`
+	// HostAccess lists local accounts, sudo rights, SSH authorized keys and
+	// sshd settings. Nil only from agents that predate it.
+	HostAccess *HostAccess `json:"host_access,omitempty"`
 	// Set when a section was cut to keep the message under the broker's size
 	// limit. PackagesTotal still reports the real count.
 	Truncated   bool              `json:"truncated,omitempty"`
@@ -585,4 +588,135 @@ type Integrity struct {
 	TLSPins *TLSPinsReport `json:"tls_pins,omitempty"`
 	// Parts that could not be read, by name.
 	Errors map[string]string `json:"errors,omitempty"`
+}
+
+// ── Host access ─────────────────────────────────────────────────────────────
+
+// HostAccess is who can get onto the host and who can become root: local
+// accounts, privileged group membership, SSH authorized keys, sudo rules and
+// the sshd settings that matter most. Every part is best-effort; a part that
+// could not be read is named in Errors (or, for one user's keys, in that
+// user's KeysError) so the server never mistakes "unreadable" for "empty".
+type HostAccess struct {
+	Users []LocalUser `json:"users,omitempty"`
+	// UsersTotal is the number of accounts in /etc/passwd; Users may list
+	// fewer when UsersTruncated is set (accounts without a login shell,
+	// keys or sudo are dropped first).
+	UsersTotal     int  `json:"users_total"`
+	UsersTruncated bool `json:"users_truncated,omitempty"`
+	// ShadowReadable is false when /etc/shadow could not be read, so the
+	// password and expiry state of every user is unknown.
+	ShadowReadable bool `json:"shadow_readable"`
+	// Groups are the privileged groups (sudo, wheel, admin) and every group
+	// a sudoers rule names, with their members.
+	Groups        []AccessGroup   `json:"groups,omitempty"`
+	Keys          []AuthorizedKey `json:"keys,omitempty"`
+	KeysTruncated bool            `json:"keys_truncated,omitempty"`
+	Sudo          *SudoReport     `json:"sudo,omitempty"`
+	SSHD          *SSHDReport     `json:"sshd,omitempty"`
+	// Errors names parts that could not be read: passwd, shadow, group,
+	// sudoers, sshd.
+	Errors map[string]string `json:"errors,omitempty"`
+}
+
+// LocalUser is one /etc/passwd entry.
+type LocalUser struct {
+	Name  string `json:"name"`
+	UID   int    `json:"uid"`
+	GID   int    `json:"gid"`
+	Home  string `json:"home,omitempty"`
+	Shell string `json:"shell,omitempty"`
+	// Login is false for nologin, false, sync, halt and shutdown shells.
+	Login bool `json:"login"`
+	// Password is "set", "empty", "locked" (a "!" prefix) or "none" ("*",
+	// "!!"); "" when /etc/shadow could not be read.
+	Password string `json:"password,omitempty"`
+	// Expired is set when the account expiry date has passed.
+	Expired bool `json:"expired,omitempty"`
+	// Groups are the user's privileged groups (see HostAccess.Groups).
+	Groups []string `json:"groups,omitempty"`
+	// KeysError is set when an authorized keys file of this user exists but
+	// could not be read; the user's keys are then unknown, not absent.
+	KeysError string `json:"keys_error,omitempty"`
+}
+
+// AccessGroup is a group and its members (listed and by primary gid).
+type AccessGroup struct {
+	Name    string   `json:"name"`
+	GID     int      `json:"gid"`
+	Members []string `json:"members,omitempty"`
+}
+
+// AuthorizedKey is one key line of a user's authorized keys file.
+type AuthorizedKey struct {
+	User string `json:"user"`
+	File string `json:"file"`
+	Line int    `json:"line"`
+	Type string `json:"type"`
+	// Fingerprint is "SHA256:" and the unpadded base64 SHA-256 of the
+	// decoded blob, as ssh-keygen -l prints it.
+	Fingerprint string `json:"fingerprint"`
+	// Blob is the base64 key exactly as written, so a removal can match the
+	// line without trusting the comment.
+	Blob    string   `json:"blob"`
+	Comment string   `json:"comment,omitempty"`
+	Options []string `json:"options,omitempty"`
+}
+
+// SudoReport is the parsed sudoers policy.
+type SudoReport struct {
+	// Files read, in order (/etc/sudoers and its includes).
+	Files []string `json:"files,omitempty"`
+	// Rules are the effective non-comment lines (user specs, aliases,
+	// Defaults), continuation lines joined. Capped; RulesTruncated says so.
+	Rules          []SudoRule `json:"rules,omitempty"`
+	RulesTruncated bool       `json:"rules_truncated,omitempty"`
+	// Principals are the users, groups and other principals some user spec
+	// grants sudo to, after expanding User_Alias.
+	Principals []SudoPrincipal `json:"principals,omitempty"`
+}
+
+// SudoRule is one effective line of a sudoers file.
+type SudoRule struct {
+	File string `json:"file"`
+	Line int    `json:"line"`
+	// Kind is "spec" (a user specification), "alias" or "defaults".
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// SudoPrincipal is someone a user spec grants sudo to.
+type SudoPrincipal struct {
+	// Kind is "user", "group" (%group), "uid" (#uid), "netgroup" (+name),
+	// "nonunix_group" (%:group) or "all" (ALL).
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	// AllCommands: some rule lets the principal run any command (ALL).
+	AllCommands bool `json:"all_commands,omitempty"`
+	// NoPasswd: some rule needs no password (NOPASSWD:).
+	NoPasswd bool `json:"nopasswd,omitempty"`
+}
+
+// SSHDReport is the effective sshd configuration for a connection that no
+// Match block applies to.
+type SSHDReport struct {
+	Installed bool `json:"installed"`
+	// Source is "sshd -T" or "config" (parsed sshd_config and its includes,
+	// with OpenSSH defaults for what it does not set).
+	Source                       string   `json:"source,omitempty"`
+	PermitRootLogin              string   `json:"permit_root_login,omitempty"`
+	PasswordAuthentication       string   `json:"password_authentication,omitempty"`
+	PubkeyAuthentication         string   `json:"pubkey_authentication,omitempty"`
+	KbdInteractiveAuthentication string   `json:"kbd_interactive_authentication,omitempty"`
+	PermitEmptyPasswords         string   `json:"permit_empty_passwords,omitempty"`
+	AuthorizedKeysFile           []string `json:"authorized_keys_file,omitempty"`
+	// AuthorizedKeysCommand, when set, is a program sshd asks for more
+	// keys; those keys are not visible here.
+	AuthorizedKeysCommand string   `json:"authorized_keys_command,omitempty"`
+	Ports                 []int    `json:"ports,omitempty"`
+	AllowUsers            []string `json:"allow_users,omitempty"`
+	AllowGroups           []string `json:"allow_groups,omitempty"`
+	DenyUsers             []string `json:"deny_users,omitempty"`
+	DenyGroups            []string `json:"deny_groups,omitempty"`
+	Error                 string   `json:"error,omitempty"`
 }

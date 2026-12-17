@@ -30,6 +30,7 @@ export const PERMISSIONS = [
   "script:manage",
   "device:patch",
   "firewall:manage",
+  "host_access:manage",
   // Assistance
   "ai:use",
   "ai:manage_memory",
@@ -214,6 +215,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     label: "Manage firewalls",
     description:
       "Change ufw rules and policies, enable or disable the firewall, and ban, unban and configure fail2ban on team devices. Each change is a script Zenstier builds from validated values. Viewing firewall state needs only View devices.",
+    sensitive: true,
+  },
+  {
+    key: "host_access:manage",
+    group: "Commands",
+    label: "Manage SSH keys and accounts",
+    description:
+      "Add and revoke SSH authorized keys and lock or unlock local accounts on team devices. Adding a key grants login to that account, root included. Each change is a script Zenstier builds from validated values. Viewing keys, accounts and sudo rights needs only View devices.",
     sensitive: true,
   },
   {

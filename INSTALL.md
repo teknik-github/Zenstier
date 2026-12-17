@@ -580,6 +580,41 @@ assistant. It then works for members who hold `device:read_logs`, in the
 console, Telegram, alert investigations and scheduled tasks. What it reads is
 sent to your AI provider.
 
+## SSH keys, local accounts and sudo
+
+Agents include who can get onto the host in each inventory collection (every
+6 hours, on **Refresh**, and after every change made from Zenstier): local
+accounts from `/etc/passwd` (password state and expiry when `/etc/shadow` is
+readable), members of `sudo`/`wheel`/`admin`, the effective rules and
+principals of `/etc/sudoers` and its includes, every authorized key in the
+files sshd reads (`AuthorizedKeysFile`, default `~/.ssh/authorized_keys` and
+`authorized_keys2`) and the main sshd settings (from `sshd -T`, or the config
+files when that is unavailable). Agents from before this release report none
+of it; update them to get the **Access** tab.
+
+The device page's **Access** tab shows it with warnings (root password login,
+password authentication, empty passwords), and **SSH keys** in the sidebar
+answers "which hosts carry this key?" across the team. Reading needs
+`device:read`. Revoking a key (on one host, or everywhere it appears), adding
+a key to an account on chosen hosts and locking an account need
+`host_access:manage`, which the Owner and Admin roles get with the migration.
+These changes are shell scripts sent through the ordinary command path, so
+the role's command allowlist and the four-eyes approval policy apply to them
+(a role with an allowlist cannot make them at all). Changes that touch root,
+or remove an account's last key, ask for confirmation first. A file is edited
+atomically, keeping its owner and mode; symlinked or foreign-owned paths are
+refused, and a path the account itself controls is edited as that account.
+
+Each report after the first is compared with the previous one: keys,
+sudo grants and accounts that appear or disappear are audited, and fire the
+**SSH key added**, **Sudo granted** and **Local account created** alert rules
+(create them under Alerts). The first report is the device's baseline.
+
+Under `zenstier-restricted.service`, `ProtectHome=read-only` still lets the
+agent read home directories, but a home on a filesystem it cannot reach is
+shown as "unreadable" rather than as having no keys. `pnpm hostaccess:verify`
+exercises the server side against the database.
+
 ## Optional: alert delivery
 
 Alerts are recorded regardless; these just decide where they are *sent*.

@@ -264,6 +264,8 @@ export const factsSchema = z.object({
   firewall: z.lazy(() => firewallFactsSchema).optional().catch(undefined),
   fail2ban: z.lazy(() => fail2banFactsSchema).optional().catch(undefined),
   integrity: z.lazy(() => integritySchema).optional().catch(undefined),
+  /** Accounts, sudo, SSH keys and sshd settings; see hostAccessFactsSchema. */
+  host_access: z.lazy(() => hostAccessFactsSchema).optional().catch(undefined),
   truncated: z.boolean().optional(),
   errors: z.record(z.string(), z.string().max(1024)).optional(),
   collected_at: z.string().optional(),
@@ -361,6 +363,111 @@ export const fail2banFactsSchema = z.object({
   error: z.string().max(1024).optional(),
 });
 export type Fail2banFacts = z.infer<typeof fail2banFactsSchema>;
+
+/**
+ * Host access facts (agent internal/facts/hostaccess.go): local accounts,
+ * privileged groups, SSH authorized keys, sudo rules and sshd settings.
+ * Device-reported and partly user-writable (a user edits their own
+ * authorized_keys), so bounded here and re-validated by src/lib/host-access.ts
+ * before any value is used to build a change.
+ */
+export const hostAccessFactsSchema = z.object({
+  users: z
+    .array(
+      z.object({
+        name: z.string().max(64),
+        uid: z.number().int(),
+        gid: z.number().int(),
+        home: z.string().max(256).optional(),
+        shell: z.string().max(256).optional(),
+        login: z.boolean().default(false),
+        password: z.enum(["set", "empty", "locked", "none"]).optional().catch(undefined),
+        expired: z.boolean().optional(),
+        groups: z.array(z.string().max(64)).max(100).default([]),
+        keys_error: z.string().max(1024).optional(),
+      }),
+    )
+    .max(2_000)
+    .default([]),
+  users_total: z.number().int().nonnegative().default(0),
+  users_truncated: z.boolean().optional(),
+  shadow_readable: z.boolean().default(false),
+  groups: z
+    .array(
+      z.object({
+        name: z.string().max(64),
+        gid: z.number().int(),
+        members: z.array(z.string().max(64)).max(500).default([]),
+      }),
+    )
+    .max(200)
+    .default([]),
+  keys: z
+    .array(
+      z.object({
+        user: z.string().max(64),
+        file: z.string().max(512),
+        line: z.number().int().nonnegative(),
+        type: z.string().max(64),
+        fingerprint: z.string().max(80),
+        blob: z.string().max(16_384),
+        comment: z.string().max(256).optional(),
+        options: z.array(z.string().max(256)).max(20).default([]),
+      }),
+    )
+    .max(1_000)
+    .default([]),
+  keys_truncated: z.boolean().optional(),
+  sudo: z
+    .object({
+      files: z.array(z.string().max(512)).max(64).default([]),
+      rules: z
+        .array(
+          z.object({
+            file: z.string().max(512),
+            line: z.number().int().nonnegative(),
+            kind: z.enum(["spec", "alias", "defaults"]).catch("spec"),
+            text: z.string().max(512),
+          }),
+        )
+        .max(300)
+        .default([]),
+      rules_truncated: z.boolean().optional(),
+      principals: z
+        .array(
+          z.object({
+            kind: z.enum(["user", "group", "uid", "netgroup", "nonunix_group", "all"]),
+            name: z.string().max(64),
+            all_commands: z.boolean().optional(),
+            nopasswd: z.boolean().optional(),
+          }),
+        )
+        .max(500)
+        .default([]),
+    })
+    .optional(),
+  sshd: z
+    .object({
+      installed: z.boolean().default(false),
+      source: z.string().max(16).optional(),
+      permit_root_login: z.string().max(32).optional(),
+      password_authentication: z.string().max(16).optional(),
+      pubkey_authentication: z.string().max(16).optional(),
+      kbd_interactive_authentication: z.string().max(16).optional(),
+      permit_empty_passwords: z.string().max(16).optional(),
+      authorized_keys_file: z.array(z.string().max(256)).max(16).optional(),
+      authorized_keys_command: z.string().max(256).optional(),
+      ports: z.array(z.number().int().min(1).max(65535)).max(16).default([]),
+      allow_users: z.array(z.string().max(256)).max(64).default([]),
+      allow_groups: z.array(z.string().max(256)).max(64).default([]),
+      deny_users: z.array(z.string().max(256)).max(64).default([]),
+      deny_groups: z.array(z.string().max(256)).max(64).default([]),
+      error: z.string().max(1024).optional(),
+    })
+    .optional(),
+  errors: z.record(z.string(), z.string().max(2048)).optional(),
+});
+export type HostAccessFacts = z.infer<typeof hostAccessFactsSchema>;
 
 export const resultPayloadSchema = z.object({
   v: z.literal(PROTOCOL_VERSION),

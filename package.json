@@ -42,7 +42,8 @@
     "ai-automation:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-ai-automation.ts",
     "maintenance:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-maintenance.ts",
     "vuln:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-vuln.ts",
-    "logs:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-logs.ts"
+    "logs:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-logs.ts",
+    "hostaccess:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-host-access.ts"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.11.3",

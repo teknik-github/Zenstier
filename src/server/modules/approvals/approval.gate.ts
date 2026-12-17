@@ -134,7 +134,7 @@ export async function holdIfApprovalRequired(
   teamId: string,
   input: DispatchCommandInput,
   targetDeviceIds: string[],
-  origin: Pick<DispatchOrigin, "apiTokenId" | "reason" | "script" | "patch" | "firewall" | "ai">,
+  origin: Pick<DispatchOrigin, "apiTokenId" | "reason" | "script" | "patch" | "firewall" | "hostAccess" | "ai">,
 ): Promise<HeldForApproval | null> {
   const policy = await loadApprovalPolicy(teamId);
   const decision = evaluatePolicy(policy, input.command, targetDeviceIds.length, {
@@ -156,11 +156,12 @@ export async function holdIfApprovalRequired(
       reason,
       apiTokenId: origin.apiTokenId ?? null,
       dispatchOrigin:
-        origin.script || origin.patch || origin.firewall || origin.ai
+        origin.script || origin.patch || origin.firewall || origin.hostAccess || origin.ai
           ? {
               ...(origin.script ? { script: { ...origin.script } } : {}),
               ...(origin.patch ? { patch: origin.patch } : {}),
               ...(origin.firewall ? { firewall: origin.firewall } : {}),
+              ...(origin.hostAccess ? { hostAccess: origin.hostAccess } : {}),
               ...(origin.ai ? { ai: { ...origin.ai } } : {}),
             }
           : undefined,
@@ -172,6 +173,7 @@ export async function holdIfApprovalRequired(
       ...(reason ? { reason } : {}),
       ...(origin.apiTokenId ? { via: "api", apiTokenId: origin.apiTokenId } : {}),
       ...(origin.firewall ? { firewall: origin.firewall } : {}),
+      ...(origin.hostAccess ? { hostAccess: origin.hostAccess } : {}),
       ...(origin.ai ? { ai: { ...origin.ai } } : {}),
     },
   });

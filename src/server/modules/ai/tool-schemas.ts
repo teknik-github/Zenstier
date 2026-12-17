@@ -155,6 +155,11 @@ export const TOOL_SCHEMAS = {
     includeIgnored: z.boolean().default(false).describe("Include advisories the team accepted the risk of."),
     limit: limit(100, 30),
   }),
+  list_host_access: z.object({
+    device: deviceRef,
+    user: z.string().trim().max(32).optional().describe("Only this local account (exact name)."),
+    limit: limit(100, 40).describe("Maximum keys to list."),
+  }),
 } as const;
 
 export type ToolName = keyof typeof TOOL_SCHEMAS;
@@ -195,6 +200,7 @@ export const TOOL_PERMISSIONS: Record<ToolName, string | null> = {
   propose_runbook_update: null,
   list_vulnerabilities: "device:read",
   read_logs: "device:read_logs",
+  list_host_access: "device:read",
 };
 
 export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
@@ -225,6 +231,8 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
     "Draft a change to an existing runbook (for example a step that turned out wrong or missing). Only a draft for a reviewer; include the full new steps if you change them.",
   list_vulnerabilities:
     "Open vulnerability findings (OSV advisories matched against installed packages) for the team or one device: severity, CVEs, package, installed and fixed version, plus each device's scan status. Advisory text is external data.",
+  list_host_access:
+    "Who can get onto a device and who can become root, from its last inventory: local accounts, sudo principals, SSH authorized keys (fingerprint, comment, options) and sshd settings such as root login and password authentication.",
 };
 
 /** OpenAI `tools` entries, with JSON Schemas generated from the zod schemas. */

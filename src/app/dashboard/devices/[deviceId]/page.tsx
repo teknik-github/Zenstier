@@ -38,6 +38,8 @@ import { MaintenanceBanner } from "@/components/maintenance/maintenance-badge";
 import { StartMaintenanceButton } from "@/components/maintenance/start-maintenance-button";
 import { loadTeamFindings } from "@/server/modules/vulnerabilities/vuln.service";
 import { DeviceVulnerabilities } from "@/components/vulnerabilities/device-vulnerabilities";
+import { DeviceAccess } from "@/components/host-access/device-access";
+import { hostAccessFrom } from "@/server/modules/host-access/host-access-facts";
 
 export default async function DeviceDetailPage({
   params,
@@ -336,7 +338,8 @@ export default async function DeviceDetailPage({
           tabParam === "compliance" ||
           tabParam === "firewall" ||
           tabParam === "network" ||
-          tabParam === "vulnerabilities"
+          tabParam === "vulnerabilities" ||
+          tabParam === "access"
             ? tabParam
             : "inventory"
         }
@@ -351,6 +354,7 @@ export default async function DeviceDetailPage({
           <TabsTrigger value="vulnerabilities">
             Vulnerabilities{openVulns > 0 ? ` (${openVulns})` : ""}
           </TabsTrigger>
+          <TabsTrigger value="access">Access</TabsTrigger>
           {canTerminal && <TabsTrigger value="terminal">Terminal</TabsTrigger>}
           {canTransfer && <TabsTrigger value="files">Files</TabsTrigger>}
           {canReadLogs && <TabsTrigger value="logs">Logs</TabsTrigger>}
@@ -387,6 +391,20 @@ export default async function DeviceDetailPage({
                 firewall={firewallFrom(f?.firewall)}
                 fail2ban={fail2banFrom(f?.fail2ban)}
                 sshPort={sshListener?.port ?? 22}
+                collectedAt={f?.collectedAt?.toISOString() ?? null}
+              />
+            </CardContent>
+          </Card>
+        </TabsContent>
+        <TabsContent value="access">
+          <Card>
+            <CardContent className="pt-6">
+              <DeviceAccess
+                deviceId={device.deviceId}
+                deviceName={device.name}
+                online={online}
+                canManage={ctx.can("host_access:manage")}
+                hostAccess={hostAccessFrom(f?.hostAccess)}
                 collectedAt={f?.collectedAt?.toISOString() ?? null}
               />
             </CardContent>

@@ -55,10 +55,22 @@ const METRIC_LABELS: Record<string, string> = {
   NEW_DEVICE_IP: "Device on a new address",
   DEVICE_IP_BLOCKED: "Device address refused",
   VULNERABILITY: "New vulnerability",
+  SSH_KEY_ADDED: "SSH key added",
+  SUDO_GRANTED: "Sudo granted",
+  LOCAL_USER_ADDED: "Local account created",
 };
 
 /** Fire once per event; no dwell, no resolution. */
-const EVENT_METRICS = new Set(["NEW_DEVICE_IP", "DEVICE_IP_BLOCKED", "VULNERABILITY"]);
+const EVENT_METRICS = new Set([
+  "NEW_DEVICE_IP",
+  "DEVICE_IP_BLOCKED",
+  "VULNERABILITY",
+  "SSH_KEY_ADDED",
+  "SUDO_GRANTED",
+  "LOCAL_USER_ADDED",
+]);
+/** Host access events come from the inventory, not the broker. */
+const HOST_ACCESS_METRICS = new Set(["SSH_KEY_ADDED", "SUDO_GRANTED", "LOCAL_USER_ADDED"]);
 
 /** VULNERABILITY rules store the minimum advisory severity as their threshold. */
 const VULN_THRESHOLDS: Record<string, string> = {
@@ -377,7 +389,9 @@ export function AlertManager({
                 className="max-w-xl"
               />
               <p className="text-xs text-muted-foreground">
-                {isEvent
+                {HOST_ACCESS_METRICS.has(metric)
+                  ? "Fires when a device's inventory (every 6 hours, and after each change made here) shows a new SSH key, sudo grant or login account compared with its previous report. A device's first report is its baseline. At most once an hour per rule, device and key, principal or account."
+                  : isEvent
                   ? "Address alerts fire when it happens, as seen by the broker: at most once an hour per rule, device and address."
                   : "The dwell time is what stops a single spiky sample paging anyone at 03:00 — the condition must hold continuously before it fires."}
               </p>
