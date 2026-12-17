@@ -97,6 +97,13 @@ async function main() {
   const tls = ca ? { ca, rejectUnauthorized: true } : {};
 
   const { prisma } = await import("../src/server/infrastructure/db/prisma");
+  // A running worker's stale-device reaper marks this suite's simulated
+  // devices offline (they never send a heartbeat), so dispatches fail.
+  const { readWorkerHeartbeat } = await import("../src/server/modules/metrics/worker-heartbeat");
+  if (await readWorkerHeartbeat()) {
+    console.error("A Zenstier worker is running against this database. Stop it first: its reaper marks this suite's simulated devices offline.");
+    process.exit(2);
+  }
   const { redis } = await import("../src/server/infrastructure/events/bus");
   const { hashPassword } = await import("../src/server/modules/auth/password");
   const { createTeam } = await import("../src/server/modules/teams/team.service");

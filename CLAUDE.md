@@ -42,7 +42,7 @@ pnpm rotation:verify   # credential rotation: lock-out safety, old agents, no-ac
 pnpm deviceip:verify   # device source-address policy: broker refusal/kick, exempt backends, HTTP, alerts, sync
 pnpm ai:verify         # AI agent vs a local stub provider: tool scoping/permissions, no execution path, memory, quota, sessions
 pnpm ai-automation:verify  # alert investigations, scheduled AI tasks, runbook review/versioning vs the stub provider
-pnpm maintenance:verify    # maintenance windows: alert suppression + post-window firing, schedule/rollout gating, scoping, isolation
+pnpm maintenance:verify    # (stop the worker first) maintenance windows: alert suppression + post-window firing, schedule/rollout gating, scoping, isolation
 node --experimental-strip-types src/lib/maintenance.test.mjs   # window timing: recurring across midnight, overlaps, until, UTC
 pnpm dynsec:reconcile  # broker/DB drift (--fix removes orphaned credentials)
 node --experimental-strip-types src/server/modules/auth/totp.test.mjs   # RFC 6238 vectors
@@ -55,14 +55,14 @@ node --experimental-strip-types src/server/modules/devices/integrity-evaluate.te
 pnpm integrity:verify  # integrity baseline/tamper/acknowledge flow against the DB (throwaway team)
 node --experimental-strip-types src/lib/host-access.test.mjs   # SSH key/account scripts under sh, bash, busybox: hostile paths, owner/mode (root-only cases need root)
 node --experimental-strip-types src/server/modules/host-access/diff.test.mjs   # host access diff: baseline, unreadable parts, sudo via groups
-pnpm hostaccess:verify # host access: baseline/alerts, team isolation, guard rails, dispatch held by approvals, allowlist, AI tool
+pnpm hostaccess:verify # (stop the worker first) host access: baseline/alerts, team isolation, guard rails, dispatch held by approvals, allowlist, AI tool
 node --experimental-strip-types src/lib/broker-connection-event.test.mjs   # broker plugin event parsing
 node --experimental-strip-types src/lib/telegram.test.mjs   # Telegram HTML chunking/escaping, commands, callback signing
 pnpm telegram:verify   # (stop the worker first) Telegram gateway vs local Bot API + AI stubs: linking, foreign/forged/replayed buttons, approvals, poller, token leaks
 pnpm vuln:verify       # vulnerability scan vs a local OSV stub: findings, caching/privacy, team isolation, resolution, partial/unsupported, ignores, alerts, upgrade path
 node --experimental-strip-types src/lib/vuln/match.test.mjs   # also ecosystem/severity.test.mjs: OSV ecosystems, dpkg/rpm/apk ordering, CVSS, finding diff, ignore expiry
 
-pnpm logs:verify       # remote logs vs broker + simulated agents + AI stub: permission, isolation, audit, no stored content, reply timeout, follow, read_logs gating
+pnpm logs:verify       # (stop the worker first) remote logs vs broker + simulated agents + AI stub: permission, isolation, audit, no stored content, reply timeout, follow, read_logs gating
 node --experimental-strip-types src/lib/logs.test.mjs   # log request schema: units, times, /var/log paths, follow rules, frames
 ```
 
