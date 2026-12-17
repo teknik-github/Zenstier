@@ -367,7 +367,7 @@ export function CommandConsole({
         : `${selected.length} devices`
 
   return (
-    <div className="flex flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
+    <div className="flex flex-1 flex-col gap-4 px-4 py-4 md:gap-6 md:py-6 lg:px-6">
       {/* Target picker */}
       <div className="flex flex-wrap items-center gap-2">
         <Button
@@ -482,7 +482,7 @@ export function CommandConsole({
 
       {/* Terminal */}
       <div
-        className="overflow-hidden rounded-lg border bg-zinc-950 shadow-xs"
+        className="flex flex-1 flex-col overflow-hidden rounded-lg border bg-zinc-950 shadow-xs"
         onMouseUp={() => {
           // Do not steal the caret when the user is selecting output to copy.
           if (!window.getSelection()?.toString()) inputRef.current?.focus()
@@ -501,130 +501,135 @@ export function CommandConsole({
           </span>
         </div>
 
-        <div
-          ref={scrollRef}
-          className="h-[520px] overflow-y-auto p-4 font-mono text-[13px] leading-relaxed text-zinc-100"
-        >
-          {BANNER.map((line, i) => (
-            <div key={`banner-${i}`} className="text-zinc-500">
-              {line}
-            </div>
-          ))}
-          <div className="mb-3" />
-
-          {entries.map((entry) => (
-            <div key={entry.id} className="mb-3">
-              <div className="flex gap-2">
-                <span className="shrink-0 text-emerald-400">
-                  {prompt}
-                  <span className="text-zinc-500">$</span>
-                </span>
-                <span className="min-w-0 break-all whitespace-pre-wrap">
-                  {entry.command}
-                </span>
+        {/* The output is absolutely positioned so it fills whatever height the
+            page leaves down to the footer line without its content growing the
+            page; it scrolls inside instead. */}
+        <div className="relative min-h-80 flex-1">
+          <div
+            ref={scrollRef}
+            className="absolute inset-0 overflow-y-auto p-4 font-mono text-[13px] leading-relaxed text-zinc-100"
+          >
+            {BANNER.map((line, i) => (
+              <div key={`banner-${i}`} className="text-zinc-500">
+                {line}
               </div>
+            ))}
+            <div className="mb-3" />
 
-              {entry.error && (
-                <div className="text-red-400">{entry.error}</div>
-              )}
-
-              {entry.skipped.map((s) => (
-                <div key={s.deviceId} className="text-amber-400">
-                  {nameOf(s.deviceId)}: skipped ({s.reason})
+            {entries.map((entry) => (
+              <div key={entry.id} className="mb-3">
+                <div className="flex gap-2">
+                  <span className="shrink-0 text-emerald-400">
+                    {prompt}
+                    <span className="text-zinc-500">$</span>
+                  </span>
+                  <span className="min-w-0 break-all whitespace-pre-wrap">
+                    {entry.command}
+                  </span>
                 </div>
-              ))}
 
-              {entry.approval && (
-                <ApprovalStatusLine
-                  approval={entry.approval}
-                  update={approvals[entry.approval.requestId]}
-                />
-              )}
+                {entry.error && (
+                  <div className="text-red-400">{entry.error}</div>
+                )}
 
-              {(entry.approval
-                ? (approvals[entry.approval.requestId]?.dispatched ?? []).map(
-                    (d) => ({
-                      deviceId: d.deviceId,
-                      name: nameOf(d.deviceId),
-                      commandId: d.commandId,
-                    }),
-                  )
-                : entry.targets
-              ).map((target, _i, targets) => {
-                const run = runs[target.commandId]
-                const text = run?.lines.map((l) => l.data).join("") ?? ""
-                const failed =
-                  run?.finished &&
-                  (run.exitCode == null || run.exitCode !== 0)
-
-                return (
-                  <div key={target.commandId} className="mt-1">
-                    {targets.length > 1 && (
-                      <div className="text-cyan-400">── {target.name}</div>
-                    )}
-                    {text && (
-                      <pre className="whitespace-pre-wrap break-all text-zinc-100">
-                        {text}
-                      </pre>
-                    )}
-                    {run?.error && (
-                      <div className="text-red-400">{run.error}</div>
-                    )}
-                    {!run?.finished ? (
-                      <div className="text-zinc-500">
-                        <span className="animate-pulse">▍</span> running…
-                      </div>
-                    ) : (
-                      <div
-                        className={failed ? "text-red-400" : "text-zinc-500"}
-                      >
-                        exit {run.exitCode ?? "?"}
-                        {run.durationMs != null ? ` · ${run.durationMs}ms` : ""}
-                      </div>
-                    )}
+                {entry.skipped.map((s) => (
+                  <div key={s.deviceId} className="text-amber-400">
+                    {nameOf(s.deviceId)}: skipped ({s.reason})
                   </div>
-                )
-              })}
+                ))}
+
+                {entry.approval && (
+                  <ApprovalStatusLine
+                    approval={entry.approval}
+                    update={approvals[entry.approval.requestId]}
+                  />
+                )}
+
+                {(entry.approval
+                  ? (approvals[entry.approval.requestId]?.dispatched ?? []).map(
+                      (d) => ({
+                        deviceId: d.deviceId,
+                        name: nameOf(d.deviceId),
+                        commandId: d.commandId,
+                      }),
+                    )
+                  : entry.targets
+                ).map((target, _i, targets) => {
+                  const run = runs[target.commandId]
+                  const text = run?.lines.map((l) => l.data).join("") ?? ""
+                  const failed =
+                    run?.finished &&
+                    (run.exitCode == null || run.exitCode !== 0)
+
+                  return (
+                    <div key={target.commandId} className="mt-1">
+                      {targets.length > 1 && (
+                        <div className="text-cyan-400">── {target.name}</div>
+                      )}
+                      {text && (
+                        <pre className="whitespace-pre-wrap break-all text-zinc-100">
+                          {text}
+                        </pre>
+                      )}
+                      {run?.error && (
+                        <div className="text-red-400">{run.error}</div>
+                      )}
+                      {!run?.finished ? (
+                        <div className="text-zinc-500">
+                          <span className="animate-pulse">▍</span> running…
+                        </div>
+                      ) : (
+                        <div
+                          className={failed ? "text-red-400" : "text-zinc-500"}
+                        >
+                          exit {run.exitCode ?? "?"}
+                          {run.durationMs != null ? ` · ${run.durationMs}ms` : ""}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            ))}
+
+            {notes.map((line, i) => (
+              <pre
+                key={`note-${i}`}
+                className="whitespace-pre-wrap break-all text-zinc-400"
+              >
+                {line}
+              </pre>
+            ))}
+
+            {/* Live prompt */}
+            <div className="flex gap-2">
+              <label htmlFor="console-input" className="shrink-0 text-emerald-400">
+                {prompt}
+                <span className="text-zinc-500">$</span>
+              </label>
+              <input
+                id="console-input"
+                ref={inputRef}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={onKeyDown}
+                readOnly={busy}
+                disabled={!canExecute}
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                aria-label="Console command input"
+                className="min-w-0 flex-1 bg-transparent font-mono text-[13px] text-zinc-100 caret-emerald-400 outline-none placeholder:text-zinc-600 disabled:opacity-50"
+                placeholder={
+                  !canExecute
+                    ? "read-only: your role cannot run commands"
+                    : busy
+                      ? "dispatching…"
+                      : ""
+                }
+              />
             </div>
-          ))}
-
-          {notes.map((line, i) => (
-            <pre
-              key={`note-${i}`}
-              className="whitespace-pre-wrap break-all text-zinc-400"
-            >
-              {line}
-            </pre>
-          ))}
-
-          {/* Live prompt */}
-          <div className="flex gap-2">
-            <label htmlFor="console-input" className="shrink-0 text-emerald-400">
-              {prompt}
-              <span className="text-zinc-500">$</span>
-            </label>
-            <input
-              id="console-input"
-              ref={inputRef}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={onKeyDown}
-              readOnly={busy}
-              disabled={!canExecute}
-              autoComplete="off"
-              autoCapitalize="off"
-              autoCorrect="off"
-              spellCheck={false}
-              aria-label="Console command input"
-              className="min-w-0 flex-1 bg-transparent font-mono text-[13px] text-zinc-100 caret-emerald-400 outline-none placeholder:text-zinc-600 disabled:opacity-50"
-              placeholder={
-                !canExecute
-                  ? "read-only: your role cannot run commands"
-                  : busy
-                    ? "dispatching…"
-                    : ""
-              }
-            />
           </div>
         </div>
       </div>

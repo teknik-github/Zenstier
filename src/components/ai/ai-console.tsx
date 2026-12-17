@@ -589,7 +589,7 @@ Add to .env and restart — any OpenAI-compatible endpoint works:
   }
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
+    <div className="grid flex-1 gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
       <SessionList
         activeId={sessionId}
         refreshKey={sessionsKey}
@@ -699,7 +699,7 @@ Add to .env and restart — any OpenAI-compatible endpoint works:
         )}
 
         <div
-          className="overflow-hidden rounded-lg border bg-zinc-950 shadow-xs"
+          className="flex flex-1 flex-col overflow-hidden rounded-lg border bg-zinc-950 shadow-xs"
           onMouseUp={() => {
             if (!window.getSelection()?.toString()) inputRef.current?.focus();
           }}
@@ -718,177 +718,181 @@ Add to .env and restart — any OpenAI-compatible endpoint works:
             </span>
           </div>
 
-          <div ref={scrollRef} className="h-[560px] overflow-y-auto p-4 font-mono text-[13px] leading-relaxed text-zinc-100">
-            {BANNER.map((line, i) => (
-              <div key={`b${i}`} className="text-zinc-500">{line}</div>
-            ))}
-            <div className="mb-3" />
+          {/* Absolutely positioned so the output fills the height left down to
+              the footer line and scrolls inside instead of growing the page. */}
+          <div className="relative min-h-80 flex-1">
+            <div ref={scrollRef} className="absolute inset-0 overflow-y-auto p-4 font-mono text-[13px] leading-relaxed text-zinc-100">
+              {BANNER.map((line, i) => (
+                <div key={`b${i}`} className="text-zinc-500">{line}</div>
+              ))}
+              <div className="mb-3" />
 
-            {entries.map((entry) => {
-              if (entry.kind === "prompt") {
-                return (
-                  <div key={entry.id} className="mt-3 flex gap-2">
-                    <span className="shrink-0 text-cyan-400">
-                      {prompt}
-                      <span className="text-zinc-500">&gt;</span>
-                    </span>
-                    <span className="min-w-0 break-all whitespace-pre-wrap">{entry.text}</span>
-                  </div>
-                );
-              }
+              {entries.map((entry) => {
+                if (entry.kind === "prompt") {
+                  return (
+                    <div key={entry.id} className="mt-3 flex gap-2">
+                      <span className="shrink-0 text-cyan-400">
+                        {prompt}
+                        <span className="text-zinc-500">&gt;</span>
+                      </span>
+                      <span className="min-w-0 break-all whitespace-pre-wrap">{entry.text}</span>
+                    </div>
+                  );
+                }
 
-              if (entry.kind === "note") {
-                return (
-                  <pre key={entry.id} className="break-all whitespace-pre-wrap text-zinc-400">
-                    {entry.text}
-                  </pre>
-                );
-              }
+                if (entry.kind === "note") {
+                  return (
+                    <pre key={entry.id} className="break-all whitespace-pre-wrap text-zinc-400">
+                      {entry.text}
+                    </pre>
+                  );
+                }
 
-              if (entry.kind === "run") {
+                if (entry.kind === "run") {
+                  return (
+                    <div key={entry.id} className="mt-1">
+                      {entry.error && <div className={entry.held ? "text-amber-400" : "text-red-400"}>{entry.error}</div>}
+                      {entry.runs?.map((r) => {
+                        const live = liveRuns[r.commandId];
+                        const text = live?.lines.map((l) => l.data).join("") ?? "";
+                        const failed = live?.finished && (live.exitCode == null || live.exitCode !== 0);
+                        return (
+                          <div key={r.commandId} className="mt-1">
+                            <div className="text-cyan-400">── {r.name}</div>
+                            {text && <pre className="break-all whitespace-pre-wrap text-zinc-100">{text}</pre>}
+                            {live?.finished ? (
+                              <div className={failed ? "text-red-400" : "text-zinc-500"}>
+                                exit {live.exitCode ?? "?"}
+                                {live.durationMs != null ? ` · ${live.durationMs}ms` : ""}
+                              </div>
+                            ) : (
+                              <div className="text-zinc-500">
+                                <span className="animate-pulse">▍</span> running…
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {!entry.runs && !entry.error && (
+                        <div className="text-zinc-500">
+                          <span className="animate-pulse">▍</span> dispatching…
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
+                // reply
+                const idle = entry.pending && !entry.text && !(entry.tools?.length) && !entry.error;
                 return (
                   <div key={entry.id} className="mt-1">
-                    {entry.error && <div className={entry.held ? "text-amber-400" : "text-red-400"}>{entry.error}</div>}
-                    {entry.runs?.map((r) => {
-                      const live = liveRuns[r.commandId];
-                      const text = live?.lines.map((l) => l.data).join("") ?? "";
-                      const failed = live?.finished && (live.exitCode == null || live.exitCode !== 0);
+                    {entry.tools?.map((t) => (
+                      <div key={t.id} className="flex gap-2 text-xs text-zinc-500">
+                        <span className={t.state === "failed" ? "text-red-400" : t.state === "running" ? "text-amber-400" : "text-zinc-600"}>
+                          {t.state === "running" ? "…" : t.state === "failed" ? "✗" : "✓"}
+                        </span>
+                        <span className="min-w-0 break-all">
+                          {TOOL_LABELS[t.name] ?? t.name}
+                          <span className="text-zinc-600"> · {t.summary}</span>
+                          {t.result && <span className="text-zinc-600"> → {t.result}</span>}
+                        </span>
+                      </div>
+                    ))}
+                    {idle && (
+                      <div className="text-zinc-500">
+                        <span className="animate-pulse">▍</span> thinking…
+                      </div>
+                    )}
+                    {entry.text && (
+                      <pre className="mt-1 break-words whitespace-pre-wrap text-zinc-200">
+                        {entry.text.replace(/\n{3,}/g, "\n\n")}
+                      </pre>
+                    )}
+                    {entry.notices?.map((n, i) => (
+                      <div key={i} className="text-xs text-amber-500">! {n}</div>
+                    ))}
+                    {entry.error && <div className="text-red-400">error: {entry.error}</div>}
+
+                    {entry.proposalIds?.map((n) => {
+                      const p = proposals.get(n);
+                      if (!p) return null;
+                      const risk = riskOf(p.command);
+                      const dismissed = p.status === "DISMISSED";
                       return (
-                        <div key={r.commandId} className="mt-1">
-                          <div className="text-cyan-400">── {r.name}</div>
-                          {text && <pre className="break-all whitespace-pre-wrap text-zinc-100">{text}</pre>}
-                          {live?.finished ? (
-                            <div className={failed ? "text-red-400" : "text-zinc-500"}>
-                              exit {live.exitCode ?? "?"}
-                              {live.durationMs != null ? ` · ${live.durationMs}ms` : ""}
-                            </div>
-                          ) : (
-                            <div className="text-zinc-500">
-                              <span className="animate-pulse">▍</span> running…
+                        <div key={n} className={`my-2 border-l-2 pl-3 ${dismissed ? "border-zinc-800 opacity-50" : "border-zinc-700"}`}>
+                          <div className="flex flex-wrap items-baseline gap-2">
+                            <span className="shrink-0 text-amber-400">[{n}]</span>
+                            <code className="min-w-0 break-all whitespace-pre-wrap text-emerald-300">{p.command}</code>
+                            {p.status !== "PROPOSED" && (
+                              <span className="text-xs text-zinc-500">({p.status.toLowerCase()})</span>
+                            )}
+                          </div>
+                          {p.rationale && <div className="mt-0.5 text-xs text-zinc-400">{p.rationale}</div>}
+                          {p.deviceIds.length > 0 && (
+                            <div className="mt-0.5 text-xs text-zinc-500">suggested for: {p.deviceIds.map(nameOf).join(", ")}</div>
+                          )}
+                          {risk && <div className="mt-1 text-amber-500">! this {risk} — read it before running</div>}
+                          {!dismissed && (
+                            <div className="mt-1 flex flex-wrap items-center gap-3">
+                              <button
+                                type="button"
+                                disabled={!canExecute || selected.length === 0 || busy}
+                                onClick={() => void runProposal(n)}
+                                className="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 transition-colors hover:border-zinc-500 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40"
+                              >
+                                ▷ run {n}
+                              </button>
+                              {p.status === "PROPOSED" && (
+                                <button
+                                  type="button"
+                                  onClick={() => void dismiss(n)}
+                                  className="text-xs text-zinc-500 underline-offset-2 hover:text-zinc-300 hover:underline"
+                                >
+                                  dismiss
+                                </button>
+                              )}
+                              <span className="text-xs text-zinc-600">
+                                or type <span className="text-zinc-400">run {n}</span>
+                                {selected.length > 0 ? ` · on ${broadcast ? broadcast.name : `${selected.length} selected`}` : " · select a target first"}
+                              </span>
                             </div>
                           )}
                         </div>
                       );
                     })}
-                    {!entry.runs && !entry.error && (
-                      <div className="text-zinc-500">
-                        <span className="animate-pulse">▍</span> dispatching…
+
+                    {entry.usage && (
+                      <div className="mt-1 text-[11px] text-zinc-600">
+                        {entry.usage.rounds} round{entry.usage.rounds === 1 ? "" : "s"} · {entry.usage.toolCalls} tool call
+                        {entry.usage.toolCalls === 1 ? "" : "s"} · {entry.usage.promptTokens + entry.usage.completionTokens} tokens
+                        {entry.usage.promptTokens > 0 ? ` (${Math.round((entry.usage.cachedTokens / entry.usage.promptTokens) * 100)}% cached)` : ""}
                       </div>
                     )}
                   </div>
                 );
-              }
+              })}
 
-              // reply
-              const idle = entry.pending && !entry.text && !(entry.tools?.length) && !entry.error;
-              return (
-                <div key={entry.id} className="mt-1">
-                  {entry.tools?.map((t) => (
-                    <div key={t.id} className="flex gap-2 text-xs text-zinc-500">
-                      <span className={t.state === "failed" ? "text-red-400" : t.state === "running" ? "text-amber-400" : "text-zinc-600"}>
-                        {t.state === "running" ? "…" : t.state === "failed" ? "✗" : "✓"}
-                      </span>
-                      <span className="min-w-0 break-all">
-                        {TOOL_LABELS[t.name] ?? t.name}
-                        <span className="text-zinc-600"> · {t.summary}</span>
-                        {t.result && <span className="text-zinc-600"> → {t.result}</span>}
-                      </span>
-                    </div>
-                  ))}
-                  {idle && (
-                    <div className="text-zinc-500">
-                      <span className="animate-pulse">▍</span> thinking…
-                    </div>
-                  )}
-                  {entry.text && (
-                    <pre className="mt-1 break-words whitespace-pre-wrap text-zinc-200">
-                      {entry.text.replace(/\n{3,}/g, "\n\n")}
-                    </pre>
-                  )}
-                  {entry.notices?.map((n, i) => (
-                    <div key={i} className="text-xs text-amber-500">! {n}</div>
-                  ))}
-                  {entry.error && <div className="text-red-400">error: {entry.error}</div>}
-
-                  {entry.proposalIds?.map((n) => {
-                    const p = proposals.get(n);
-                    if (!p) return null;
-                    const risk = riskOf(p.command);
-                    const dismissed = p.status === "DISMISSED";
-                    return (
-                      <div key={n} className={`my-2 border-l-2 pl-3 ${dismissed ? "border-zinc-800 opacity-50" : "border-zinc-700"}`}>
-                        <div className="flex flex-wrap items-baseline gap-2">
-                          <span className="shrink-0 text-amber-400">[{n}]</span>
-                          <code className="min-w-0 break-all whitespace-pre-wrap text-emerald-300">{p.command}</code>
-                          {p.status !== "PROPOSED" && (
-                            <span className="text-xs text-zinc-500">({p.status.toLowerCase()})</span>
-                          )}
-                        </div>
-                        {p.rationale && <div className="mt-0.5 text-xs text-zinc-400">{p.rationale}</div>}
-                        {p.deviceIds.length > 0 && (
-                          <div className="mt-0.5 text-xs text-zinc-500">suggested for: {p.deviceIds.map(nameOf).join(", ")}</div>
-                        )}
-                        {risk && <div className="mt-1 text-amber-500">! this {risk} — read it before running</div>}
-                        {!dismissed && (
-                          <div className="mt-1 flex flex-wrap items-center gap-3">
-                            <button
-                              type="button"
-                              disabled={!canExecute || selected.length === 0 || busy}
-                              onClick={() => void runProposal(n)}
-                              className="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 transition-colors hover:border-zinc-500 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40"
-                            >
-                              ▷ run {n}
-                            </button>
-                            {p.status === "PROPOSED" && (
-                              <button
-                                type="button"
-                                onClick={() => void dismiss(n)}
-                                className="text-xs text-zinc-500 underline-offset-2 hover:text-zinc-300 hover:underline"
-                              >
-                                dismiss
-                              </button>
-                            )}
-                            <span className="text-xs text-zinc-600">
-                              or type <span className="text-zinc-400">run {n}</span>
-                              {selected.length > 0 ? ` · on ${broadcast ? broadcast.name : `${selected.length} selected`}` : " · select a target first"}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-
-                  {entry.usage && (
-                    <div className="mt-1 text-[11px] text-zinc-600">
-                      {entry.usage.rounds} round{entry.usage.rounds === 1 ? "" : "s"} · {entry.usage.toolCalls} tool call
-                      {entry.usage.toolCalls === 1 ? "" : "s"} · {entry.usage.promptTokens + entry.usage.completionTokens} tokens
-                      {entry.usage.promptTokens > 0 ? ` (${Math.round((entry.usage.cachedTokens / entry.usage.promptTokens) * 100)}% cached)` : ""}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-
-            <div className="mt-3 flex gap-2">
-              <label htmlFor="ai-input" className="shrink-0 text-cyan-400">
-                {prompt}
-                <span className="text-zinc-500">&gt;</span>
-              </label>
-              <input
-                id="ai-input"
-                ref={inputRef}
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={onKeyDown}
-                readOnly={busy}
-                autoComplete="off"
-                autoCapitalize="off"
-                autoCorrect="off"
-                spellCheck={false}
-                aria-label="Ask the assistant"
-                className="min-w-0 flex-1 bg-transparent font-mono text-[13px] text-zinc-100 caret-cyan-400 outline-none placeholder:text-zinc-600"
-                placeholder={busy ? "working…" : ""}
-              />
+              <div className="mt-3 flex gap-2">
+                <label htmlFor="ai-input" className="shrink-0 text-cyan-400">
+                  {prompt}
+                  <span className="text-zinc-500">&gt;</span>
+                </label>
+                <input
+                  id="ai-input"
+                  ref={inputRef}
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={onKeyDown}
+                  readOnly={busy}
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  aria-label="Ask the assistant"
+                  className="min-w-0 flex-1 bg-transparent font-mono text-[13px] text-zinc-100 caret-cyan-400 outline-none placeholder:text-zinc-600"
+                  placeholder={busy ? "working…" : ""}
+                />
+              </div>
             </div>
           </div>
         </div>
