@@ -102,7 +102,7 @@ function report(o: Record<string, unknown> = {}) {
     users_total: 4,
     shadow_readable: true,
     groups: [{ name: "sudo", gid: 27, members: ["alice"] }],
-    keys: [],
+    keys: [] as ReturnType<typeof key>[],
     sudo: {
       files: ["/etc/sudoers"],
       rules: [
