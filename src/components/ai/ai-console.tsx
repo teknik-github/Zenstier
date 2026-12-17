@@ -134,6 +134,7 @@ const TOOL_LABELS: Record<string, string> = {
   search_past_sessions: "searching past conversations",
   propose_command: "proposing a command",
   remember: "saving a note",
+  list_vulnerabilities: "checking vulnerabilities",
 };
 
 export function AiConsole({

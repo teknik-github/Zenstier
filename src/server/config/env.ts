@@ -139,6 +139,17 @@ const envSchema = z.object({
   TELEGRAM_API_BASE: z.string().min(1).default("https://api.telegram.org"),
 
   /**
+   * Vulnerability scanning of device package inventories against OSV. Only
+   * ecosystem, package name and version leave the server (from the worker),
+   * never hostnames or team data. VULN_OSV_URL may point at a mirror.
+   */
+  VULN_SCAN_ENABLED: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true"),
+  VULN_OSV_URL: z.string().url().default("https://api.osv.dev"),
+
+  /**
    * Single sign-on through any OpenID Connect provider (Keycloak, Authentik,
    * Google, Entra ID, Okta…). Enabled when all three of issuer, client id and
    * secret are set. Register the redirect URI

@@ -231,9 +231,17 @@ type Result struct {
 }
 
 // Package is one installed package.
+//
+// Source and SourceVersion name what distribution advisories are keyed on:
+// the Debian/Ubuntu source package (dpkg ${source:Package} and
+// ${source:Version}), the source RPM name and the epoch-qualified version
+// (rpm), or the Alpine origin. Each is omitted when it equals Name or
+// Version, which keeps a full inventory under the broker's message limit.
 type Package struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
+	Name          string `json:"name"`
+	Version       string `json:"version"`
+	Source        string `json:"source,omitempty"`
+	SourceVersion string `json:"source_version,omitempty"`
 }
 
 // Update is a package with a newer version available from configured repos.

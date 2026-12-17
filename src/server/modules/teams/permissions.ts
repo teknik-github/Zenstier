@@ -18,6 +18,7 @@ export const PERMISSIONS = [
   "device:manage_network",
   "compliance:manage",
   "maintenance:manage",
+  "vuln:manage",
   // Execution
   "command:read",
   "command:execute",
@@ -129,6 +130,13 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     description:
       "Create, edit and end maintenance windows. A window can silence alerts on the devices it covers and lets maintenance-only schedules and rollouts run there. Every change is audited; seeing windows only needs View devices.",
     sensitive: true,
+  },
+  {
+    key: "vuln:manage",
+    group: "Devices",
+    label: "Manage vulnerabilities",
+    description:
+      "Accept the risk of an advisory (ignore it on a device or team-wide, with a reason and optional expiry) and request rescans. Seeing findings only needs View devices; upgrading packages needs Install updates.",
   },
   {
     key: "command:read",

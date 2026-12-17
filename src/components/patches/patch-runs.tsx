@@ -8,7 +8,7 @@ export interface PatchRunRow {
   commandId: string;
   device: string;
   deviceId: string;
-  scope: "security" | "all";
+  scope: "security" | "all" | "packages";
   status: string;
   exitCode: number | null;
   createdAt: string;
@@ -58,7 +58,7 @@ export function PatchRuns({ runs }: { runs: PatchRunRow[] }) {
                 <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-sm">
                   <span className="font-medium">{r.device}</span>
                   <Badge variant="outline">
-                    {r.scope === "security" ? "security updates" : "all updates"}
+                    {r.scope === "security" ? "security updates" : r.scope === "packages" ? "vulnerable packages" : "all updates"}
                   </Badge>
                   <Badge variant={statusVariant(status)}>{status.toLowerCase()}</Badge>
                   {exitCode !== null && exitCode !== undefined && (

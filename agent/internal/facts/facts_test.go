@@ -20,6 +20,104 @@ func TestParseDpkgSkipsRemovedPackages(t *testing.T) {
 	}
 }
 
+func TestParseDpkgSourceFields(t *testing.T) {
+	out := []byte("ii \tlibssl3\t3.0.2-0ubuntu1.15\topenssl\t3.0.2-0ubuntu1.15\n" +
+		"ii \topenssl\t3.0.2-0ubuntu1.15\topenssl\t3.0.2-0ubuntu1.15\n" +
+		"ii \tlibgcc-s1\t12.3.0-1ubuntu1~22.04\tgcc-12\t12.3.0-1ubuntu1~22.04\n" +
+		"ii \tbinnmu\t1:2.0-1+b1\tbinnmu-src\t1:2.0-1\n" +
+		"rc \tgone\t1.0\tgone\t1.0\n")
+	got := ParseDpkg(out)
+	want := []protocol.Package{
+		{Name: "libssl3", Version: "3.0.2-0ubuntu1.15", Source: "openssl"},
+		{Name: "openssl", Version: "3.0.2-0ubuntu1.15"},
+		{Name: "libgcc-s1", Version: "12.3.0-1ubuntu1~22.04", Source: "gcc-12"},
+		{Name: "binnmu", Version: "1:2.0-1+b1", Source: "binnmu-src", SourceVersion: "1:2.0-1"},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %+v want %+v", got, want)
+	}
+}
+
+func TestParseRpmEpochAndSource(t *testing.T) {
+	out := []byte("openssl-libs\t3.0.7-24.el9\t1\topenssl-3.0.7-24.el9.src.rpm\n" +
+		"bash\t5.1.8-6.el9_1\t(none)\tbash-5.1.8-6.el9_1.src.rpm\n" +
+		"gpg-pubkey\tfd431d51-4ae0493b\t(none)\t(none)\n" +
+		"python3-libs\t3.9.18-1.el9\t0\tpython3.9-3.9.18-1.el9.src.rpm\n")
+	got := ParseRpm(out)
+	want := []protocol.Package{
+		{Name: "openssl-libs", Version: "3.0.7-24.el9", Source: "openssl", SourceVersion: "1:3.0.7-24.el9"},
+		{Name: "bash", Version: "5.1.8-6.el9_1"},
+		{Name: "gpg-pubkey", Version: "fd431d51-4ae0493b"},
+		{Name: "python3-libs", Version: "3.9.18-1.el9", Source: "python3.9"},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %+v want %+v", got, want)
+	}
+}
+
+func TestParseApkInstalledOrigin(t *testing.T) {
+	db := []byte("C:Q1abc=\nP:libssl3\nV:3.1.4-r1\nA:x86_64\no:openssl\n\nP:musl\nV:1.2.4-r2\no:musl\n\nP:broken\n")
+	got := ParseApkInstalled(db)
+	want := []protocol.Package{
+		{Name: "libssl3", Version: "3.1.4-r1", Source: "openssl"},
+		{Name: "musl", Version: "1.2.4-r2"},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %+v want %+v", got, want)
+	}
+}
+
+func TestFitKeepsTypicalUbuntuInventoryWhole(t *testing.T) {
+	f := &protocol.Facts{}
+	// 2500 packages, about an Ubuntu desktop. Sizes follow a real Ubuntu
+	// 24.04 host: about 70 encoded bytes per package, with a source name on
+	// three in four.
+	for i := 0; i < 2500; i++ {
+		p := protocol.Package{Name: fmt.Sprintf("libpkg-%04d", i), Version: "2.38.0-1ubuntu0.2"}
+		if i%4 != 0 {
+			p.Source = fmt.Sprintf("src-%04d", i)
+		}
+		f.Packages = append(f.Packages, p)
+	}
+	for i := 0; i < 250; i++ {
+		f.Services = append(f.Services, protocol.Service{Name: fmt.Sprintf("svc%03d.service", i), Active: "active", Sub: "running", Description: "An example service"})
+	}
+	f.PackagesTotal = len(f.Packages)
+	Fit(f, MaxBytes)
+	if f.Truncated || len(f.Packages) != 2500 {
+		t.Fatalf("truncated=%v packages=%d", f.Truncated, len(f.Packages))
+	}
+}
+
+func TestFitTrimsServicesBeforePackages(t *testing.T) {
+	f := &protocol.Facts{}
+	for i := 0; i < 3000; i++ {
+		f.Packages = append(f.Packages, protocol.Package{Name: fmt.Sprintf("pkg-%05d", i), Version: "1.0.0-1ubuntu0.22.04.1", Source: fmt.Sprintf("src-%05d", i)})
+	}
+	for i := 0; i < 2000; i++ {
+		f.Services = append(f.Services, protocol.Service{Name: fmt.Sprintf("svc-%05d.service", i), Active: "active", Sub: "running", Description: "A service with a long description to take up room"})
+	}
+	f.PackagesTotal = len(f.Packages)
+	Fit(f, MaxBytes)
+	if !f.Truncated || len(f.Packages) != 3000 || len(f.Services) >= 2000 {
+		t.Fatalf("truncated=%v packages=%d services=%d", f.Truncated, len(f.Packages), len(f.Services))
+	}
+}
+
+func TestSourceRPMName(t *testing.T) {
+	for in, want := range map[string]string{
+		"openssl-3.0.7-24.el9.src.rpm":        "openssl",
+		"python3.9-3.9.18-1.el9.src.rpm":      "python3.9",
+		"kernel-5.14.0-362.8.1.el9_3.src.rpm": "kernel",
+		"(none)":                              "",
+		"":                                    "",
+	} {
+		if got := SourceRPMName(in); got != want {
+			t.Errorf("%q: got %q want %q", in, got, want)
+		}
+	}
+}
+
 func TestParseApkHyphenatedNames(t *testing.T) {
 	got := ParseApk([]byte("py3-requests-2.31.0-r1\nmusl-1.2.4-r2\n"))
 	want := []protocol.Package{{Name: "py3-requests", Version: "2.31.0-r1"}, {Name: "musl", Version: "1.2.4-r2"}}

@@ -398,7 +398,7 @@ function savedOrigin(value: unknown): Pick<DispatchOrigin, "script" | "patch" | 
   const ai = v.ai && typeof v.ai === "object" ? (v.ai as Record<string, unknown>) : null;
   return {
     ...(v.script && typeof v.script === "object" ? { script: v.script } : {}),
-    ...(v.patch === "security" || v.patch === "all" ? { patch: v.patch } : {}),
+    ...(v.patch === "security" || v.patch === "all" || v.patch === "packages" ? { patch: v.patch } : {}),
     ...(typeof v.firewall === "string" && v.firewall ? { firewall: v.firewall.slice(0, 300) } : {}),
     ...(ai && typeof ai.sessionId === "string" && typeof ai.proposalId === "string"
       ? { ai: { sessionId: ai.sessionId, proposalId: ai.proposalId } }

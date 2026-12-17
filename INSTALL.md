@@ -503,6 +503,58 @@ This catches drift and careless tampering. It does **not** stop an attacker
 with root on the host, who can make the agent report whatever they like.
 `pnpm integrity:verify` exercises the server side against the database.
 
+## Optional: vulnerability scanning
+
+On by default. The worker (timer `vuln_scan`, every 2 minutes) matches each
+device's package inventory against public advisories from
+[OSV](https://osv.dev): Ubuntu, Debian, AlmaLinux, Rocky Linux and Alpine.
+Other systems are shown as **OS not supported**, not as an error. A device is
+scanned when its inventory changes, once a day so that newly published
+advisories reach unchanged hosts, 30 minutes after a failed scan, and when
+someone clicks **Rescan**. Findings are on **Vulnerabilities** and on each
+device page.
+
+**What leaves your server.** Only the worker talks to OSV, and it sends only
+the ecosystem (for example `Ubuntu:22.04:LTS`), package name and version, plus
+advisory ids when it fetches their details. No hostnames, device names, IP
+addresses or team data are sent. Answers are cached for all teams (a day for
+package lookups; advisory details until OSV reports them modified), so a fleet
+of identical hosts costs one lookup per distinct package.
+
+| Variable | Default | |
+|---|---|---|
+| `VULN_SCAN_ENABLED` | `true` | `false` stops all scanning and OSV traffic; existing findings stay visible |
+| `VULN_OSV_URL` | `https://api.osv.dev` | Point at a mirror or an internal proxy that serves the same API (`/v1/querybatch`, `/v1/query`, `/v1/vulns/{id}`) |
+
+Advisories are matched the way each distribution publishes them: the source
+package and full version (with epoch) on Debian and Ubuntu, the binary package
+with its epoch on AlmaLinux and Rocky, the origin package on Alpine. Agents
+older than this release report only binary names, so Debian/Ubuntu packages
+whose source name differs are missed until the agent is updated. The agent
+fits its inventory into the broker's 256 KiB message limit, which holds a
+typical host of 2500 packages; a larger list is cut and the scan is marked
+**partial** (findings for packages beyond the cut are left as they were).
+
+Severity is the distribution's own rating when it gives one (Ubuntu priority,
+Debian urgency, the "Important"/"Moderate" of AlmaLinux and Rocky), otherwise
+the highest CVSS v3 or v2 base score; CVSS v4-only advisories show as
+unrated.
+
+- **Accepting a risk.** Members with `vuln:manage` (Owner and Admin by
+  default) can ignore an advisory on one device or team-wide, with a reason
+  and an optional expiry. It is audited, hidden from the open counts and never
+  alerts. Seeing findings needs only `device:read`.
+- **Alerts.** An alert rule on **New vulnerability** fires when a scan finds
+  new advisories at or above its severity, one notification per device per
+  scan. A device's first scan (and the first after a release upgrade) is its
+  baseline and never alerts.
+- **Upgrading.** **Upgrade affected packages** upgrades the installed packages
+  behind findings that have a released fix. It needs `device:patch` and goes
+  through the normal command path, so role command restrictions and the
+  approval policy apply, and the inventory is refreshed afterwards.
+
+`pnpm vuln:verify` exercises the scanner against a local stub of the OSV API.
+
 ## Optional: alert delivery
 
 Alerts are recorded regardless; these just decide where they are *sent*.
@@ -687,7 +739,7 @@ sink id (`sink`).
 | `zenstier_worker_up` | | 1 while the worker's heartbeat is under 45s old |
 | `zenstier_worker_mqtt_connected` | | 1 while the worker is connected to the broker |
 | `zenstier_worker_start_time_seconds` | | Worker process start time |
-| `zenstier_worker_timer_last_run_timestamp_seconds` | `timer` | Last error-free run of `reaper`, `retention`, `scheduler`, `alerts`, `audit_sinks`, `compliance`, `file_pruner`, `rollouts`, `credential_rotation`, `ip_policy_sync`, `ai_retention`, `telegram_gateway`, `ai_automation` |
+| `zenstier_worker_timer_last_run_timestamp_seconds` | `timer` | Last error-free run of `reaper`, `retention`, `scheduler`, `alerts`, `audit_sinks`, `compliance`, `file_pruner`, `rollouts`, `credential_rotation`, `ip_policy_sync`, `ai_retention`, `telegram_gateway`, `ai_automation`, `vuln_scan` |
 | `zenstier_metrics_scrape_duration_seconds` | | Time the last uncached scrape took |
 
 The worker is a separate process, so it reports through a heartbeat it writes

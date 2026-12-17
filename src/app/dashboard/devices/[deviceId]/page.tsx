@@ -35,6 +35,8 @@ import { ipMatchesAny } from "@/lib/ip";
 import { maintenanceByDevice, summarise } from "@/server/modules/maintenance/maintenance.service";
 import { MaintenanceBanner } from "@/components/maintenance/maintenance-badge";
 import { StartMaintenanceButton } from "@/components/maintenance/start-maintenance-button";
+import { loadTeamFindings } from "@/server/modules/vulnerabilities/vuln.service";
+import { DeviceVulnerabilities } from "@/components/vulnerabilities/device-vulnerabilities";
 
 export default async function DeviceDetailPage({
   params,
@@ -200,6 +202,13 @@ export default async function DeviceDetailPage({
   };
   const failingChecks = compliance.results.filter((r) => r.status === "FAIL").length;
 
+  // Vulnerability findings follow device:read like the rest of the page.
+  const [{ rows: vulnRows }, vulnScan] = await Promise.all([
+    loadTeamFindings(ctx.team.id, { deviceRowId: device.id }),
+    prisma.deviceVulnScan.findUnique({ where: { deviceId: device.id } }),
+  ]);
+  const openVulns = vulnRows.filter((r) => !r.ignored).length;
+
   // Firewall state is part of the inventory, so viewing it needs only
   // device:read; changing it needs firewall:manage.
   const sshListener = inventory?.listeners.find(
@@ -318,7 +327,8 @@ export default async function DeviceDetailPage({
           (tabParam === "files" && canTransfer) ||
           tabParam === "compliance" ||
           tabParam === "firewall" ||
-          tabParam === "network"
+          tabParam === "network" ||
+          tabParam === "vulnerabilities"
             ? tabParam
             : "inventory"
         }
@@ -330,6 +340,9 @@ export default async function DeviceDetailPage({
           </TabsTrigger>
           <TabsTrigger value="firewall">Firewall</TabsTrigger>
           <TabsTrigger value="network">Network access</TabsTrigger>
+          <TabsTrigger value="vulnerabilities">
+            Vulnerabilities{openVulns > 0 ? ` (${openVulns})` : ""}
+          </TabsTrigger>
           {canTerminal && <TabsTrigger value="terminal">Terminal</TabsTrigger>}
           {canTransfer && <TabsTrigger value="files">Files</TabsTrigger>}
         </TabsList>
@@ -400,6 +413,48 @@ export default async function DeviceDetailPage({
                       ? (ipBroker.error ?? "unknown error")
                       : (ipBroker?.loadError ?? null)
                 }
+              />
+            </CardContent>
+          </Card>
+        </TabsContent>
+        <TabsContent value="vulnerabilities">
+          <Card>
+            <CardContent className="pt-6">
+              <DeviceVulnerabilities
+                deviceId={device.deviceId}
+                deviceName={device.name}
+                rows={vulnRows.map((r) => ({
+                  id: r.id,
+                  deviceId: r.deviceId,
+                  deviceName: r.deviceName,
+                  advisoryId: r.advisoryId,
+                  severity: r.severity,
+                  score: r.score,
+                  summary: r.summary,
+                  cves: r.cves,
+                  packageName: r.packageName,
+                  installedVersion: r.installedVersion,
+                  fixedVersion: r.fixedVersion,
+                  firstSeenAt: r.firstSeenAt.toISOString(),
+                  ignored: r.ignored
+                    ? { ...r.ignored, expiresAt: r.ignored.expiresAt?.toISOString() ?? null }
+                    : null,
+                }))}
+                scan={
+                  vulnScan
+                    ? {
+                        status: vulnScan.status,
+                        ecosystem: vulnScan.ecosystem,
+                        error: vulnScan.error,
+                        scannedAt: vulnScan.scannedAt.toISOString(),
+                        packagesScanned: vulnScan.packagesScanned,
+                        packagesTotal: vulnScan.packagesTotal,
+                        requested: vulnScan.requestedAt !== null,
+                      }
+                    : null
+                }
+                canManage={ctx.can("vuln:manage")}
+                canPatch={ctx.can("device:patch")}
               />
             </CardContent>
           </Card>

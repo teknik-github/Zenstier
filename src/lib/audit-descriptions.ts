@@ -147,6 +147,8 @@ const ACTION_LABELS: Record<string, string> = {
   MAINTENANCE_WINDOW_DELETED: "Maintenance window deleted",
   ALERT_SUPPRESSED: "Alert held back by maintenance",
   SCHEDULE_RUN_SKIPPED: "Schedule run skipped",
+  VULN_IGNORED: "Vulnerability risk accepted",
+  VULN_IGNORE_REMOVED: "Vulnerability ignore removed",
 };
 
 function clip(text: string | null, n = 60): string | null {
@@ -551,7 +553,7 @@ export function auditDetail(entry: AuditEntryLike): string {
             ? `${m.value} failing check${m.value === 1 ? "" : "s"}`
             : `${m.value}%`;
       // Event alerts (device addresses) carry a sentence instead of a value.
-      if (typeof m.detail === "string" && (m.metric === "NEW_DEVICE_IP" || m.metric === "DEVICE_IP_BLOCKED")) {
+      if (typeof m.detail === "string" && (m.metric === "NEW_DEVICE_IP" || m.metric === "DEVICE_IP_BLOCKED" || m.metric === "VULNERABILITY")) {
         return [name, m.detail].filter(Boolean).join(" · ");
       }
       return [name, device, value].filter(Boolean).join(" · ") || "an alert";
@@ -757,6 +759,13 @@ export function auditDetail(entry: AuditEntryLike): string {
 
     case "SCHEDULE_RUN_SKIPPED":
       return [str(m.name) ?? "a schedule", str(m.reason)].filter(Boolean).join(" · ");
+
+    case "VULN_IGNORED":
+    case "VULN_IGNORE_REMOVED": {
+      const scope = str(m.device) ?? "all devices";
+      const until = typeof m.expiresAt === "string" ? `until ${m.expiresAt.slice(0, 10)}` : null;
+      return [str(m.advisoryId) ?? "an advisory", scope, until, clip(str(m.reason))].filter(Boolean).join(" · ");
+    }
 
     default:
       // Never fall back to a bare cuid: it is noise to a reader.

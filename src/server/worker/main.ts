@@ -68,6 +68,8 @@ const AI_RETENTION_INTERVAL_MS = 60 * 60_000;
 const TELEGRAM_INTERVAL_MS = 5_000;
 /** Alert investigations and scheduled AI tasks; cron granularity is a minute. */
 const AI_AUTOMATION_INTERVAL_MS = 30_000;
+/** Vulnerability scans: new inventories and the daily refresh. */
+const VULN_SCAN_INTERVAL_MS = 2 * 60_000;
 
 let graceUntil = 0;
 let client: MqttClient | null = null;
@@ -406,6 +408,15 @@ async function main() {
     );
   }, AI_AUTOMATION_INTERVAL_MS);
 
+  // runVulnScan skips a tick while the previous one still runs.
+  const { runVulnScan } = await import("@/server/modules/vulnerabilities/scan.service");
+  const runVuln = timed("vuln_scan", () => runVulnScan());
+  const vulnScan = setInterval(() => {
+    void runVuln().catch((err) =>
+      log.error("vulnerability scan failed", { error: String(err) }),
+    );
+  }, VULN_SCAN_INTERVAL_MS);
+
   const shutdown = async (signal: string) => {
     log.info("shutting down", { signal });
     clearInterval(aiRetention);
@@ -422,6 +433,7 @@ async function main() {
     clearInterval(credentialRotation);
     clearInterval(ipPolicySync);
     clearInterval(telegramTimer);
+    clearInterval(vulnScan);
     try {
       await telegram.stop();
       await client?.endAsync();

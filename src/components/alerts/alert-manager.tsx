@@ -54,10 +54,19 @@ const METRIC_LABELS: Record<string, string> = {
   TAMPER: "Agent tamper suspected",
   NEW_DEVICE_IP: "Device on a new address",
   DEVICE_IP_BLOCKED: "Device address refused",
+  VULNERABILITY: "New vulnerability",
 };
 
-/** Fire once per event; no threshold, no dwell, no resolution. */
-const EVENT_METRICS = new Set(["NEW_DEVICE_IP", "DEVICE_IP_BLOCKED"]);
+/** Fire once per event; no dwell, no resolution. */
+const EVENT_METRICS = new Set(["NEW_DEVICE_IP", "DEVICE_IP_BLOCKED", "VULNERABILITY"]);
+
+/** VULNERABILITY rules store the minimum advisory severity as their threshold. */
+const VULN_THRESHOLDS: Record<string, string> = {
+  "1": "any severity",
+  "2": "medium or worse",
+  "3": "high or critical",
+  "4": "critical only",
+};
 
 /** COMPLIANCE rules store the minimum severity rank as their threshold. */
 const SEVERITY_THRESHOLDS: Record<string, string> = {
@@ -67,6 +76,7 @@ const SEVERITY_THRESHOLDS: Record<string, string> = {
 };
 
 function conditionLabel(metric: string, threshold: number): string {
+  if (metric === "VULNERABILITY") return `: ${VULN_THRESHOLDS[String(threshold)] ?? "any severity"}`;
   if (metric === "OFFLINE" || metric === "TAMPER" || EVENT_METRICS.has(metric)) return "";
   if (metric === "COMPLIANCE") {
     return `: ${SEVERITY_THRESHOLDS[String(threshold)] ?? "any severity"}`;
@@ -126,7 +136,9 @@ export function AlertManager({
   const isOffline = metric === "OFFLINE" || metric === "TAMPER";
   const isCompliance = metric === "COMPLIANCE";
   const isEvent = EVENT_METRICS.has(metric);
+  const isVuln = metric === "VULNERABILITY";
   const [minSeverity, setMinSeverity] = React.useState("2");
+  const [minVulnSeverity, setMinVulnSeverity] = React.useState("3");
 
   return (
     <div className="space-y-6">
@@ -301,6 +313,25 @@ export function AlertManager({
                     </SelectTrigger>
                     <SelectContent>
                       {Object.entries(SEVERITY_THRESHOLDS).map(([k, label]) => (
+                        <SelectItem key={k} value={k}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+                {isVuln && (
+                  <Select
+                    name="threshold"
+                    value={minVulnSeverity}
+                    items={VULN_THRESHOLDS}
+                    onValueChange={(v) => v && setMinVulnSeverity(v)}
+                  >
+                    <SelectTrigger className="w-48" size="sm" aria-label="Minimum advisory severity">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(VULN_THRESHOLDS).map(([k, label]) => (
                         <SelectItem key={k} value={k}>
                           {label}
                         </SelectItem>

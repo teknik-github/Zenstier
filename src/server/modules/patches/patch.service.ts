@@ -11,6 +11,7 @@ import {
   PATCH_SCOPE_LABELS,
   PATCH_TIMEOUT_MS,
   isPatchScope,
+  packageUpgradeCommandFor,
   patchCommandFor,
   type PatchScope,
 } from "./patch-commands";
@@ -156,6 +157,87 @@ export async function dispatchPatch(
     skipped: skipped.length,
   });
   return { batches, dispatched, skipped };
+}
+
+export interface PackageUpgradeOutcome extends PatchOutcome {
+  /** Batches the team's approval policy held for review. */
+  held: { requestId: string; devices: number }[];
+}
+
+/**
+ * Upgrades named, already-installed packages on each device (the packages a
+ * vulnerability scan flagged). Like dispatchPatch, every distinct script is
+ * one batch through `dispatchCommand`, so the role allowlist, the approval
+ * policy, rate limits and the audit trail all apply; the batch is marked
+ * `patch: "packages"` so the inventory refreshes afterwards.
+ */
+export async function dispatchPackageUpgrade(
+  userId: string,
+  teamId: string,
+  targets: readonly { deviceId: string; packages: readonly string[] }[],
+  origin: DispatchOrigin = {},
+): Promise<PackageUpgradeOutcome> {
+  if (targets.length === 0) throw new PatchError("Nothing to upgrade");
+  const wanted = new Map(targets.map((t) => [t.deviceId, t.packages]));
+  const devices = await prisma.device.findMany({
+    where: { teamId, deviceId: { in: [...wanted.keys()] } },
+    select: { deviceId: true, status: true, facts: { select: { packageManager: true } } },
+  });
+  if (devices.length === 0) throw new PatchError("No matching devices in this team");
+
+  const skipped: PatchOutcome["skipped"] = [];
+  const byCommand = new Map<string, { packageManager: string; deviceIds: string[] }>();
+  for (const d of devices) {
+    if (d.status !== DeviceStatus.ONLINE) {
+      skipped.push({ deviceId: d.deviceId, reason: "offline" });
+      continue;
+    }
+    const pm = d.facts?.packageManager ?? null;
+    const built = packageUpgradeCommandFor(pm, wanted.get(d.deviceId) ?? []);
+    if (!built.ok) {
+      skipped.push({ deviceId: d.deviceId, reason: built.reason });
+      continue;
+    }
+    const entry = byCommand.get(built.command) ?? { packageManager: pm!, deviceIds: [] };
+    entry.deviceIds.push(d.deviceId);
+    byCommand.set(built.command, entry);
+  }
+  if (byCommand.size === 0) {
+    const reasons = [...new Set(skipped.map((s) => s.reason))].join("; ");
+    throw new PatchError(`Nothing to upgrade: ${reasons}`);
+  }
+
+  const outcome: PackageUpgradeOutcome = { batches: [], dispatched: [], skipped, held: [] };
+  let firstError: Error | null = null;
+  for (const [command, group] of byCommand) {
+    try {
+      const result = await dispatchCommand(
+        userId,
+        teamId,
+        { command, deviceIds: group.deviceIds, groupId: null, timeoutMs: PATCH_TIMEOUT_MS, useBroadcastTopic: false },
+        { ...origin, patch: "packages" },
+      );
+      if (result.approval) {
+        outcome.held.push({ requestId: result.approval.requestId, devices: group.deviceIds.length });
+        continue;
+      }
+      outcome.batches.push({ batchId: result.batchId, packageManager: group.packageManager, devices: result.dispatched.length });
+      outcome.dispatched.push(...result.dispatched);
+      outcome.skipped.push(...result.skipped);
+    } catch (err) {
+      firstError ??= err as Error;
+      const reason = err instanceof Error ? err.message : "dispatch failed";
+      for (const deviceId of group.deviceIds) outcome.skipped.push({ deviceId, reason });
+    }
+  }
+  if (outcome.batches.length === 0 && outcome.held.length === 0 && firstError) throw firstError;
+  log.info("package upgrade dispatched", {
+    batches: outcome.batches.length,
+    held: outcome.held.length,
+    devices: outcome.dispatched.length,
+    skipped: outcome.skipped.length,
+  });
+  return outcome;
 }
 
 /**
