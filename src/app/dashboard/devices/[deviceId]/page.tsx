@@ -14,6 +14,7 @@ import { AgentUpdateButton } from "@/components/devices/agent-update-button";
 import { CredentialRotationPanel } from "@/components/devices/credential-rotation-panel";
 import { isRotationInFlight } from "@/server/modules/devices/credential-rotation";
 import { DeviceTerminal } from "@/components/devices/device-terminal";
+import { DeviceLogs } from "@/components/devices/device-logs";
 import { env } from "@/server/config/env";
 import {
   DeviceCompliance,
@@ -162,6 +163,12 @@ export default async function DeviceDetailPage({
         };
       })()
     : undefined;
+
+  const canReadLogs = ctx.can("device:read_logs");
+  const logUnits = (inventory?.services ?? [])
+    .map((s) => s.name)
+    .filter((n): n is string => typeof n === "string")
+    .slice(0, 2000);
 
   const canTransfer = ctx.can("file:transfer");
   const transfers = canTransfer
@@ -325,6 +332,7 @@ export default async function DeviceDetailPage({
         defaultValue={
           (tabParam === "terminal" && canTerminal) ||
           (tabParam === "files" && canTransfer) ||
+          (tabParam === "logs" && canReadLogs) ||
           tabParam === "compliance" ||
           tabParam === "firewall" ||
           tabParam === "network" ||
@@ -345,6 +353,7 @@ export default async function DeviceDetailPage({
           </TabsTrigger>
           {canTerminal && <TabsTrigger value="terminal">Terminal</TabsTrigger>}
           {canTransfer && <TabsTrigger value="files">Files</TabsTrigger>}
+          {canReadLogs && <TabsTrigger value="logs">Logs</TabsTrigger>}
         </TabsList>
         <TabsContent value="inventory">
           <Card>
@@ -472,6 +481,16 @@ export default async function DeviceDetailPage({
                   canAudit={ctx.can("audit:read")}
                   approval={terminalApproval}
                 />
+              </CardContent>
+            </Card>
+          </TabsContent>
+        )}
+        {canReadLogs && (
+          // Kept mounted: switching tabs must not end a live view.
+          <TabsContent value="logs" keepMounted>
+            <Card>
+              <CardContent className="pt-6">
+                <DeviceLogs deviceId={device.deviceId} online={online} units={logUnits} />
               </CardContent>
             </Card>
           </TabsContent>

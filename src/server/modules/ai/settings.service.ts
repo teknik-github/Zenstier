@@ -15,6 +15,11 @@ export interface AiSettings {
   model: string | null;
   monthlyTokenQuota: number | null;
   sessionRetentionDays: number | null;
+  /**
+   * Whether the read_logs tool may read device logs (for members who hold
+   * device:read_logs). Off by default; see src/server/modules/logs.
+   */
+  logAccess: boolean;
 }
 
 /**
@@ -37,18 +42,20 @@ export const aiSettingsSchema = z.object({
     ),
   monthlyTokenQuota: z.number().int().min(1000).max(1_000_000_000).nullable(),
   sessionRetentionDays: z.number().int().min(1).max(3650).nullable(),
+  logAccess: z.boolean(),
 });
 
 export async function getAiSettings(teamId: string): Promise<AiSettings> {
   const team = await prisma.team.findUnique({
     where: { id: teamId },
-    select: { aiModel: true, aiMonthlyTokenQuota: true, aiSessionRetentionDays: true },
+    select: { aiModel: true, aiMonthlyTokenQuota: true, aiSessionRetentionDays: true, aiLogAccess: true },
   });
   if (!team) throw new AiError("Team not found", "not_found");
   return {
     model: team.aiModel,
     monthlyTokenQuota: team.aiMonthlyTokenQuota,
     sessionRetentionDays: team.aiSessionRetentionDays,
+    logAccess: team.aiLogAccess,
   };
 }
 
@@ -73,7 +80,8 @@ export async function updateAiSettings(
   if (
     before.model === after.model &&
     before.monthlyTokenQuota === after.monthlyTokenQuota &&
-    before.sessionRetentionDays === after.sessionRetentionDays
+    before.sessionRetentionDays === after.sessionRetentionDays &&
+    before.logAccess === after.logAccess
   ) {
     return before;
   }
@@ -84,6 +92,7 @@ export async function updateAiSettings(
         aiModel: after.model,
         aiMonthlyTokenQuota: after.monthlyTokenQuota,
         aiSessionRetentionDays: after.sessionRetentionDays,
+        aiLogAccess: after.logAccess,
       },
     }),
     prisma.auditLog.create({

@@ -32,11 +32,34 @@ check("no tool can execute, transfer, open a shell or change settings", () => {
 check("every tool has a permission entry; data tools need a read permission", () => {
   for (const name of TOOL_NAMES) assert.ok(name in TOOL_PERMISSIONS, name);
   for (const [name, perm] of Object.entries(TOOL_PERMISSIONS)) {
-    if (perm) assert.match(perm, /:read$/, `${name} must need a read permission, got ${perm}`);
+    if (perm) assert.match(perm, /:read(_logs)?$/, `${name} must need a read permission, got ${perm}`);
   }
   assert.equal(TOOL_PERMISSIONS.get_terminal_transcript, "audit:read");
   assert.equal(TOOL_PERMISSIONS.search_audit, "audit:read");
   assert.equal(TOOL_PERMISSIONS.search_commands, "command:read");
+});
+
+check("read_logs: the one device-reaching tool is narrow and validated", () => {
+  assert.equal(TOOL_PERMISSIONS.read_logs, "device:read_logs");
+  const ok = parseToolCall("read_logs", '{"device":"web-01","unit":"nginx.service","priority":3}');
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.args, { device: "web-01", unit: "nginx.service", since: "1h", priority: 3, lines: 100 });
+  for (const bad of [
+    '{"device":"w","unit":"-o cat"}',
+    '{"device":"w","unit":"nginx;reboot"}',
+    '{"device":"w","unit":"a b"}',
+    '{"device":"w","since":"8d"}',
+    '{"device":"w","since":"yesterday"}',
+    '{"device":"w","since":"0m"}',
+    '{"device":"w","priority":8}',
+    '{"device":"w","lines":201}',
+    `{"device":"w","filter":"${"x".repeat(201)}"}`,
+  ]) {
+    assert.equal(parseToolCall("read_logs", bad).ok, false, bad);
+  }
+  // No path, regex or file source: the model gets the journal only.
+  const props = Object.keys(toolDefinitions(["read_logs"])[0].function.parameters.properties).sort();
+  assert.deepEqual(props, ["device", "filter", "lines", "priority", "since", "unit"]);
 });
 
 check("unknown tools and bad JSON are rejected", () => {

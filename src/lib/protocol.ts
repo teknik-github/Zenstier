@@ -70,6 +70,9 @@ export const commandTypeSchema = z.enum([
   "rotate_credential",
   /** Deliver a TLS pin set. See "TLS pins and integrity" below. */
   "update_pins",
+  /** Read-only log reads. See "Remote logs" below. */
+  "log_query",
+  "log_follow",
 ]);
 
 /**
@@ -155,6 +158,8 @@ export const commandPayloadSchema = z.object({
   credential: z.lazy(() => credentialRotationSchema).optional(),
   /** Present only for type = "update_pins". */
   tls_pins: z.lazy(() => pinUpdateSchema).optional(),
+  /** Present only for type = "log_query" | "log_follow". */
+  logs: z.lazy(() => logRequestSchema).optional(),
 });
 
 export type CommandPayload = z.infer<typeof commandPayloadSchema>;
@@ -188,6 +193,8 @@ export const resultErrorCodeSchema = z.enum([
   "credential_failed",
   /** update_pins: the pin set was malformed or could not be saved. */
   "pins_invalid",
+  /** log_query / log_follow: no journald, or no such file, on this host. */
+  "logs_unavailable",
 ]);
 
 /**
@@ -389,6 +396,10 @@ export const resultPayloadSchema = z.object({
   // digest arrives over the broker's TLS, so it vouches for the HTTP leg.
   sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   bytes: z.number().int().nonnegative().optional(),
+
+  // log_query only. A malformed answer is dropped, not the whole result, so
+  // the waiting request still hears back.
+  logs: z.lazy(() => logResultSchema).optional().catch(undefined),
 });
 
 export type ResultPayload = z.infer<typeof resultPayloadSchema>;
@@ -537,6 +548,184 @@ export const integritySchema = z.object({
   errors: z.record(z.string(), z.string().max(1024)).optional(),
 });
 export type IntegrityReport = z.infer<typeof integritySchema>;
+
+// ── Remote logs ─────────────────────────────────────────────────────────────
+//
+// Read-only access to the systemd journal and to regular files under
+// /var/log (agent internal/logs). Nothing is executable: the agent builds a
+// fixed journalctl argv from these validated fields, never a shell, and
+// confines file paths itself. Every rule here is applied again by the agent.
+//
+// log_query is one-shot. Its id carries LOGS_ID_PREFIX and has no history
+// row: the worker relays the result to the waiting request over Redis and
+// never stores it (src/server/modules/logs). log_follow starts a live tail
+// whose frames use the session topics below, like a terminal; the server
+// sends a keepalive every 30s and the agent ends a follow without one.
+
+/** log_query / log_follow command ids; no history row, never stored. */
+export const LOGS_ID_PREFIX = "logs-";
+
+export const logTopics = {
+  /** Server → agent: {"t":"k"} keepalive, {"t":"c"} close. */
+  in: (deviceId: string, sessionId: string) => `zenstier/${deviceId}/logs/${sessionId}/in`,
+  /** Worker wildcard for every device's follow frames. */
+  allOut: "zenstier/+/logs/+/out",
+} as const;
+
+/** Splits `zenstier/{deviceId}/logs/{sessionId}/out`. */
+export function logsTopic(topic: string): { deviceId: string; sessionId: string } | null {
+  const parts = topic.split("/");
+  if (parts.length !== 5 || parts[0] !== "zenstier" || parts[2] !== "logs" || parts[4] !== "out") {
+    return null;
+  }
+  return parts[1] && parts[3] ? { deviceId: parts[1], sessionId: parts[3] } : null;
+}
+
+/** Limits shared with agent/internal/logs; keep in step. */
+export const LOG_LIMITS = {
+  maxUnits: 8,
+  maxLines: 2000,
+  defaultLines: 200,
+  maxFollowBacklog: 200,
+  maxFilterLength: 256,
+  maxPathLength: 512,
+  maxMessageBytes: 8 * 1024,
+  maxRelativeDays: 366,
+} as const;
+
+/** systemd unit names: no leading dash (never an option), spaces or globs. */
+export const LOG_UNIT_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9:_.@-]{0,127}$/;
+/** "15m", "2h", "7d": that long ago. */
+export const LOG_RELATIVE_PATTERN = /^([0-9]{1,6})([smhd])$/;
+export const LOG_SESSION_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
+
+const RELATIVE_SECONDS = { s: 1, m: 60, h: 3600, d: 86_400 } as const;
+
+/** Seconds ago for a relative time, or null if it is not one. */
+export function relativeSeconds(value: string): number | null {
+  const m = LOG_RELATIVE_PATTERN.exec(value);
+  if (!m) return null;
+  return Number(m[1]) * RELATIVE_SECONDS[m[2] as keyof typeof RELATIVE_SECONDS];
+}
+
+const logTimeSchema = z
+  .string()
+  .max(40)
+  .refine((v) => {
+    const rel = relativeSeconds(v);
+    if (rel !== null) return rel > 0 && rel <= LOG_LIMITS.maxRelativeDays * 86_400;
+    return z.iso.datetime({ offset: true }).safeParse(v).success;
+  }, "Use a relative age like 15m, 2h or 7d, or an RFC 3339 time");
+
+/** Absolute time of a validated since/until value, for ordering checks. */
+export function logTimeToDate(value: string, now = Date.now()): Date {
+  const rel = relativeSeconds(value);
+  return rel !== null ? new Date(now - rel * 1000) : new Date(value);
+}
+
+const JOURNAL_ONLY = ["units", "priority", "kernel", "boot", "since", "until"] as const;
+
+/**
+ * One log_query / log_follow request, as sent to the agent. Callers build it
+ * from user or model input and must parse it with this schema first.
+ */
+export const logRequestSchema = z
+  .object({
+    source: z.enum(["journal", "file", "files"]),
+    units: z.array(z.string().regex(LOG_UNIT_PATTERN, "Invalid unit name")).max(LOG_LIMITS.maxUnits).optional(),
+    since: logTimeSchema.optional(),
+    until: logTimeSchema.optional(),
+    priority: z.number().int().min(0).max(7).optional(),
+    kernel: z.boolean().optional(),
+    boot: z.enum(["current", "previous"]).optional(),
+    filter: z
+      .string()
+      .max(LOG_LIMITS.maxFilterLength)
+      .refine((v) => !/[\x00-\x1f\x7f]/.test(v), "The filter cannot contain control characters")
+      .optional(),
+    regex: z.boolean().optional(),
+    case_sensitive: z.boolean().optional(),
+    path: z
+      .string()
+      .max(LOG_LIMITS.maxPathLength)
+      .refine(
+        (p) => p.startsWith("/var/log/") && !p.includes("\0") && !p.split("/").some((s, i) => i > 0 && (s === "" || s === "." || s === "..")),
+        "Only files under /var/log can be read (an absolute, clean path)",
+      )
+      .optional(),
+    lines: z.number().int().min(0).max(LOG_LIMITS.maxLines).optional(),
+    session_id: z.string().regex(LOG_SESSION_PATTERN).optional(),
+    idle_sec: z.number().int().positive().max(600).optional(),
+    max_sec: z.number().int().positive().max(3600).optional(),
+  })
+  .superRefine((r, ctx) => {
+    const issue = (message: string, path: string) => ctx.addIssue({ code: "custom", message, path: [path] });
+    const follow = r.session_id !== undefined;
+    if (r.source === "files") {
+      for (const k of [...JOURNAL_ONLY, "filter", "path"] as const) {
+        if (r[k] !== undefined && r[k] !== false) issue("The file list takes no other fields", k);
+      }
+      if (follow) issue("The file list cannot be followed", "session_id");
+      return;
+    }
+    if (r.source === "file") {
+      if (!r.path) issue("Choose a file under /var/log", "path");
+      for (const k of JOURNAL_ONLY) {
+        if (r[k] !== undefined && r[k] !== false) issue("Applies to the journal only", k);
+      }
+    } else if (r.path !== undefined) {
+      issue("A path applies to the file source only", "path");
+    }
+    if (follow) {
+      if (r.since !== undefined || r.until !== undefined) issue("A live view starts now; since and until do not apply", "since");
+      if (r.boot === "previous") issue("The previous boot cannot be followed", "boot");
+      if ((r.lines ?? 0) > LOG_LIMITS.maxFollowBacklog) issue(`At most ${LOG_LIMITS.maxFollowBacklog} lines of backlog`, "lines");
+    } else if (r.lines === 0) {
+      issue("Ask for at least one line", "lines");
+    }
+    if (r.since && r.until) {
+      const now = Date.now();
+      if (logTimeToDate(r.since, now) >= logTimeToDate(r.until, now)) issue("Since must be before until", "until");
+    }
+  });
+export type LogRequest = z.infer<typeof logRequestSchema>;
+
+export const logEntrySchema = z.object({
+  t: z.string().max(40).optional(),
+  p: z.number().int().min(0).max(7).optional(),
+  u: z.string().max(256).optional(),
+  i: z.string().max(256).optional(),
+  pid: z.string().max(10).optional(),
+  // Clipped by the agent to 8 KiB plus a marker; a little slack for UTF-16.
+  m: z.string().max(LOG_LIMITS.maxMessageBytes + 64),
+});
+export type LogEntry = z.infer<typeof logEntrySchema>;
+
+export const logResultSchema = z.object({
+  source: z.enum(["journal", "file", "files"]),
+  entries: z.array(logEntrySchema).max(LOG_LIMITS.maxLines).default([]),
+  files: z
+    .array(z.object({ path: z.string().max(1024), size: z.number().int().nonnegative(), modified: z.string().max(64) }))
+    .max(500)
+    .default([]),
+  truncated: z.boolean().optional(),
+  scan_limited: z.boolean().optional(),
+  scanned: z.number().int().nonnegative().default(0),
+  notice: z.string().max(4096).optional(),
+});
+export type LogResult = z.infer<typeof logResultSchema>;
+
+/** One message on a follow session's out topic. */
+export const logFrameSchema = z.discriminatedUnion("t", [
+  z.object({
+    t: z.literal("l"),
+    seq: z.number().int().positive(),
+    e: z.array(logEntrySchema).max(1000).default([]),
+    dropped: z.number().int().nonnegative().optional(),
+  }),
+  z.object({ t: z.literal("x"), reason: z.string().max(500).optional() }),
+]);
+export type LogFrame = z.infer<typeof logFrameSchema>;
 
 // ── Browser-facing SSE events ───────────────────────────────────────────────
 

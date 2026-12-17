@@ -245,6 +245,7 @@ export async function updateAiSettingsAction(_prev: AiSettingsState, formData: F
         model: formData.get("model")?.toString() ?? null,
         monthlyTokenQuota: formData.get("quotaEnabled") === "on" ? num("monthlyTokenQuota") : null,
         sessionRetentionDays: formData.get("retentionEnabled") === "on" ? num("sessionRetentionDays") : null,
+        logAccess: formData.get("logAccess") === "on",
       },
     );
     revalidatePath("/dashboard/team/settings");

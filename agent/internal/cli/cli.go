@@ -22,6 +22,7 @@ import (
 	"github.com/zenstier/agent/internal/enroll"
 	"github.com/zenstier/agent/internal/integrity"
 	"github.com/zenstier/agent/internal/logging"
+	"github.com/zenstier/agent/internal/logs"
 	"github.com/zenstier/agent/internal/mqttc"
 	"github.com/zenstier/agent/internal/osinfo"
 	"github.com/zenstier/agent/internal/pins"
@@ -389,6 +390,16 @@ func Run(args []string) error {
 	d.SetPtyManager(terminals)
 	client.SetPtyHandler(terminals.HandleInput)
 
+	// Read-only journal and /var/log access. Live follows end with the
+	// broker connection: nobody can be watching them any more.
+	logRunner := &logs.Runner{}
+	logFollows := logs.NewManager(logRunner, logs.MaxFollowSessions, func(sessionID string, f protocol.LogFrame) error {
+		return client.PublishLogs(sessionID, f)
+	}, log)
+	d.SetLogs(logRunner, logFollows)
+	client.SetLogsHandler(logFollows.HandleInput)
+	client.OnConnectionLost(func() { logFollows.CloseAll("agent lost its broker connection") })
+
 	// Closes the construction cycle: the client needed the dispatcher's
 	// handler, and the dispatcher needs the client to resubscribe.
 	d.SetGroupUpdater(func(groups []string) error {
@@ -405,6 +416,7 @@ func Run(args []string) error {
 	watchdog.Probe("dispatch", d.Probe)
 	watchdog.Probe("mqtt", client.Probe)
 	watchdog.Probe("pty", terminals.Probe)
+	watchdog.Probe("logs", logFollows.Probe)
 	go watchdog.Run(ctx)
 
 	// Ready once the agent is set up, not once the broker answers: under
@@ -431,6 +443,7 @@ func Run(args []string) error {
 			notifier.Notify("STOPPING=1")
 			log.Info("shutting down")
 			terminals.CloseAll()
+			logFollows.CloseAll("agent stopped")
 			// Give running commands a bounded window to finish; systemd's
 			// TimeoutStopSec must exceed this.
 			done := make(chan struct{})

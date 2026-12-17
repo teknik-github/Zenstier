@@ -18,6 +18,7 @@ import (
 	"github.com/zenstier/agent/internal/dedupe"
 	"github.com/zenstier/agent/internal/executor"
 	"github.com/zenstier/agent/internal/facts"
+	"github.com/zenstier/agent/internal/logs"
 	"github.com/zenstier/agent/internal/protocol"
 	"github.com/zenstier/agent/internal/pty"
 	"github.com/zenstier/agent/internal/transfer"
@@ -72,6 +73,18 @@ type Dispatcher struct {
 	stageCred      CredentialStager
 	stagePins      PinStager
 	integrity      func() *protocol.Integrity
+	logRunner      *logs.Runner
+	logFollows     *logs.Manager
+	logSlots       chan struct{}
+}
+
+// MaxConcurrentLogQueries bounds log_query work beside the exec pool.
+const MaxConcurrentLogQueries = 2
+
+// SetLogs enables log_query (runner) and log_follow (follows, may be nil).
+func (d *Dispatcher) SetLogs(runner *logs.Runner, follows *logs.Manager) {
+	d.logRunner, d.logFollows = runner, follows
+	d.logSlots = make(chan struct{}, MaxConcurrentLogQueries)
 }
 
 // SetPinStager enables update_pins.
@@ -234,6 +247,17 @@ func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {
 	}
 	if cmd.Type == protocol.TypeUpdatePins {
 		d.updatePins(cmd)
+		return
+	}
+
+	// Log reads are read-only and bounded, and someone is waiting on them:
+	// they run beside the exec pool, on their own small limit.
+	if cmd.Type == protocol.TypeLogQuery {
+		d.logQuery(cmd)
+		return
+	}
+	if cmd.Type == protocol.TypeLogFollow {
+		d.logFollow(cmd)
 		return
 	}
 
@@ -588,4 +612,89 @@ func (d *Dispatcher) updatePins(cmd protocol.Command) {
 		Kind: protocol.KindResult, Status: protocol.StatusCompleted,
 		AgentVersion: buildinfo.Version,
 	})
+}
+
+// logQuery answers a log_query on its own goroutine. The result goes out
+// directly, never through the spool: it carries log content, which must not
+// sit on disk, and the requester stops waiting after half a minute anyway.
+func (d *Dispatcher) logQuery(cmd protocol.Command) {
+	if d.logRunner == nil {
+		d.publish(logFailure(cmd.ID, d.deviceID, protocol.StatusRejected, protocol.ErrUnsupportedType, "remote logs are not supported"))
+		return
+	}
+	// An invalid request is refused as such, never as busy. Query validates
+	// again with the runner's clock.
+	if _, err := logs.Validate(cmd.Logs, time.Now(), false); err != nil {
+		d.publish(logFailure(cmd.ID, d.deviceID, protocol.StatusRejected, protocol.ErrInvalidCommand, err.Error()))
+		return
+	}
+	select {
+	case d.logSlots <- struct{}{}:
+	default:
+		d.publish(logFailure(cmd.ID, d.deviceID, protocol.StatusRejected, protocol.ErrAgentBusy,
+			fmt.Sprintf("%d log queries already running on this device", MaxConcurrentLogQueries)))
+		return
+	}
+	go func() {
+		defer func() { <-d.logSlots }()
+		startedAt := time.Now()
+		res, err := d.logRunner.Query(context.Background(), cmd.Logs)
+		finishedAt := time.Now()
+		duration := finishedAt.Sub(startedAt).Milliseconds()
+		if err != nil {
+			code, status := protocol.ErrInternal, protocol.StatusFailed
+			switch {
+			case logs.IsInvalid(err):
+				code, status = protocol.ErrInvalidCommand, protocol.StatusRejected
+			case logs.IsUnavailable(err):
+				code = protocol.ErrLogsUnavailable
+			}
+			d.log.Info("log query failed", "id", cmd.ID, "err", err)
+			out := logFailure(cmd.ID, d.deviceID, status, code, err.Error())
+			out.StartedAt, out.FinishedAt, out.DurationMS = &startedAt, &finishedAt, &duration
+			d.publish(out)
+			return
+		}
+		exit := 0
+		d.publish(&protocol.Result{
+			V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
+			Kind: protocol.KindResult, Status: protocol.StatusCompleted, ExitCode: &exit,
+			StartedAt: &startedAt, FinishedAt: &finishedAt, DurationMS: &duration,
+			AgentVersion: buildinfo.Version, Logs: res,
+		})
+	}()
+}
+
+// logFollow starts a live tail; its frames then use the session topics.
+func (d *Dispatcher) logFollow(cmd protocol.Command) {
+	if d.logFollows == nil {
+		d.publish(logFailure(cmd.ID, d.deviceID, protocol.StatusRejected, protocol.ErrUnsupportedType, "live logs are not supported"))
+		return
+	}
+	if err := d.logFollows.Open(cmd.Logs); err != nil {
+		code, status := protocol.ErrInternal, protocol.StatusFailed
+		switch {
+		case logs.IsInvalid(err):
+			code, status = protocol.ErrInvalidCommand, protocol.StatusRejected
+		case logs.IsUnavailable(err):
+			code = protocol.ErrLogsUnavailable
+		case logs.IsBusy(err):
+			code, status = protocol.ErrAgentBusy, protocol.StatusRejected
+		}
+		d.publish(logFailure(cmd.ID, d.deviceID, status, code, err.Error()))
+		return
+	}
+	d.publish(&protocol.Result{
+		V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
+		Kind: protocol.KindResult, Status: protocol.StatusCompleted,
+		AgentVersion: buildinfo.Version,
+	})
+}
+
+func logFailure(id, deviceID, status, code, message string) *protocol.Result {
+	return &protocol.Result{
+		V: protocol.Version, ID: id, DeviceID: deviceID,
+		Kind: protocol.KindResult, Status: status,
+		ErrorCode: code, Error: message, AgentVersion: buildinfo.Version,
+	}
 }

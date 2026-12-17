@@ -149,6 +149,8 @@ type Command struct {
 	Credential *Credential `json:"credential,omitempty"`
 	// For type=update_pins.
 	TLSPins *PinUpdate `json:"tls_pins,omitempty"`
+	// For type=log_query and type=log_follow.
+	Logs *LogRequest `json:"logs,omitempty"`
 }
 
 // Validate applies the checks that must pass before a command is queued.
@@ -187,6 +189,13 @@ func (c *Command) Validate() error {
 	case TypeUpdatePins:
 		if c.TLSPins == nil || c.TLSPins.ID == "" {
 			return fmt.Errorf("update_pins requires tls_pins.id")
+		}
+	case TypeLogQuery, TypeLogFollow:
+		if c.Logs == nil {
+			return fmt.Errorf("%s requires logs", c.Type)
+		}
+		if c.Type == TypeLogFollow && c.Logs.SessionID == "" {
+			return fmt.Errorf("log_follow requires logs.session_id")
 		}
 	case TypeUpdateGroups, TypePing, TypeCollectFacts:
 	default:
@@ -228,6 +237,9 @@ type Result struct {
 	// file_get / file_put only: what was actually written or sent.
 	SHA256 string `json:"sha256,omitempty"`
 	Bytes  int64  `json:"bytes,omitempty"`
+
+	// log_query only.
+	Logs *LogResult `json:"logs,omitempty"`
 }
 
 // Package is one installed package.

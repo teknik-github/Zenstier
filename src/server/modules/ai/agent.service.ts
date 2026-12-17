@@ -17,6 +17,7 @@ import { effectiveModel, getAiSettings } from "./settings.service";
 import { toolDefinitions, type ToolName } from "./tool-schemas";
 import { availableTools, describeCall, executeTool, type AgentActor, type ToolContext } from "./tools";
 import { recordUsage, remainingQuota } from "./usage.service";
+import { aiLogAccessEnabled } from "@/server/modules/logs/logs.service";
 
 export { AiError } from "./provider";
 export type { AgentActor } from "./tools";
@@ -247,6 +248,8 @@ async function executeTurn(turn: PreparedTurn, emit: (e: AgentEvent) => void): P
   emit({ type: "session", sessionId, title: turn.title, created: turn.created, model });
 
   const excluded = new Set(turn.input.excludeTools ?? []);
+  // read_logs reaches a device, so it also needs the team's switch.
+  if (!(await aiLogAccessEnabled(actor.teamId))) excluded.add("read_logs");
   const toolNames = env.AI_TOOLS === "off" ? [] : availableTools(actor).filter((n) => !excluded.has(n));
   const toolDefs = toolDefinitions(toolNames);
   const toolsOn = toolDefs.length > 0;
@@ -279,6 +282,7 @@ async function executeTurn(turn: PreparedTurn, emit: (e: AgentEvent) => void): P
     actor,
     sessionId,
     allowedTools: new Set(toolNames),
+    channel,
     proposalsThisTurn: 0,
     runbookDraftsThisTurn: 0,
     onProposal: (p) => {
@@ -288,6 +292,9 @@ async function executeTurn(turn: PreparedTurn, emit: (e: AgentEvent) => void): P
     onMemory: (m) => emit({ type: "memory", memory: m }),
   };
 
+  // Device log content is never stored: read_logs results reach the model
+  // for this turn only, and the session keeps a placeholder.
+  const unstoredToolCalls = new Set<string>();
   let historyWithoutTools = false;
   const result = await runAgentLoop(prefix, suffix, {
     callModel: (messages, options) => {
@@ -298,7 +305,10 @@ async function executeTurn(turn: PreparedTurn, emit: (e: AgentEvent) => void): P
       const sent = !options.tools && toolsOn ? stripToolTraffic(messages) : messages;
       return callModel(model, sent, { ...options, toolDefs, signal: callSignal });
     },
-    executeTool: (call) => executeTool(toolCtx, call),
+    executeTool: (call) => {
+      if (call.name === "read_logs") unstoredToolCalls.add(call.id);
+      return executeTool(toolCtx, call);
+    },
     describeCall,
     emit: (e) => {
       if (e.type === "round") {
@@ -343,7 +353,11 @@ async function executeTurn(turn: PreparedTurn, emit: (e: AgentEvent) => void): P
   }
 
   const userMessage: LoopMessage = { role: "user", content: turn.input.message };
-  const stored = historyWithoutTools ? stripToolTraffic(result.messages) : result.messages;
+  const stored = (historyWithoutTools ? stripToolTraffic(result.messages) : result.messages).map((m) =>
+    m.role === "tool" && unstoredToolCalls.has(m.tool_call_id)
+      ? { ...m, content: "[read_logs result not stored: device log content is never kept. Call read_logs again if it is needed.]" }
+      : m,
+  );
   await appendMessages(sessionId, history.nextSeq, [userMessage, ...stored], { deviceIds: turn.deviceIds, model });
 
   emit({

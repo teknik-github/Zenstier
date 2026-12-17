@@ -16,6 +16,7 @@ export const PERMISSIONS = [
   "device:rotate_credential",
   "device:manage_integrity",
   "device:manage_network",
+  "device:read_logs",
   "compliance:manage",
   "maintenance:manage",
   "vuln:manage",
@@ -107,6 +108,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     label: "Restrict device addresses",
     description:
       "Choose which source addresses each device's credential works from, and the team default. A wrong list disconnects the device.",
+    sensitive: true,
+  },
+  {
+    key: "device:read_logs",
+    group: "Devices",
+    label: "Read device logs",
+    description:
+      "Query and live-follow the systemd journal and files under /var/log on team devices. Read-only, but logs often hold secrets. Each read is audited with its filters. The AI assistant also needs the team's log access setting.",
     sensitive: true,
   },
   {
