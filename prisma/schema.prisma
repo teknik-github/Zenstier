@@ -60,6 +60,12 @@ enum AlertMetric {
   /// Event-driven: a device's credential was refused (or its session
   /// dropped) because the address is outside its allowlist.
   DEVICE_IP_BLOCKED
+  /// Event-driven (host access facts): a key appeared in a user's
+  /// authorized_keys, a principal gained sudo, or a login-capable local
+  /// account was created. A device's first report is the baseline.
+  SSH_KEY_ADDED
+  SUDO_GRANTED
+  LOCAL_USER_ADDED
 }
 
 enum AlertState {
@@ -179,6 +185,12 @@ enum AuditAction {
   RUNBOOK_REJECTED
   RUNBOOK_UPDATED
   RUNBOOK_DELETED
+  HOST_ACCESS_KEY_ADDED
+  HOST_ACCESS_KEY_REMOVED
+  HOST_ACCESS_SUDO_GRANTED
+  HOST_ACCESS_SUDO_REVOKED
+  HOST_ACCESS_USER_ADDED
+  HOST_ACCESS_USER_REMOVED
 }
 
 /// Where a device's broker credential rotation stands. See
@@ -762,6 +774,9 @@ model CommandBatch {
   /// when such a command finishes, so the firewall tab shows the new state.
   firewallOp String? @map("firewall_op")
 
+  /// Likewise for an SSH key or local account change (host-access module).
+  hostAccessOp String? @map("host_access_op")
+
   user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   team     Team      @relation(fields: [teamId], references: [id], onDelete: Cascade)
   commands Command[]
@@ -957,6 +972,10 @@ model DeviceFacts {
   /// fail2banFactsSchema). Null until an agent that reports them collects.
   firewall  Json?
   fail2ban  Json?
+  /// Accounts, sudo, SSH keys and sshd settings (lib/protocol
+  /// hostAccessFactsSchema). Null until an agent that reports it collects;
+  /// the previous value is what a new report is diffed against.
+  hostAccess Json? @map("host_access")
   /// Sections the agent could not collect, keyed by section name.
   errors    Json?
   /// The agent cut a section to fit the broker's message size limit.

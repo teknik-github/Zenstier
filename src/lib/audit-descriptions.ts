@@ -142,7 +142,16 @@ const ACTION_LABELS: Record<string, string> = {
   RUNBOOK_REJECTED: "Runbook draft rejected",
   RUNBOOK_UPDATED: "Runbook saved",
   RUNBOOK_DELETED: "Runbook deleted",
+  HOST_ACCESS_KEY_ADDED: "SSH key added on a device",
+  HOST_ACCESS_KEY_REMOVED: "SSH key removed on a device",
+  HOST_ACCESS_SUDO_GRANTED: "Sudo granted on a device",
+  HOST_ACCESS_SUDO_REVOKED: "Sudo revoked on a device",
+  HOST_ACCESS_USER_ADDED: "Local account created on a device",
+  HOST_ACCESS_USER_REMOVED: "Local account deleted on a device",
 };
+
+/** Event alerts carry a sentence instead of a value. */
+const EVENT_ALERT_METRICS = new Set(["NEW_DEVICE_IP", "DEVICE_IP_BLOCKED", "SSH_KEY_ADDED", "SUDO_GRANTED", "LOCAL_USER_ADDED"]);
 
 function clip(text: string | null, n = 60): string | null {
   return text && text.length > n ? `${text.slice(0, n)}…` : text;
@@ -265,6 +274,12 @@ export function auditDetail(entry: AuditEntryLike): string {
         const approved = typeof m.approvalRequestId === "string" ? " · approved" : "";
         return `firewall: ${firewall.length > 80 ? `${firewall.slice(0, 80)}…` : firewall} · ${targets} device${targets === 1 ? "" : "s"}${approved}`;
       }
+      // Likewise SSH key and account changes.
+      const hostAccess = str(m.hostAccess);
+      if (hostAccess) {
+        const approved = typeof m.approvalRequestId === "string" ? " · approved" : "";
+        return `access: ${clip(hostAccess, 80)} · ${targets} device${targets === 1 ? "" : "s"}${approved}`;
+      }
       if (command) {
         const shortened =
           command.length > 60 ? `${command.slice(0, 60)}…` : command;
@@ -284,8 +299,12 @@ export function auditDetail(entry: AuditEntryLike): string {
     case "COMMAND_APPROVAL_REJECTED":
     case "COMMAND_APPROVAL_EXPIRED":
     case "COMMAND_APPROVAL_CANCELLED": {
-      // A held firewall change: its description, not the script's header.
-      const command = str(m.firewall) ? `firewall: ${str(m.firewall)}` : str(m.command);
+      // A held firewall or access change: its description, not the script's header.
+      const command = str(m.firewall)
+        ? `firewall: ${str(m.firewall)}`
+        : str(m.hostAccess)
+          ? `access: ${str(m.hostAccess)}`
+          : str(m.command);
       const shortened =
         command && command.length > 60 ? `${command.slice(0, 60)}…` : command;
       const targets = Array.isArray(m.deviceIds) ? m.deviceIds.length : 0;
@@ -474,6 +493,17 @@ export function auditDetail(entry: AuditEntryLike): string {
       return reasons.length ? `${device}: ${reasons.join("; ")}` : device;
     }
 
+    case "HOST_ACCESS_KEY_ADDED":
+    case "HOST_ACCESS_KEY_REMOVED":
+    case "HOST_ACCESS_SUDO_GRANTED":
+    case "HOST_ACCESS_SUDO_REVOKED":
+    case "HOST_ACCESS_USER_ADDED":
+    case "HOST_ACCESS_USER_REMOVED": {
+      // Written with the sentence; device-reported text, so clipped.
+      const more = typeof m.more === "number" ? ` (and ${m.more} more change${m.more === 1 ? "" : "s"})` : "";
+      return `${clip(str(m.detail), 160) ?? str(m.name) ?? "a device"}${more}`;
+    }
+
     case "DEVICE_IP_CHANGED": {
       const device = str(m.name) ?? str(m.deviceId) ?? "a device";
       const was = str(m.previousIp);
@@ -546,7 +576,7 @@ export function auditDetail(entry: AuditEntryLike): string {
             ? `${m.value} failing check${m.value === 1 ? "" : "s"}`
             : `${m.value}%`;
       // Event alerts (device addresses) carry a sentence instead of a value.
-      if (typeof m.detail === "string" && (m.metric === "NEW_DEVICE_IP" || m.metric === "DEVICE_IP_BLOCKED")) {
+      if (typeof m.detail === "string" && typeof m.metric === "string" && EVENT_ALERT_METRICS.has(m.metric)) {
         return [name, m.detail].filter(Boolean).join(" · ");
       }
       return [name, device, value].filter(Boolean).join(" · ") || "an alert";

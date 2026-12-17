@@ -124,6 +124,7 @@ const TOOL_LABELS: Record<string, string> = {
   get_metrics: "reading metrics",
   get_inventory: "reading inventory",
   get_firewall: "reading firewall",
+  list_host_access: "reading accounts and SSH keys",
   search_commands: "searching command history",
   get_command: "reading command output",
   list_alerts: "checking alerts",

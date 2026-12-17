@@ -69,6 +69,11 @@ export interface DispatchOrigin {
    */
   firewall?: string;
   /**
+   * Set by the host-access module for the SSH key and account scripts it
+   * builds: a one-line description. Marks the batch like `firewall`.
+   */
+  hostAccess?: string;
+  /**
    * Set when an operator ran a command the AI assistant proposed. The human
    * is still the requester; this only marks the provenance, and the team's
    * `approvalForAiProposals` setting can hold such commands for review.
@@ -221,6 +226,7 @@ export async function dispatchCommand(
         groupId: input.groupId ?? null,
         patchScope: origin.patch ?? null,
         firewallOp: origin.firewall ?? null,
+        hostAccessOp: origin.hostAccess ?? null,
       },
     }),
     prisma.command.createMany({
@@ -256,6 +262,7 @@ export async function dispatchCommand(
             : {}),
           ...(origin.patch ? { patch: origin.patch } : {}),
           ...(origin.firewall ? { firewall: origin.firewall } : {}),
+          ...(origin.hostAccess ? { hostAccess: origin.hostAccess } : {}),
           ...(origin.ai ? { ai: { ...origin.ai } } : {}),
         },
       },

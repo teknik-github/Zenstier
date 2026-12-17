@@ -392,14 +392,21 @@ export async function assertSchedulable(
  * The script/patch/firewall markers stored with a held dispatch (written only by the
  * gate), so the approved replay audits and refreshes exactly like a direct run.
  */
-function savedOrigin(value: unknown): Pick<DispatchOrigin, "script" | "patch" | "firewall" | "ai"> {
+function savedOrigin(value: unknown): Pick<DispatchOrigin, "script" | "patch" | "firewall" | "hostAccess" | "ai"> {
   if (!value || typeof value !== "object") return {};
-  const v = value as { script?: DispatchOrigin["script"]; patch?: unknown; firewall?: unknown; ai?: unknown };
+  const v = value as {
+    script?: DispatchOrigin["script"];
+    patch?: unknown;
+    firewall?: unknown;
+    hostAccess?: unknown;
+    ai?: unknown;
+  };
   const ai = v.ai && typeof v.ai === "object" ? (v.ai as Record<string, unknown>) : null;
   return {
     ...(v.script && typeof v.script === "object" ? { script: v.script } : {}),
     ...(v.patch === "security" || v.patch === "all" ? { patch: v.patch } : {}),
     ...(typeof v.firewall === "string" && v.firewall ? { firewall: v.firewall.slice(0, 300) } : {}),
+    ...(typeof v.hostAccess === "string" && v.hostAccess ? { hostAccess: v.hostAccess.slice(0, 300) } : {}),
     ...(ai && typeof ai.sessionId === "string" && typeof ai.proposalId === "string"
       ? { ai: { sessionId: ai.sessionId, proposalId: ai.proposalId } }
       : {}),

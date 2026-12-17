@@ -22,6 +22,7 @@ import {
 import { completeTransfer } from "@/server/modules/transfers/transfer.service";
 import { refreshFactsAfterPatch } from "@/server/modules/patches/patch.service";
 import { refreshFactsAfterFirewall } from "@/server/modules/firewall/firewall.service";
+import { refreshFactsAfterHostAccess } from "@/server/modules/host-access/host-access.service";
 import { recordUpdateRollback } from "@/server/modules/devices/agent-rollback.service";
 import {
   handleOpenResult,
@@ -477,6 +478,8 @@ export async function handleResult(deviceId: string, raw: Buffer) {
   await refreshFactsAfterPatch(deviceId, payload.id);
   // Firewall changes: likewise, so the firewall tab shows the new state.
   await refreshFactsAfterFirewall(deviceId, payload.id);
+  // SSH key and account changes: likewise, for the Access tab.
+  await refreshFactsAfterHostAccess(deviceId, payload.id);
 }
 
 function mapStatus(status?: string): CommandStatus {

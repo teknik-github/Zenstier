@@ -25,6 +25,7 @@ import {
   UsersIcon,
   ActivityIcon,
   KeyRoundIcon,
+  KeySquareIcon,
   Settings2Icon,
   CircleHelpIcon,
   SearchIcon,
@@ -72,6 +73,12 @@ const navMain = [
     title: "Firewall",
     url: "/dashboard/firewall",
     icon: <BrickWallIcon />,
+    permission: "device:read",
+  },
+  {
+    title: "SSH keys",
+    url: "/dashboard/ssh-keys",
+    icon: <KeySquareIcon />,
     permission: "device:read",
   },
   {

@@ -32,6 +32,8 @@ import { listDeviceIpHistory } from "@/server/modules/devices/ip-observations";
 import { brokerPolicyStatus, effectiveCidrs } from "@/server/modules/devices/ip-policy";
 import { canVerifyClientAddress } from "@/server/infrastructure/net/client-ip";
 import { ipMatchesAny } from "@/lib/ip";
+import { DeviceAccess } from "@/components/host-access/device-access";
+import { hostAccessFrom } from "@/server/modules/host-access/host-access-facts";
 
 export default async function DeviceDetailPage({
   params,
@@ -303,7 +305,8 @@ export default async function DeviceDetailPage({
           (tabParam === "files" && canTransfer) ||
           tabParam === "compliance" ||
           tabParam === "firewall" ||
-          tabParam === "network"
+          tabParam === "network" ||
+          tabParam === "access"
             ? tabParam
             : "inventory"
         }
@@ -315,6 +318,7 @@ export default async function DeviceDetailPage({
           </TabsTrigger>
           <TabsTrigger value="firewall">Firewall</TabsTrigger>
           <TabsTrigger value="network">Network access</TabsTrigger>
+          <TabsTrigger value="access">Access</TabsTrigger>
           {canTerminal && <TabsTrigger value="terminal">Terminal</TabsTrigger>}
           {canTransfer && <TabsTrigger value="files">Files</TabsTrigger>}
         </TabsList>
@@ -350,6 +354,20 @@ export default async function DeviceDetailPage({
                 firewall={firewallFrom(f?.firewall)}
                 fail2ban={fail2banFrom(f?.fail2ban)}
                 sshPort={sshListener?.port ?? 22}
+                collectedAt={f?.collectedAt?.toISOString() ?? null}
+              />
+            </CardContent>
+          </Card>
+        </TabsContent>
+        <TabsContent value="access">
+          <Card>
+            <CardContent className="pt-6">
+              <DeviceAccess
+                deviceId={device.deviceId}
+                deviceName={device.name}
+                online={online}
+                canManage={ctx.can("host_access:manage")}
+                hostAccess={hostAccessFrom(f?.hostAccess)}
                 collectedAt={f?.collectedAt?.toISOString() ?? null}
               />
             </CardContent>
