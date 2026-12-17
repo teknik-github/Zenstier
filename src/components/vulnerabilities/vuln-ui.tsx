@@ -193,7 +193,7 @@ export function IgnoreButton({
                 </fieldset>
               )}
               <div className="space-y-1.5">
-                <label htmlFor={`ignore-reason-${advisoryId}`} className="text-sm font-medium">
+                <label htmlFor={`ignore-reason-${advisoryId}`} className="block text-sm font-medium">
                   Reason
                 </label>
                 <textarea
@@ -208,7 +208,7 @@ export function IgnoreButton({
                 />
               </div>
               <div className="space-y-1.5">
-                <label htmlFor={`ignore-expiry-${advisoryId}`} className="text-sm font-medium">
+                <label htmlFor={`ignore-expiry-${advisoryId}`} className="block text-sm font-medium">
                   Expires (optional, end of day UTC)
                 </label>
                 <Input
@@ -394,7 +394,7 @@ export function FindingsTable({
               {r.cves.length > 0 && (
                 <span className="ml-1 text-xs text-muted-foreground">{r.cves.slice(0, 2).join(", ")}{r.cves.length > 2 ? ` +${r.cves.length - 2}` : ""}</span>
               )}
-              {r.summary && <p className="truncate text-xs text-muted-foreground" title={r.summary}>{r.summary}</p>}
+              {r.summary && <p className="max-w-xs truncate text-xs text-muted-foreground" title={r.summary}>{r.summary}</p>}
               {r.ignored && (
                 <p className="text-xs text-muted-foreground">
                   Ignored{r.ignored.teamWide ? " team-wide" : ""}: {r.ignored.reason}

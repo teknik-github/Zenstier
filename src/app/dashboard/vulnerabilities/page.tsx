@@ -304,7 +304,7 @@ function ByAdvisory({ rows, canManage, canPatch }: { rows: FindingRow[]; canMana
                     </a>
                     {a.cves.length > 0 && <span className="ml-1 text-xs text-muted-foreground">{a.cves.slice(0, 3).join(", ")}</span>}
                     {a.summary && (
-                      <p className="truncate text-xs text-muted-foreground" title={a.summary}>
+                      <p className="max-w-xs truncate text-xs text-muted-foreground" title={a.summary}>
                         {a.summary}
                       </p>
                     )}

@@ -297,7 +297,7 @@ export function AuditSinks({ sinks }: { sinks: AuditSinkRow[] }) {
               placeholder="Name (e.g. Splunk)"
               required
               maxLength={80}
-              className="max-w-48"
+              className="sm:max-w-48"
             />
             <Input
               name="url"
@@ -305,7 +305,7 @@ export function AuditSinks({ sinks }: { sinks: AuditSinkRow[] }) {
               placeholder="https://collector.example.com/zenstier"
               required
               maxLength={500}
-              className="max-w-md flex-1"
+              className="min-w-60 max-w-md flex-1"
             />
           </div>
           <label className="flex items-center gap-2 text-sm">

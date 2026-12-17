@@ -173,7 +173,7 @@ export function ApiTokens({
             </fieldset>
 
             <div className="space-y-1.5">
-              <label htmlFor="token-cidrs" className="text-sm font-medium">
+              <label htmlFor="token-cidrs" className="block text-sm font-medium">
                 Allowed addresses <span className="font-normal text-muted-foreground">(optional)</span>
               </label>
               <textarea

@@ -139,7 +139,7 @@ export function TelegramGatewaySettings({
         {canManage ? (
           <>
             <form ref={formRef} action={formAction} className="space-y-2">
-              <label htmlFor="tg-token" className="text-sm font-medium">
+              <label htmlFor="tg-token" className="block text-sm font-medium">
                 {gateway ? "New bot token" : "Bot token"}
               </label>
               <Input

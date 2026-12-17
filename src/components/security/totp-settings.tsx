@@ -114,7 +114,7 @@ export function TotpSettings({
 
           <form action={disableAction} className="flex flex-wrap items-end gap-2">
             <div className="space-y-1">
-              <label htmlFor="disable-code" className="text-sm font-medium">
+              <label htmlFor="disable-code" className="block text-sm font-medium">
                 Turn it off
               </label>
               <Input
@@ -196,7 +196,7 @@ export function TotpSettings({
 
             <form action={confirmAction} className="flex flex-wrap items-end gap-2">
               <div className="space-y-1">
-                <label htmlFor="code" className="text-sm font-medium">
+                <label htmlFor="code" className="block text-sm font-medium">
                   Enter the code it shows
                 </label>
                 <Input

@@ -60,7 +60,7 @@ export function AiSettingsCard({
           </p>
 
           <div className="space-y-1.5">
-            <label htmlFor="ai-model" className="text-sm font-medium">
+            <label htmlFor="ai-model" className="block text-sm font-medium">
               Model
             </label>
             {allowedModels.length > 0 ? (

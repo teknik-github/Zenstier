@@ -170,7 +170,7 @@ export function ApprovalPolicySettings({
           {/* Kept mounted when hidden so the values survive a mode switch. */}
           <div className={mode === "CONDITIONAL" ? "space-y-4" : "hidden"}>
             <div className="space-y-1.5">
-              <label htmlFor="approval-patterns" className="text-sm font-medium">
+              <label htmlFor="approval-patterns" className="block text-sm font-medium">
                 Risky patterns
               </label>
               <textarea

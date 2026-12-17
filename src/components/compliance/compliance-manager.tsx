@@ -594,7 +594,7 @@ function RuleDialog({
         </DialogHeader>
         <form onSubmit={submit} className="space-y-4">
           <div className="space-y-1.5">
-            <label htmlFor="compliance-name" className="text-sm font-medium">
+            <label htmlFor="compliance-name" className="block text-sm font-medium">
               Name
             </label>
             <Input

@@ -64,7 +64,7 @@ export function DeviceIpDefaultSettings({
             </p>
           )}
           <div className="space-y-1.5">
-            <label htmlFor="device-ip-default" className="text-sm font-medium">
+            <label htmlFor="device-ip-default" className="block text-sm font-medium">
               Default allowed addresses
             </label>
             <textarea

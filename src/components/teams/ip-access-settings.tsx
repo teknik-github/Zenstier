@@ -78,7 +78,7 @@ export function IpAccessSettings({
 
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-1.5">
-              <label htmlFor="ip-allowlist" className="text-sm font-medium">
+              <label htmlFor="ip-allowlist" className="block text-sm font-medium">
                 Allowed addresses
               </label>
               <textarea
@@ -94,7 +94,7 @@ export function IpAccessSettings({
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="ip-blocklist" className="text-sm font-medium">
+              <label htmlFor="ip-blocklist" className="block text-sm font-medium">
                 Blocked addresses
               </label>
               <textarea

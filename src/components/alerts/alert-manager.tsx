@@ -185,7 +185,7 @@ export function AlertManager({
           <CardContent className="space-y-4">
             <form action={hookFormAction} className="space-y-4">
               <div className="space-y-1.5">
-                <label htmlFor="webhookUrl" className="text-sm font-medium">
+                <label htmlFor="webhookUrl" className="block text-sm font-medium">
                   Webhook
                 </label>
                 <Input
@@ -202,7 +202,7 @@ export function AlertManager({
               </div>
 
               <div className="space-y-1.5">
-                <label htmlFor="telegramChatId" className="text-sm font-medium">
+                <label htmlFor="telegramChatId" className="block text-sm font-medium">
                   Telegram{" "}
                   {telegramConfigured && (
                     <Badge variant="secondary">token stored</Badge>
