@@ -57,6 +57,9 @@ const envSchema = z.object({
    */
   COMMAND_SIGNING_KEY_FILE: z.string().optional(),
   COMMAND_SIGNING_CERT_FILE: z.string().optional(),
+  // Release public key the certificate is checked against (base64 raw ed25519).
+  // Defaults to agent/keys/agent-release.pub.
+  AGENT_RELEASE_PUBLIC_KEY_FILE: z.string().optional(),
 
   COMMAND_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(30),
 

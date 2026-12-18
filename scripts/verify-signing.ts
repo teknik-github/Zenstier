@@ -82,6 +82,10 @@ async function main() {
   const kidB = keyIdFor(rawPublicKey(keyB));
   process.env.COMMAND_SIGNING_KEY_FILE = writeKey("a.key", keyA);
   process.env.COMMAND_SIGNING_CERT_FILE = join(tmp, "a.cert.json");
+  // The server checks certificates against the release key; point it at the
+  // throwaway one instead of the install's agent/keys/agent-release.pub.
+  writeFileSync(join(tmp, "release.pub"), rawPublicKey(release).toString("base64") + "\n");
+  process.env.AGENT_RELEASE_PUBLIC_KEY_FILE = join(tmp, "release.pub");
 
   // Server modules read env at import, so only now.
   const { publishCommand } = await import("../src/server/infrastructure/mqtt/publisher");

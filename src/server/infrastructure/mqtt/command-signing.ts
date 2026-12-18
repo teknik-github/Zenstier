@@ -45,7 +45,7 @@ function path(p: string) {
 
 /** The release public key agents are built with, when it is in the tree. */
 function releasePublicKey(): KeyObject | null {
-  const file = path("agent/keys/agent-release.pub");
+  const file = path(env.AGENT_RELEASE_PUBLIC_KEY_FILE || "agent/keys/agent-release.pub");
   if (!existsSync(file)) return null;
   const raw = Buffer.from(readFileSync(file, "utf8").trim(), "base64");
   if (raw.length !== 32) return null;
@@ -84,7 +84,7 @@ function load(): CommandSigner | null {
   }
   const release = releasePublicKey();
   if (release && !verify(null, Buffer.from(cert.cert), release, Buffer.from(cert.signature, "base64"))) {
-    throw new Error(`${certFile} is not signed by agent/keys/agent-release.pub; agents built with it would refuse it`);
+    throw new Error(`${certFile} is not signed by the release key (${env.AGENT_RELEASE_PUBLIC_KEY_FILE || "agent/keys/agent-release.pub"}); agents built with it would refuse it`);
   }
   return { privateKey, keyId: parsed.keyId, cert, parsed };
 }
