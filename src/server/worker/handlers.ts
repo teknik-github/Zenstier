@@ -15,6 +15,11 @@ import {
 } from "@/lib/protocol";
 import { REAPER_TIMEOUT_ERROR } from "@/lib/command-status";
 import {
+  OUTPUT_CHUNK_LIMITS,
+  OUTPUT_TRUNCATED_SEQ,
+  OutputBudget,
+} from "@/lib/output-budget";
+import {
   isFactsRequestId,
   requestFactsIfDue,
   storeFacts,
@@ -284,6 +289,25 @@ async function pushGroups(deviceId: string, groups: string[]) {
   }
 }
 
+/** Per-command bound on stored live chunks; see output-budget.ts. */
+const outputBudget = new OutputBudget(async (commandId) => {
+  const [row] = await prisma.$queryRaw<{ bytes: bigint; chunks: number; capped: boolean }[]>`
+    SELECT COALESCE(SUM(octet_length(chunk)), 0)::bigint AS bytes,
+           COUNT(*)::int AS chunks,
+           COALESCE(BOOL_OR(seq = ${OUTPUT_TRUNCATED_SEQ}), false) AS capped
+      FROM command_output
+     WHERE command_id = ${commandId}`;
+  return {
+    bytes: Number(row?.bytes ?? 0),
+    chunks: row?.chunks ?? 0,
+    capped: row?.capped ?? false,
+  };
+});
+
+const TRUNCATED_NOTICE =
+  `\n[live output truncated by the server after ${OUTPUT_CHUNK_LIMITS.bytes / 1024} KiB or ` +
+  `${OUTPUT_CHUNK_LIMITS.chunks} chunks; the final result keeps the agent's capped output]\n`;
+
 const STREAM_MAP = {
   stdout: OutputStream.STDOUT,
   stderr: OutputStream.STDERR,
@@ -336,7 +360,7 @@ export async function handleResult(deviceId: string, raw: Buffer) {
   // A terminal's pty_open has no history row; the session record is its trail.
   if (isTerminalCommandId(payload.id)) {
     if (payload.kind === "result") {
-      await handleOpenResult(payload.id, payload.status, payload.error ?? undefined);
+      await handleOpenResult(deviceId, payload.id, payload.status, payload.error ?? undefined);
     }
     return;
   }
@@ -404,29 +428,34 @@ export async function handleResult(deviceId: string, raw: Buffer) {
 
   if (payload.kind === "chunk") {
     const seq = payload.seq ?? 0;
-    const stream = STREAM_MAP[payload.stream ?? "stdout"];
-    // QoS 1 is at-least-once, so writes must be idempotent. `upsert` still
-    // races against a concurrent insert of the same key, so the unique
-    // violation is treated as success rather than retried.
-    try {
-      await prisma.commandOutput.create({
-        data: {
-          commandId: payload.id,
-          deviceId: command.deviceId,
-          seq,
-          stream,
-          chunk: payload.data ?? "",
-        },
+    const data = payload.data ?? "";
+    // The marker's slot is the server's, never an agent's.
+    if (seq >= OUTPUT_TRUNCATED_SEQ) return;
+    const bytes = Buffer.byteLength(data, "utf8");
+    const verdict = await outputBudget.reserve(payload.id, bytes);
+    if (verdict === "drop") return;
+    if (verdict === "truncate") {
+      log.warn("command output over the live chunk limit; dropping the rest", {
+        deviceId,
+        commandId: payload.id,
       });
-    } catch (err) {
-      if (
-        !(
-          err instanceof Prisma.PrismaClientKnownRequestError &&
-          err.code === "P2002"
-        )
-      ) {
-        throw err;
-      }
+      // Idempotent like a chunk: the marker has a fixed seq.
+      await insertChunk(payload.id, command.deviceId, OUTPUT_TRUNCATED_SEQ, OutputStream.SYSTEM, TRUNCATED_NOTICE);
+      await publish(deviceChannel(deviceId), {
+        type: "command.chunk",
+        commandId: payload.id,
+        deviceId,
+        stream: "stderr",
+        seq: OUTPUT_TRUNCATED_SEQ,
+        data: TRUNCATED_NOTICE,
+      });
+      return;
+    }
+    const stream = STREAM_MAP[payload.stream ?? "stdout"];
+    const inserted = await insertChunk(payload.id, command.deviceId, seq, stream, data);
+    if (!inserted) {
+      // A redelivery: its bytes are already counted under the first copy.
+      outputBudget.refund(payload.id, bytes);
     }
     await publish(deviceChannel(deviceId), {
       type: "command.chunk",
@@ -434,7 +463,7 @@ export async function handleResult(deviceId: string, raw: Buffer) {
       deviceId,
       stream: payload.stream ?? "stdout",
       seq,
-      data: payload.data ?? "",
+      data,
     });
     return;
   }
@@ -483,6 +512,8 @@ export async function handleResult(deviceId: string, raw: Buffer) {
     return;
   }
 
+  outputBudget.forget(payload.id);
+
   await publish(deviceChannel(deviceId), {
     type: "command.result",
     commandId: payload.id,
@@ -506,6 +537,31 @@ export async function handleResult(deviceId: string, raw: Buffer) {
   await refreshFactsAfterFirewall(deviceId, payload.id);
   // SSH key and account changes: likewise, for the Access tab.
   await refreshFactsAfterHostAccess(deviceId, payload.id);
+}
+
+/**
+ * QoS 1 is at-least-once, so writes must be idempotent. `upsert` still races
+ * against a concurrent insert of the same key, so the unique violation is
+ * treated as success rather than retried. Returns false for a duplicate.
+ */
+async function insertChunk(
+  commandId: string,
+  internalDeviceId: string,
+  seq: number,
+  stream: OutputStream,
+  chunk: string,
+): Promise<boolean> {
+  try {
+    await prisma.commandOutput.create({
+      data: { commandId, deviceId: internalDeviceId, seq, stream, chunk },
+    });
+    return true;
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+      return false;
+    }
+    throw err;
+  }
 }
 
 function mapStatus(status?: string): CommandStatus {
