@@ -381,12 +381,13 @@ async function main() {
     expect("enrollment from outside the token's list refused", (await enrollCode("198.51.100.1")) === "ip_not_allowed");
     const afterDenial = await prisma.authToken.findUniqueOrThrow({ where: { id: enrollToken.id } });
     expect("a refused enrollment does not consume the token", afterDenial.status === "ACTIVE");
-    // No staged secret exists for this hand-made token, so passing the IP
-    // check ends at secret_unavailable, before anything reaches the broker.
-    expect(
-      "enrollment from inside the list passes the address check",
-      (await enrollCode("192.0.2.10")) === "secret_unavailable",
-    );
+    // This hand-made token has no broker credential behind it, so passing
+    // the IP check ends at the broker refusing setClientPassword; the claim
+    // is then rolled back and the token stays usable.
+    const inside = await enrollCode("192.0.2.10");
+    expect("enrollment from inside the list passes the address check", inside !== "ip_not_allowed", inside);
+    const afterInside = await prisma.authToken.findUniqueOrThrow({ where: { id: enrollToken.id } });
+    expect("a failed enrollment after the claim leaves the token usable", afterInside.status === "ACTIVE");
 
     // ── Account lockout ─────────────────────────────────────────────────
     console.log("\nAccount lockout");
