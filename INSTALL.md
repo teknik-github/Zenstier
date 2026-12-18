@@ -189,12 +189,27 @@ static binary with no runtime dependencies.
 
 1. In the dashboard: **Devices → Enroll a new device**. Copy the command shown
    — the token appears **once**.
-2. Copy the binary to the target and run the installer:
+2. Copy the binary to the target, put the token in a root-only file, and run
+   the installer:
 
 ```bash
-sudo ./install.sh --token zst_ent_... --server https://<dashboard> \
+sudo install -m 0600 /dev/null /root/zenstier.token
+sudo sh -c 'cat > /root/zenstier.token'     # paste the token, then Ctrl-D
+sudo ./install.sh --token-file /root/zenstier.token --server https://<dashboard> \
      --server-pin <pin> --source ./release-dir
+sudo rm /root/zenstier.token
 ```
+
+**Keep the token off the command line.** An argument is readable by every
+local user (`ps`, `/proc/<pid>/cmdline`) while the command runs, and lands in
+shell history and sudo's log. Both `install.sh` and `zenstier enroll` read it
+from `--token-file FILE`, from stdin with `--token -`, or from
+`$ZENSTIER_ENROLL_TOKEN` (sudo drops that variable unless you pass
+`--preserve-env=ZENSTIER_ENROLL_TOKEN`). `--token <value>` still works and
+prints a warning. `install.sh` hands the token to `zenstier enroll` in its
+environment, never in its arguments. The token is single-use, so it stops
+mattering once enrollment succeeds, but a failed run leaves it valid until it
+expires.
 
 Use the `install.sh` that `pnpm agent:release sign` wrote into `agent/dist/`:
 it has your release public key embedded and refuses a binary unless
@@ -221,7 +236,8 @@ network you control.
 
 ```bash
 sudo install -m 0755 zenstier-linux-amd64 /usr/local/bin/zenstier
-sudo zenstier enroll --token zst_ent_... --server https://<dashboard> --server-pin <pin>
+# The leading space keeps the line out of history (HISTCONTROL=ignorespace).
+ printf '%s\n' 'zst_ent_...' | sudo zenstier enroll --token - --server https://<dashboard> --server-pin <pin>
 sudo install -m 0644 zenstier.service /etc/systemd/system/
 sudo systemctl enable --now zenstier
 zenstier status
@@ -255,9 +271,12 @@ allow:
   file_transfer: false  # file push and pull
   update: true          # signed self-update
   logs: true            # journal and /var/log reads
+  run_as: [deploy, www-data]   # the only accounts a command may run as
 ```
 
 Unset entries are allowed. `--restricted` writes the first three as `false`.
+`run_as` unset means any existing account; once set, a command naming any
+other account (including `root`, unless listed) is refused.
 A refused command fails with `not_allowed` before anything runs; inventory,
 logs (unless switched off) and control messages keep working. The device page
 shows the list, hides the tabs it switches off, and a changed list counts as a
@@ -279,6 +298,52 @@ Type=notify
 WatchdogSec=90s
 StateDirectory=zenstier
 ```
+
+### Local limits
+
+The agent bounds what a command may ask for itself, whatever the dashboard
+sends: a signed command from a compromised or misconfigured dashboard still
+cannot exceed these. Defaults, overridable in `config.yaml`:
+
+```yaml
+exec:
+  max_timeout: 1h          # exec timeout_sec is clamped to this
+  allowed_shells: []       # empty: sh, bash, dash, ash, zsh, ksh, mksh, yash where /etc/shells lists them
+  allowed_env: []          # extra variable names (or PREFIX_*) a command may set
+pty:
+  max_sessions: 4          # open terminals (at most 32)
+  max_idle: 2h             # the dashboard's TERMINAL_IDLE_MINUTES applies when shorter
+  max_duration: 12h        # the dashboard's TERMINAL_MAX_HOURS applies when shorter
+transfer:
+  max_bytes: 1073741824    # 1 GiB, both directions; raise it with FILE_TRANSFER_MAX_MB
+  max_duration: 1h
+```
+
+- **Shell.** A command may name its shell only from that list (and
+  `exec.shell` is always allowed). Anything else fails with `not_allowed`.
+- **Environment.** A command may set only `ZENSTIER_*`, `LANG`, `LANGUAGE`,
+  `LC_*`, `TZ`, `TERM`, `COLUMNS`, `LINES`, `NO_COLOR`, `DEBIAN_FRONTEND`,
+  `DEBIAN_PRIORITY`, `APT_LISTCHANGES_FRONTEND`, `NEEDRESTART_MODE` and
+  `NEEDRESTART_SUSPEND`, plus what `exec.allowed_env` adds. Variables that make
+  a program load code or configuration from elsewhere are refused even if
+  configured: the dynamic loader (`LD_*`, `DYLD_*`), glibc (`GCONV_PATH`,
+  `GLIBC_TUNABLES`, `MALLOC_*`, `LOCPATH`, `NLSPATH`, resolver variables,
+  `TMPDIR`, `TZDIR`), shell start-up (`BASH_ENV`, `ENV`, `BASH_FUNC_*`,
+  `SHELLOPTS`, `BASHOPTS`, `PS4`, `IFS`, `CDPATH`), interpreters (`PYTHON*`,
+  `PERL5*`, `RUBYOPT`, `NODE_OPTIONS`, `JAVA_TOOL_OPTIONS`, `OPENSSL_CONF`, ...),
+  helper programs (`PAGER`, `EDITOR`, `LESSOPEN`, `GIT_*`) and the agent's own
+  `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`. A command carrying one is refused
+  whole, never run with it dropped.
+- **Account.** `run_as` must be an existing account (else `run_as_failed`) and,
+  with `allow.run_as` set, a listed one.
+- **Transfers.** A file larger than `transfer.max_bytes` is refused in either
+  direction; a command without a size gets this limit, never an unbounded
+  download. Paths are resolved one directory at a time: a symlink is followed
+  only when root owns it and it sits in a directory only root can write
+  (`/var/run`, merged-`/usr`, `/etc/resolv.conf`), so a link another account
+  planted cannot redirect a write or a read. Only regular files are read or
+  replaced; a download lands through a `0600` temp file in the checked
+  directory.
 
 ### Result spool
 

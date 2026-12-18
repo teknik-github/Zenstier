@@ -27,7 +27,7 @@ pnpm user:create             # create an account (public sign-up is closed by de
 pnpm agent:build             # Go agent, cross-compiled in a golang container -> agent/dist/
 pnpm agent:release keygen|sign  # ed25519 release signing for agent self-update (see INSTALL.md)
 pnpm agent:release signing-keygen|cert  # command-signing key and its release-key certificate
-make -C agent test           # Go tests (also vet, tidy, fmt, fmt-check), all run in Docker; no host Go needed
+make -C agent test           # Go tests (also vet, tidy, fmt, fmt-check, test-race), all run in Docker; no host Go needed
 ```
 
 **Tests.** There is no JS test runner. Verification is done by scripts that run against the live stack (infra up, `.env` present):
@@ -117,7 +117,17 @@ The agent runs nothing the dashboard's command-signing key did not sign; approva
 
 ### Local allow list
 
-`allow:` in the agent config (`config.AllowConfig`: exec, pty, file_transfer, update, logs; unset = allowed; `enroll --restricted` / `install.sh --restricted` turns off the first three) is enforced in `HandleMessage` after verification and before anything runs, refused with `not_allowed`. Firewall, host-access and patch changes are exec. Control-plane and read-only types (ping, facts, groups, pins, credentials, key delivery, cancel) are always allowed. The server can never change it: never add a command that writes it. It is reported in `integrity.allow`, counts in the config hash only when it restricts something, and the device page hides the tabs it switches off.
+`allow:` in the agent config (`config.AllowConfig`: exec, pty, file_transfer, update, logs; unset = allowed; `enroll --restricted` / `install.sh --restricted` turns off the first three) is enforced in `HandleMessage` after verification and before anything runs, refused with `not_allowed`. Firewall, host-access and patch changes are exec. Control-plane and read-only types (ping, facts, groups, pins, credentials, key delivery, cancel) are always allowed. The server can never change it: never add a command that writes it. It is reported in `integrity.allow`, counts in the config hash only when it restricts something, and the device page hides the tabs it switches off. `allow.run_as` (list of account names) restricts `run_as`; unset = any existing account.
+
+### Local caps and exec policy (agent)
+
+A signed command is trusted to come from the dashboard, not to be sane: every sender-controlled size, duration and choice has a local bound the message cannot raise. Keep it that way for any new field.
+- **Durations**: exec `timeout_sec` ≤ `exec.max_timeout`; transfers ≤ `transfer.max_duration` (1h, default 10 min); pty `idle_sec`/`max_sec` ≤ `pty.max_idle`/`pty.max_duration` (2h/12h). Clamp with `executor.ClampSeconds` / `pty.clampSec` (zero/negative = default, no overflow).
+- **Sizes**: `transfer.max_bytes` (1 GiB) bounds `file_get` and `file_put`; a missing or zero `size`/`max_bytes` means the local limit, never unlimited; the command can only lower it. pty: `pty.max_sessions` (4, hard max 32), cols/rows clamped to 1000×500. `Command.Validate`: ids ≤ 128 chars, ≤ 256 groups matching `[A-Za-z0-9_.:-]{1,128}`. Log caps live in `internal/logs` (`Validate`, `clampDuration`), not only in `LOG_LIMITS`.
+- **Exec policy** (`executor/policy.go`, checked in `HandleMessage` before queueing and again in `Run`, refused as `not_allowed`; a missing account is `run_as_failed`): `shell` must be `exec.shell`, in `exec.allowed_shells`, or a POSIX shell by name (sh, bash, dash, ash, zsh, ksh, mksh, yash) listed in `/etc/shells`. `env` is an allow list (`ZENSTIER_*`, locale, `TZ`, terminal size, apt/needrestart switches, plus `exec.allowed_env`), and the deny list (loader, glibc, shell start-up, interpreters, helper programs, the agent's own `PATH`/`HOME`/`USER`/`LOGNAME`/`SHELL`) wins over any configured pattern. A command with a refused variable is refused whole, never run with it dropped. Locale values may not contain `/`; `TZ` may not name a file.
+- **Transfer paths** (`transfer/safepath.go`): resolved one component at a time through held directory fds (`/proc/self/fd/N/name`, `O_NOFOLLOW`); a symlink is followed only if root (or the agent's uid) owns it and its directory is root-owned and not group/other-writable. Reads open with `O_NOFOLLOW|O_NONBLOCK` and require a regular file; writes go to a `0600` temp file in the held directory and are renamed through it.
+- **PTY**: a session is in the table before its shell exists; `master`, `cmd` and the close reason are guarded by `session.mu`, a close requested while starting is applied once the shell exists, and window-size ioctls go through `SyscallConn().Control` (never `Fd()`, which flips the master to blocking mode and races Close). Run `go test -race ./internal/pty/...` (`make -C agent test-race`) after touching it.
+- **Enrollment token**: `--token-file`, `--token -` (stdin, echo off on a tty) or `$ZENSTIER_ENROLL_TOKEN`; `--token <value>` still works with a warning. `install.sh` passes it to `enroll` in the environment, and the dashboard's install command pipes it on stdin. Never put the token in argv in new tooling.
 
 ### Wire protocol
 
