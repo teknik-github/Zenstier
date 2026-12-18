@@ -3,7 +3,7 @@
  * an OpenAI-compatible provider.
  *
  * The Telegram stub serves getMe, deleteWebhook, long-polled getUpdates (with
- * 429 and dead-token simulation), sendMessage, editMessageReplyMarkup,
+ * 429 and dead-token simulation), sendMessage, deleteMessage, editMessageReplyMarkup,
  * answerCallbackQuery, sendChatAction and leaveChat, and records every call.
  * TELEGRAM_API_BASE and AI_BASE_URL point at the stubs; the real gateway,
  * agent, proposal and approval services run against the configured database
@@ -100,6 +100,7 @@ const telegram = createServer((req: IncomingMessage, res: ServerResponse) => {
         return reply(res, 200, { ok: true, result: { message_id: ++messageSeq, chat: { id: body.chat_id }, text } });
       }
       case "deleteWebhook":
+      case "deleteMessage":
       case "editMessageReplyMarkup":
       case "answerCallbackQuery":
       case "sendChatAction":
@@ -214,6 +215,42 @@ async function main() {
       { teamId: teamA.id, userId: viewerA.id, roleId: roleA("Viewer").id },
     ],
   });
+  // Run and Approve need a fresh TOTP code: owner and admin have 2FA on,
+  // the operator does not.
+  const { generateSecret, generateCode, currentCounter } = await import("../src/server/modules/auth/totp");
+  const ownerSecret = generateSecret();
+  const adminSecret = generateSecret();
+  await prisma.user.update({ where: { id: ownerA.id }, data: { totpSecret: ownerSecret, totpEnabled: true } });
+  await prisma.user.update({ where: { id: adminA.id }, data: { totpSecret: adminSecret, totpEnabled: true } });
+  const codesSent: string[] = [];
+  const codeAt = (secret: string, step: number) => {
+    const c = generateCode(secret, step);
+    codesSent.push(c);
+    return c;
+  };
+  /** A code that is not valid for any step the server accepts right now. */
+  const wrongCode = (secret: string) => {
+    const now = currentCounter();
+    let n = 0;
+    for (;;) {
+      const c = String(n).padStart(6, "0");
+      if (![-2, -1, 0, 1, 2].some((d) => generateCode(secret, now + d) === c)) return c;
+      n++;
+    }
+  };
+  // Everything the suite logs while codes are in play, to prove none leaks.
+  const logged: string[] = [];
+  const realWrite = process.stdout.write.bind(process.stdout);
+  const realErr = process.stderr.write.bind(process.stderr);
+  process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    logged.push(String(chunk));
+    return (realWrite as (...a: unknown[]) => boolean)(chunk, ...rest);
+  }) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    logged.push(String(chunk));
+    return (realErr as (...a: unknown[]) => boolean)(chunk, ...rest);
+  }) as typeof process.stderr.write;
+
   const devA = await prisma.device.create({
     data: { userId: ownerA.id, teamId: teamA.id, deviceId: `tg-a-${suffix}`, name: `web_a_${suffix}`, status: "OFFLINE" },
   });
@@ -405,6 +442,7 @@ async function main() {
   }
 
   console.log("\nButtons: forged, foreign, replayed");
+  let ownerStep = 0;
   {
     const [run] = keyboardOf(proposalCard!);
     const pending = () => prisma.commandApprovalRequest.count({ where: { teamId: teamA.id } });
@@ -422,11 +460,31 @@ async function main() {
 
     mark = calls.length;
     await deliver(gwA, press(TG_OWNER, run!.callback_data));
+    expect(
+      "the owner's own press asks for an authenticator code first",
+      String(sentTo(mark, TG_OWNER).at(-1)?.body.text).includes("6-digit code") && answers(mark).some((t) => t.includes("6-digit code")),
+    );
+    expect("without a code, nothing ran", (await pending()) === 0 && (await prisma.aiProposal.findUnique({ where: { id: proposalId } }))?.status === "PROPOSED");
+    expect("the buttons are removed", since(mark).some((c) => c.method === "editMessageReplyMarkup"));
+    const aiBefore = aiRequests.length;
+    let codeMark = calls.length;
+    await deliver(gwA, msg(TG_OWNER, wrongCode(ownerSecret)));
+    expect(
+      "a wrong code is refused and nothing runs",
+      String(sentTo(codeMark, TG_OWNER).at(-1)?.body.text).includes("wrong") && (await pending()) === 0,
+    );
+    expect("the code message is deleted from the chat", since(codeMark).some((c) => c.method === "deleteMessage"));
+    codeMark = calls.length;
+    ownerStep = currentCounter();
+    await deliver(gwA, msg(TG_OWNER, codeAt(ownerSecret, ownerStep)));
     const held = await prisma.commandApprovalRequest.findFirst({ where: { teamId: teamA.id } });
-    expect("the owner's own press runs it, held for approval (AI proposals default)", answers(mark).some((t) => t.includes("Held for approval")) && Boolean(held));
+    expect(
+      "a fresh correct code runs it, held for approval (AI proposals default)",
+      sentTo(codeMark, TG_OWNER).some((c) => String(c.body.text).includes("Held for approval")) && Boolean(held),
+    );
+    expect("codes never reach the assistant", aiRequests.length === aiBefore);
     expect("the requester is the human", held?.requesterId === ownerA.id);
     expect("with the AI provenance", (held?.dispatchOrigin as { ai?: { proposalId?: string } } | null)?.ai?.proposalId === proposalId);
-    expect("the buttons are removed", since(mark).some((c) => c.method === "editMessageReplyMarkup"));
     const audit = await prisma.auditLog.findFirst({ where: { teamId: teamA.id, action: "AI_PROPOSAL_RUN", targetId: proposalId } });
     expect("the run is audited as the human, via Telegram", audit?.userId === ownerA.id && (audit.metadata as { channel?: string }).channel === "telegram");
 
@@ -446,6 +504,8 @@ async function main() {
 
   console.log("\nApproval notifications");
   let requestId = "";
+  let adminStep = 0;
+  let adminCode = "";
   {
     requestId = (await prisma.commandApprovalRequest.findFirstOrThrow({ where: { teamId: teamA.id } })).id;
     for (const userId of [ownerA.id, adminA.id, operatorA.id]) await gateway.setApprovalNotifications(userId, teamA.id, true);
@@ -484,6 +544,14 @@ async function main() {
 
     mark = calls.length;
     await deliver(gwA, press(TG_ADMIN, approve!.callback_data));
+    expect(
+      "the approver's press asks for a code and decides nothing yet",
+      answers(mark).some((t) => t.includes("6-digit code")) &&
+        (await prisma.commandApprovalRequest.findUnique({ where: { id: requestId } }))?.status === "PENDING",
+    );
+    adminStep = currentCounter();
+    adminCode = codeAt(adminSecret, adminStep);
+    await deliver(gwA, msg(TG_ADMIN, `${adminCode.slice(0, 3)} ${adminCode.slice(3)}`));
     const decided = await prisma.commandApprovalRequest.findUnique({ where: { id: requestId } });
     expect(
       `the approver's press goes through the approval service (${decided?.status}: ${decided?.error ?? ""})`,
@@ -503,6 +571,88 @@ async function main() {
     await deliver(gwA, press(TG_ADMIN, keyboardOf(card2)[1]!.callback_data));
     const r2 = await prisma.commandApprovalRequest.findUnique({ where: { id: run2.outcome.approval!.requestId } });
     expect("Reject goes through the approval service too", r2?.status === "REJECTED" && r2.decidedById === adminA.id);
+  }
+
+  console.log("\nTwo-factor confirmation");
+  {
+    const sessionId = (await prisma.aiProposal.findUniqueOrThrow({ where: { id: proposalId } })).sessionId;
+    const p3 = await prisma.aiProposal.create({
+      data: { teamId: teamA.id, userId: ownerA.id, sessionId, command: "systemctl restart redis", deviceIds: [devA.deviceId] },
+    });
+    const run3 = await runProposal({ userId: ownerA.id, teamId: teamA.id }, p3.id, { deviceIds: [devA.deviceId] });
+    const r3 = run3.outcome.approval!.requestId;
+    const status3 = async () => (await prisma.commandApprovalRequest.findUniqueOrThrow({ where: { id: r3 } })).status;
+    const card = await mintButtons(
+      { teamId: teamA.id, userId: adminA.id, telegramUserId: TG_ADMIN, chatId: TG_ADMIN, kind: "approval", targetId: r3, actions: ["approve", "reject"] },
+      60_000,
+    );
+    await deliver(gwA, press(TG_ADMIN, card[0]!.callback_data));
+    let mark = calls.length;
+    await deliver(gwA, msg(TG_ADMIN, adminCode));
+    expect(
+      "a code already used once is refused (replay)",
+      String(sentTo(mark, TG_ADMIN).at(-1)?.body.text).includes("already used") && (await status3()) === "PENDING",
+    );
+    mark = calls.length;
+    await deliver(gwA, msg(TG_ADMIN, codeAt(adminSecret, adminStep + 1)));
+    expect(`the next fresh code approves it (${await status3()})`, (await status3()) !== "PENDING");
+    const decidedBy = (await prisma.commandApprovalRequest.findUniqueOrThrow({ where: { id: r3 } })).decidedById;
+    expect("as the linked approver", decidedBy === adminA.id);
+
+    // A press, then /cancel: a code sent afterwards does nothing.
+    const p4 = await prisma.aiProposal.create({
+      data: { teamId: teamA.id, userId: ownerA.id, sessionId, command: "df -h", deviceIds: [devA.deviceId] },
+    });
+    const runCard = async () =>
+      (await mintButtons(
+        { teamId: teamA.id, userId: ownerA.id, telegramUserId: TG_OWNER, chatId: TG_OWNER, kind: "proposal", targetId: p4.id, actions: ["run", "dismiss"] },
+        60_000,
+      ))[0]!.callback_data;
+    const p4Status = async () => (await prisma.aiProposal.findUniqueOrThrow({ where: { id: p4.id } })).status;
+    await deliver(gwA, press(TG_OWNER, await runCard()));
+    mark = calls.length;
+    await deliver(gwA, msg(TG_OWNER, "/cancel"));
+    expect("/cancel drops a waiting Run", String(sentTo(mark, TG_OWNER).at(-1)?.body.text).includes("Cancelled"));
+    mark = calls.length;
+    const aiBefore = aiRequests.length;
+    await deliver(gwA, msg(TG_OWNER, codeAt(ownerSecret, ownerStep + 1)));
+    expect(
+      "a code with nothing waiting runs nothing and is not sent to the assistant",
+      String(sentTo(mark, TG_OWNER).at(-1)?.body.text).includes("Nothing is waiting") && (await p4Status()) === "PROPOSED" && aiRequests.length === aiBefore,
+    );
+
+    // Three wrong codes drop the confirmation.
+    await deliver(gwA, press(TG_OWNER, await runCard()));
+    for (let i = 0; i < 3; i++) await deliver(gwA, msg(TG_OWNER, wrongCode(ownerSecret)));
+    mark = calls.length;
+    await deliver(gwA, msg(TG_OWNER, codeAt(ownerSecret, ownerStep + 1)));
+    expect(
+      "after three wrong codes the confirmation is gone, even for a right code",
+      String(sentTo(mark, TG_OWNER).at(-1)?.body.text).includes("Nothing is waiting") && (await p4Status()) === "PROPOSED",
+    );
+
+    // A member without 2FA cannot run or approve from Telegram at all.
+    const opProposal = await prisma.aiProposal.create({
+      data: { teamId: teamA.id, userId: operatorA.id, sessionId, command: "uptime", deviceIds: [devA.deviceId] },
+    });
+    const opCard = await mintButtons(
+      { teamId: teamA.id, userId: operatorA.id, telegramUserId: TG_OPERATOR, chatId: TG_OPERATOR, kind: "proposal", targetId: opProposal.id, actions: ["run"] },
+      60_000,
+    );
+    mark = calls.length;
+    await deliver(gwA, press(TG_OPERATOR, opCard[0]!.callback_data));
+    expect(
+      "a member without two-factor authentication is told to turn it on and use the dashboard",
+      String(sentTo(mark, TG_OPERATOR).at(-1)?.body.text).includes("two-factor authentication") &&
+        (await prisma.aiProposal.findUniqueOrThrow({ where: { id: opProposal.id } })).status === "PROPOSED",
+    );
+
+    // Whole numbers only: a 6-digit code can occur inside a timestamp.
+    const has = (hay: string, c: string) => new RegExp(`(?<!\\d)${c}(?!\\d)`).test(hay);
+    const leaked = codesSent.filter((c) => logged.some((l) => has(l, c)));
+    expect(`no code appears in anything logged (${codesSent.length} codes checked)`, leaked.length === 0, leaked.join());
+    const audits = JSON.stringify(await prisma.auditLog.findMany({ where: { teamId: teamA.id }, select: { metadata: true } }));
+    expect("or in the audit log", !codesSent.some((c) => has(audits, c)));
   }
 
   console.log("\nTeam isolation");

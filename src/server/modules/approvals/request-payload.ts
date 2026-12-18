@@ -18,7 +18,8 @@ export type RequestKind =
   | "FILE_PUSH"
   | "FILE_PULL"
   | "AGENT_UPDATE"
-  | "POLICY_CHANGE";
+  | "POLICY_CHANGE"
+  | "SCHEDULE";
 
 const device = {
   /** Public device id. */
@@ -67,7 +68,26 @@ export const policyChangePayloadSchema = z.object({
   weakenings: z.array(z.string()),
 });
 
+/** What a SCHEDULE request activates, as it was when the request was made. */
+export const schedulePayloadSchema = z.object({
+  scheduleId: z.string(),
+  action: z.enum(["create", "resume"]),
+  name: z.string(),
+  command: z.string(),
+  cron: z.string(),
+  groupId: z.string().nullable(),
+  deviceIds: z.array(z.string()),
+  patchScope: z.string().nullable(),
+  timeoutMs: z.number().int(),
+  maintenanceOnly: z.boolean(),
+  /** Runs execute as this member. */
+  creatorId: z.string(),
+  /** Devices it reached when the request was made; approval covers no more. */
+  targetCount: z.number().int().nonnegative(),
+});
+
 export type TerminalPayload = z.infer<typeof terminalPayloadSchema>;
+export type SchedulePayload = z.infer<typeof schedulePayloadSchema>;
 export type FilePushPayload = z.infer<typeof filePushPayloadSchema>;
 export type FilePullPayload = z.infer<typeof filePullPayloadSchema>;
 export type AgentUpdatePayload = z.infer<typeof agentUpdatePayloadSchema>;
@@ -192,6 +212,29 @@ export function describeRequest(request: {
         details: [`Signed release for ${d.arch}, sha256 ${d.sha256.slice(0, 12)}…`],
         deviceId: d.deviceId,
         action: { deviceId: d.deviceId, from: d.from, to: d.to, arch: d.arch, sha256: d.sha256 },
+      };
+    }
+    case "SCHEDULE": {
+      const p = schedulePayloadSchema.safeParse(request.payload);
+      if (!p.success) return fallback;
+      const d = p.data;
+      return {
+        title: `${d.action === "create" ? "Start" : "Resume"} schedule "${d.name}" (${d.cron} UTC)`,
+        details: [
+          d.patchScope ? `Patch run: ${d.command}` : `Command: ${d.command}`,
+          `Targets: ${d.groupId ? "a group" : "fixed devices"}, ${d.targetCount} device${d.targetCount === 1 ? "" : "s"} now`,
+          ...(d.maintenanceOnly ? ["Only inside maintenance windows"] : []),
+          "Every run executes unattended as the schedule's creator, without a further approval. It pauses for a new approval if its targets grow beyond this count.",
+        ],
+        deviceId: null,
+        action: {
+          scheduleId: d.scheduleId,
+          name: d.name,
+          cron: d.cron,
+          command: d.command,
+          patchScope: d.patchScope,
+          targetCount: d.targetCount,
+        },
       };
     }
     case "POLICY_CHANGE": {

@@ -7,8 +7,10 @@ import { consumeRateLimit } from "@/server/infrastructure/ratelimit/ratelimit";
 import { AiError, loadAgentActor, runAgentTurn, type AgentEvent } from "@/server/modules/ai/agent.service";
 import { dismissProposal, runProposal, type ProposalView } from "@/server/modules/ai/proposal.service";
 import { approveRequest, rejectRequest } from "@/server/modules/approvals/approval.service";
+import { hasTotp, verifyFreshTotp } from "@/server/modules/auth/totp.service";
 import { parseCommand, toolSummary } from "@/lib/telegram";
 import { consumeCallback, type CallbackRecord } from "./callbacks";
+import { ApprovalStatus } from "@/generated/prisma/enums";
 import {
   consumeLinkCode,
   isIpRestricted,
@@ -32,6 +34,12 @@ const log = logger.child({ module: "telegram" });
  * buttons act only after consumeCallback has matched the press to the member
  * it was minted for. The model never presses anything: a button press is an
  * update from the linked human.
+ *
+ * A Telegram account is weaker than a dashboard session (no 2FA, no IP
+ * rules, often a shared phone), so Run and Approve also need a fresh code
+ * from the member's authenticator app, typed into the chat after the press
+ * (see "Two-factor confirmation" below). Dismiss and Reject do not: they
+ * cannot make anything happen on a device.
  */
 
 const UNLINKED_REPLY =
@@ -41,7 +49,10 @@ const HELP = [
   "",
   "Commands it proposes come with Run and Dismiss buttons. Run sends the command as you, through your role's allowlist and the team's approval policy.",
   "",
+  "Run and Approve then ask for a code from your authenticator app; two-factor authentication must be on for your account.",
+  "",
   "/new  start a fresh conversation",
+  "/cancel  drop a Run or Approve that is waiting for a code",
   "/unlink  disconnect this Telegram account",
   "/help  this message",
 ].join("\n");
@@ -90,8 +101,20 @@ async function handleMessage(gw: ActiveGateway, msg: TgMessage): Promise<void> {
   }
   await prisma.telegramLink.update({ where: { id: link.linkId }, data: { lastUsedAt: new Date() } }).catch(() => undefined);
 
+  // Anything shaped like a code is handled here and never reaches the
+  // assistant (its history and the AI provider), even with nothing waiting.
+  if (looksLikeCode(text)) {
+    await handleCode(gw, link, msg.message_id, text);
+    return;
+  }
+
   if (command) {
     switch (command.name) {
+      case "cancel": {
+        const dropped = await redis().del(challengeKey(gw.teamId, link.telegramUserId));
+        await sendPlain(gw.token, chatId, dropped ? "Cancelled. Nothing was run or approved." : "Nothing is waiting for a code.");
+        return;
+      }
       case "new":
         await prisma.telegramLink.update({ where: { id: link.linkId }, data: { aiSessionId: null } });
         await sendPlain(gw.token, chatId, "Started a new conversation.");
@@ -252,11 +275,177 @@ async function handleCallback(gw: ActiveGateway, cb: TgCallback): Promise<void> 
     return;
   }
 
+  if (NEEDS_CODE.has(spent.action)) {
+    // Refusals that need no code come first: nobody types a code for nothing.
+    const refused = await precheck(link, spent.record, spent.action);
+    if (refused) {
+      await answer(refused.short);
+      await sendHtml(gw.token, link.chatId, refused.html, { replyTo: message.message_id }).catch(() => undefined);
+      return;
+    }
+    if (!(await hasTotp(link.userId))) {
+      await answer("Two-factor authentication required.");
+      await sendPlain(gw.token, link.chatId, NO_TOTP_REPLY).catch(() => undefined);
+      return;
+    }
+    await openChallenge(gw, link, spent.record, spent.action, message.message_id);
+    await answer("Send the 6-digit code from your authenticator app.");
+    return;
+  }
+
   const outcome = await act(link, spent.record, spent.action);
   await answer(outcome.short);
   await sendHtml(gw.token, link.chatId, outcome.html, { replyTo: message.message_id }).catch((err) =>
     log.warn("telegram outcome not sent", { error: err instanceof Error ? err.message : String(err) }),
   );
+}
+
+// ── Two-factor confirmation ─────────────────────────────────────────────────
+//
+// Pressing Run or Approve opens a challenge bound to that press: the spent
+// callback record (what to do, as whom, on what), stored under the member's
+// Telegram user for CHALLENGE_TTL_MS. Only the next code-shaped message from
+// that user answers it. A code is checked with verifyFreshTotp, which accepts
+// only TOTP (no recovery codes) and only a time step newer than the last one
+// the account used anywhere, so a code seen at a dashboard login, or used
+// here once, never works again. MAX_CODE_ATTEMPTS wrong codes drop the
+// challenge; attempts are also rate limited per Telegram user (fail closed).
+// The message holding the code is deleted from the chat (best effort) and
+// the code is never logged, audited or stored.
+
+const NEEDS_CODE: ReadonlySet<CallbackRecord["actions"][number]> = new Set(["run", "approve"]);
+const CHALLENGE_TTL_MS = 2 * 60_000;
+const MAX_CODE_ATTEMPTS = 3;
+const NO_TOTP_REPLY =
+  "Running or approving from Telegram needs two-factor authentication, which is not turned on for your account. Turn it on in the Zenstier dashboard (Security), or do this from the dashboard instead.";
+
+const challengeKey = (teamId: string, telegramUserId: number) => `zenstier:tg:totp:${teamId}:${telegramUserId}`;
+const attemptsKey = (teamId: string, telegramUserId: number) => `zenstier:tg:totp-attempts:${teamId}:${telegramUserId}`;
+
+interface Challenge {
+  userId: string;
+  linkId: string;
+  record: CallbackRecord;
+  action: CallbackRecord["actions"][number];
+  messageId: number;
+}
+
+/** Six digits, optionally split 3+3 as authenticator apps show them. */
+function looksLikeCode(text: string): boolean {
+  return /^\d{3}[ -]?\d{3}$/.test(text);
+}
+
+async function openChallenge(
+  gw: ActiveGateway,
+  link: LinkedMember,
+  record: CallbackRecord,
+  action: CallbackRecord["actions"][number],
+  messageId: number,
+): Promise<void> {
+  const challenge: Challenge = { userId: link.userId, linkId: link.linkId, record, action, messageId };
+  const key = challengeKey(gw.teamId, link.telegramUserId);
+  // One at a time per member: a newer press replaces an older one.
+  const replaced = await redis().set(key, JSON.stringify(challenge), "PX", CHALLENGE_TTL_MS, "GET");
+  await redis().del(attemptsKey(gw.teamId, link.telegramUserId));
+  const what = action === "run" ? "run this command" : "approve this request";
+  await sendPlain(
+    gw.token,
+    link.chatId,
+    `To ${what}, send the 6-digit code from your authenticator app within ${CHALLENGE_TTL_MS / 60_000} minutes. Send /cancel to stop.` +
+      (replaced ? " (This replaces your earlier Run or Approve, which was dropped.)" : ""),
+  );
+}
+
+async function handleCode(gw: ActiveGateway, link: LinkedMember, messageId: number, text: string): Promise<void> {
+  // Keep the code out of the chat history; harmless if it fails.
+  void callTelegram(gw.token, "deleteMessage", { chat_id: link.chatId, message_id: messageId }, { retries: 0 }).catch(() => undefined);
+
+  const key = challengeKey(gw.teamId, link.telegramUserId);
+  const raw = await redis().get(key);
+  if (!raw) {
+    await sendPlain(gw.token, link.chatId, "Nothing is waiting for a code. Press Run or Approve first.");
+    return;
+  }
+  const limited = await consumeRateLimit(`tg-totp:${gw.teamId}:${link.telegramUserId}`, 6, 15 * 60_000);
+  if (limited > 0) {
+    await redis().del(key);
+    await sendPlain(gw.token, link.chatId, "Too many codes. Try again later, or use the dashboard.");
+    return;
+  }
+  let challenge: Challenge;
+  try {
+    challenge = JSON.parse(raw) as Challenge;
+  } catch {
+    await redis().del(key);
+    return;
+  }
+  // The link was replaced (unlinked and linked again, maybe to someone else).
+  if (challenge.userId !== link.userId || challenge.linkId !== link.linkId) {
+    await redis().del(key);
+    await sendPlain(gw.token, link.chatId, "That confirmation is no longer valid. Press the button again.");
+    return;
+  }
+
+  const verdict = await verifyFreshTotp(link.userId, text.replace(/[ -]/g, ""));
+  if (verdict === "not_enrolled") {
+    await redis().del(key);
+    await sendPlain(gw.token, link.chatId, NO_TOTP_REPLY);
+    return;
+  }
+  if (verdict === "invalid") {
+    const attempts = await redis().incr(attemptsKey(gw.teamId, link.telegramUserId));
+    await redis().pexpire(attemptsKey(gw.teamId, link.telegramUserId), CHALLENGE_TTL_MS);
+    if (attempts >= MAX_CODE_ATTEMPTS) {
+      await redis().del(key);
+      await sendPlain(gw.token, link.chatId, "Wrong code too many times. Nothing was run or approved; use the dashboard.");
+      return;
+    }
+    await sendPlain(
+      gw.token,
+      link.chatId,
+      `That code is wrong or was already used. Wait for the next one and send it (${MAX_CODE_ATTEMPTS - attempts} attempt(s) left), or /cancel.`,
+    );
+    return;
+  }
+
+  // Spend the challenge exactly once, even if two codes race.
+  if (!(await redis().getdel(key))) return;
+  await redis().del(attemptsKey(gw.teamId, link.telegramUserId));
+  const outcome = await act(link, challenge.record, challenge.action);
+  await sendHtml(gw.token, link.chatId, outcome.html, { replyTo: challenge.messageId }).catch((err) =>
+    log.warn("telegram outcome not sent", { error: err instanceof Error ? err.message : String(err) }),
+  );
+}
+
+/**
+ * The refusals act() would give that need no code: wrong role, gone, or
+ * the member's own request. act() and the services check all of it again.
+ */
+async function precheck(
+  link: LinkedMember,
+  record: CallbackRecord,
+  action: CallbackRecord["actions"][number],
+): Promise<ActOutcome | null> {
+  if (action === "run") {
+    if (!link.permissions.has("command:execute")) return said("Your role cannot run commands.");
+    const proposal = await prisma.aiProposal.findFirst({
+      where: { id: record.targetId, teamId: link.teamId, userId: link.userId },
+      select: { id: true },
+    });
+    return proposal ? null : said("That proposal no longer exists.");
+  }
+  if (action === "approve") {
+    if (!link.permissions.has("command:approve")) return said("Your role cannot decide approval requests.");
+    const request = await prisma.commandApprovalRequest.findFirst({
+      where: { id: record.targetId, teamId: link.teamId },
+      select: { requesterId: true, status: true, expiresAt: true },
+    });
+    if (!request || request.status !== ApprovalStatus.PENDING || request.expiresAt.getTime() <= Date.now()) {
+      return said("Refused.", "Refused: that request is no longer pending.");
+    }
+    if (request.requesterId === link.userId) return said("Refused.", "Refused: You cannot approve your own request");
+  }
+  return null;
 }
 
 interface ActOutcome {

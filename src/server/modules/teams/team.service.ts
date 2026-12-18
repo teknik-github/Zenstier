@@ -145,6 +145,61 @@ function validatePermissions(permissions: string[]): Permission[] {
   return [...new Set(permissions)] as Permission[];
 }
 
+/** What the acting member holds, read fresh from their membership. */
+interface ActorAuthority {
+  rank: number;
+  isOwner: boolean;
+  permissions: Set<string>;
+  commandAllowlist: string[];
+}
+
+async function loadActorAuthority(actorId: string, teamId: string): Promise<ActorAuthority> {
+  const membership = await prisma.teamMember.findFirst({
+    where: { teamId, userId: actorId },
+    select: { role: { select: { name: true, rank: true, permissions: true, commandAllowlist: true } } },
+  });
+  if (!membership) throw new TeamError("You are not a member of this team");
+  return {
+    rank: membership.role.rank,
+    isOwner: membership.role.name === OWNER_ROLE,
+    permissions: new Set(membership.role.permissions),
+    commandAllowlist: membership.role.commandAllowlist,
+  };
+}
+
+/**
+ * No escalation through a role: a member may only hand out what they hold
+ * themselves, exactly as `createApiToken` refuses token permissions the
+ * creator lacks. Rank alone does not cover it, since a lower-ranked role can
+ * still carry a permission its editor was never given.
+ *
+ * `added` is what this change would newly grant; permissions a role already
+ * had (granted by someone with the authority) may stay. A member whose own
+ * role is limited by a command allowlist may not hand out command execution
+ * without the same limit, or they could escape it through the new role.
+ */
+function assertMayGrant(
+  actor: ActorAuthority,
+  added: readonly string[],
+  result: { permissions: readonly string[]; commandAllowlist: readonly string[] },
+) {
+  if (actor.isOwner) return;
+  const missing = added.filter((p) => !actor.permissions.has(p));
+  if (missing.length) {
+    throw new TeamError(`You cannot grant permissions you do not hold: ${missing.join(", ")}`);
+  }
+  if (actor.commandAllowlist.length > 0 && result.permissions.includes("command:execute")) {
+    const own = new Set(actor.commandAllowlist);
+    const narrower =
+      result.commandAllowlist.length > 0 && result.commandAllowlist.every((p) => own.has(p));
+    if (!narrower) {
+      throw new TeamError(
+        "Your role has a command allowlist, so a role that runs commands must keep an allowlist within yours",
+      );
+    }
+  }
+}
+
 export async function createRole(
   actorId: string,
   teamId: string,
@@ -153,6 +208,12 @@ export async function createRole(
   const permissions = validatePermissions(input.permissions);
   const name = input.name.trim();
   if (!name) throw new TeamError("Role name is required");
+
+  const actor = await loadActorAuthority(actorId, teamId);
+  if (input.rank >= actor.rank) {
+    throw new TeamError("You cannot create a role at or above your own rank");
+  }
+  assertMayGrant(actor, permissions, { permissions, commandAllowlist: [] });
 
   const clash = await prisma.role.findFirst({ where: { teamId, name } });
   if (clash) throw new TeamError(`A role named "${name}" already exists`);
@@ -225,6 +286,21 @@ export async function updateRole(
     const invalid = validatePatternList(input.commandAllowlist);
     if (invalid) throw new TeamError(invalid);
   }
+
+  // Read fresh rather than trusting the caller's rank alone.
+  const actor = await loadActorAuthority(actorId, teamId);
+  if (role.rank >= actor.rank) {
+    throw new TeamError("You cannot edit a role at or above your own rank");
+  }
+  const before = new Set(role.permissions);
+  assertMayGrant(
+    actor,
+    (permissions ?? []).filter((p) => !before.has(p)),
+    {
+      permissions: permissions ?? role.permissions,
+      commandAllowlist: input.commandAllowlist ?? role.commandAllowlist,
+    },
+  );
 
   const updated = await prisma.role.update({
     where: { id: roleId },
@@ -323,6 +399,8 @@ export async function changeMemberRole(
   if (member.userId === actorId) {
     throw new TeamError("You cannot change your own role");
   }
+  // Assigning a role grants everything on it.
+  assertMayGrant(await loadActorAuthority(actorId, teamId), role.permissions, role);
 
   await ensureNotLastOwner(teamId, member.id, member.role.name);
 
@@ -415,6 +493,7 @@ export async function inviteMember(
   if (role.rank >= actorRank) {
     throw new TeamError("You cannot invite someone at or above your own role");
   }
+  assertMayGrant(await loadActorAuthority(actorId, teamId), role.permissions, role);
 
   const existingUser = await prisma.user.findUnique({
     where: { email: normalised },
@@ -495,7 +574,12 @@ export async function revokeInvite(
   });
 }
 
-export async function acceptInvite(userId: string, token: string) {
+/**
+ * A pending invite named by its link secret, or a reason it cannot be used.
+ * Holding the link is what authorises joining (and, with sign-up closed,
+ * registering): the address alone is not enough, since anyone may know it.
+ */
+export async function findUsableInvite(token: string) {
   const invite = await prisma.teamInvite.findUnique({
     where: { tokenHash: hashInviteToken(token) },
     include: { team: true, role: true },
@@ -504,6 +588,18 @@ export async function acceptInvite(userId: string, token: string) {
   if (invite.revokedAt) throw new TeamError("Invite has been revoked");
   if (invite.acceptedAt) throw new TeamError("Invite has already been used");
   if (invite.expiresAt < new Date()) throw new TeamError("Invite has expired");
+  return invite;
+}
+
+/**
+ * Joins the team an invite names. Requires the invite link's secret AND an
+ * account with the invited address, and is single-use: the invite is claimed
+ * with a conditional update, so two accounts (or two tabs) cannot both use
+ * it. The membership records who invited the member, which the approval
+ * rules read.
+ */
+export async function acceptInvite(userId: string, token: string) {
+  const invite = await findUsableInvite(token);
 
   const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
   if (user.email.toLowerCase() !== invite.email) {
@@ -512,31 +608,43 @@ export async function acceptInvite(userId: string, token: string) {
     );
   }
 
-  await prisma.$transaction([
-    prisma.teamMember.upsert({
+  const now = new Date();
+  await prisma.$transaction(async (tx) => {
+    const claimed = await tx.teamInvite.updateMany({
+      where: {
+        id: invite.id,
+        tokenHash: invite.tokenHash,
+        acceptedAt: null,
+        revokedAt: null,
+        expiresAt: { gt: now },
+      },
+      data: { acceptedAt: now, acceptedById: userId },
+    });
+    if (claimed.count !== 1) throw new TeamError("Invite has already been used");
+
+    // The inviter is never recorded on themselves (they cannot invite an
+    // address they already hold, but a stale invite could name them).
+    const invitedById = invite.invitedById !== userId ? invite.invitedById : null;
+    await tx.teamMember.upsert({
       where: { teamId_userId: { teamId: invite.teamId, userId } },
-      create: { teamId: invite.teamId, userId, roleId: invite.roleId },
-      update: { roleId: invite.roleId },
-    }),
-    prisma.teamInvite.update({
-      where: { id: invite.id },
-      data: { acceptedAt: new Date() },
-    }),
-    prisma.user.update({
+      create: { teamId: invite.teamId, userId, roleId: invite.roleId, invitedById },
+      update: { roleId: invite.roleId, invitedById },
+    });
+    await tx.user.update({
       where: { id: userId },
       data: { activeTeamId: invite.teamId },
-    }),
-    prisma.auditLog.create({
+    });
+    await tx.auditLog.create({
       data: {
         userId,
         teamId: invite.teamId,
         action: AuditAction.TEAM_MEMBER_JOINED,
         targetType: "member",
         targetId: userId,
-        metadata: { role: invite.role.name },
+        metadata: { role: invite.role.name, inviteId: invite.id, invitedBy: invite.invitedById },
       },
-    }),
-  ]);
+    });
+  });
 
   return invite.team;
 }

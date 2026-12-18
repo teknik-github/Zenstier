@@ -204,6 +204,9 @@ enum AuditAction {
   HOST_ACCESS_SUDO_REVOKED
   HOST_ACCESS_USER_ADDED
   HOST_ACCESS_USER_REMOVED
+  /// A run found the schedule no longer allowed (creator's permissions,
+  /// allowlist, missing approval, targets grown) and paused it.
+  SCHEDULE_PAUSED
 }
 
 /// Where a device's broker credential rotation stands. See
@@ -280,6 +283,9 @@ enum ApprovalKind {
   AGENT_UPDATE
   /// A change that weakens the approval policy itself.
   POLICY_CHANGE
+  /// Activating (creating or resuming) a schedule whose runs the policy
+  /// would hold. Scheduled runs are not held one by one, so the schedule is.
+  SCHEDULE
 }
 
 enum TransferDirection {
@@ -314,6 +320,9 @@ model User {
   totpEnabled     Boolean   @default(false) @map("totp_enabled")
   /// Bcrypt hashes of single-use recovery codes.
   totpBackupCodes String[]  @default([]) @map("totp_backup_codes")
+  /// The RFC 6238 time step of the last accepted code. Only a strictly newer
+  /// step is accepted (conditional update), so a code works once.
+  totpLastStep    Int?      @map("totp_last_step")
   emailVerified   DateTime? @map("email_verified")
   image           String?
   createdAt       DateTime  @default(now()) @map("created_at")
@@ -333,7 +342,9 @@ model User {
   commands     Command[]
   batches      CommandBatch[]
   auditLogs    AuditLog[]
-  memberships  TeamMember[]
+  memberships  TeamMember[]      @relation("MemberUser")
+  /// Memberships this user brought in by invite (see TeamMember.invitedById).
+  invitedMembers TeamMember[]    @relation("MemberInvitedBy")
   sentInvites  TeamInvite[]      @relation("InvitedBy")
   activeTeam   Team?             @relation("ActiveTeam", fields: [activeTeamId], references: [id], onDelete: SetNull)
   schedules    Schedule[]
@@ -535,10 +546,15 @@ model TeamMember {
   userId   String   @map("user_id")
   roleId   String   @map("role_id")
   joinedAt DateTime @default(now()) @map("joined_at")
+  /// Who invited this member (null for a team's creator and for members
+  /// added outside the invite flow). Nobody may approve a request made by
+  /// the member who invited them; see approvals/approval.service.ts.
+  invitedById String? @map("invited_by_id")
 
-  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-  role Role @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  team      Team  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user      User  @relation("MemberUser", fields: [userId], references: [id], onDelete: Cascade)
+  role      Role  @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  invitedBy User? @relation("MemberInvitedBy", fields: [invitedById], references: [id], onDelete: SetNull)
 
   @@unique([teamId, userId])
   @@index([userId])
@@ -557,6 +573,9 @@ model TeamInvite {
   invitedById String    @map("invited_by_id")
   expiresAt   DateTime  @map("expires_at")
   acceptedAt  DateTime? @map("accepted_at")
+  /// The account that used the invite link (registered with it, or signed
+  /// in and accepted it).
+  acceptedById String?  @map("accepted_by_id")
   revokedAt   DateTime? @map("revoked_at")
   createdAt   DateTime  @default(now()) @map("created_at")
 
@@ -1153,6 +1172,19 @@ model Schedule {
   lastStatus String?   @map("last_status")
   nextRunAt  DateTime? @map("next_run_at")
   runCount   Int       @default(0) @map("run_count")
+
+  /// Why it is paused, when the server paused it (a run found it no longer
+  /// allowed, the policy tightened, or it is waiting for approval).
+  pausedReason      String?   @map("paused_reason")
+  /// The SCHEDULE approval request it is waiting on, while PAUSED.
+  pendingApprovalId String?   @map("pending_approval_id")
+  /// The approval its current activation rests on, when the policy holds its
+  /// runs. Cleared on any activation that needed none. A run whose targets
+  /// outgrew `approvedTargetCount` pauses for re-approval instead.
+  approvedRequestId   String?   @map("approved_request_id")
+  approvedById        String?   @map("approved_by_id")
+  approvedAt          DateTime? @map("approved_at")
+  approvedTargetCount Int?      @map("approved_target_count")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")

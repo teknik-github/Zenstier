@@ -1,6 +1,12 @@
 "use client";
 
 import { useActionState, useEffect, useState, useTransition } from "react";
+import Link from "next/link";
+import {
+  ApprovalHeldNotice,
+  approvalHref,
+  type HeldRequest,
+} from "@/components/approvals/approval-held-notice";
 import { useFormStatus } from "react-dom";
 import { ClockIcon, PauseIcon, PlayIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -46,6 +52,10 @@ export interface PatchScheduleRow {
   lastRunAt: string | null;
   lastStatus: string | null;
   maintenanceOnly?: boolean;
+  /** Why the server paused it, if it did. */
+  pausedReason?: string | null;
+  /** The approval request it is waiting on, if any. */
+  waitingApprovalId?: string | null;
 }
 
 const NO_GROUP = "__none__";
@@ -94,6 +104,7 @@ export function PatchSchedules({
   const [group, setGroup] = useState(NO_GROUP);
   const [selected, setSelected] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [held, setHeld] = useState<HeldRequest | null>(null);
   const [pending, startTransition] = useTransition();
 
   useEffect(() => {
@@ -112,6 +123,7 @@ export function PatchSchedules({
     startTransition(async () => {
       const result = await fn();
       setError(result.error ?? null);
+      setHeld(result.approval ?? null);
     });
 
   const groupLabels: Record<string, string> = {
@@ -234,6 +246,14 @@ export function PatchSchedules({
           </label>
 
           {state.error && <p className="text-sm text-destructive">{state.error}</p>}
+          {state.approval && (
+            <ApprovalHeldNotice
+              key={state.approval.requestId}
+              held={state.approval}
+              what="Starting this patch schedule"
+              approved={<p className="text-emerald-600">Approved. The schedule is active.</p>}
+            />
+          )}
           <SaveButton />
         </form>
 
@@ -241,6 +261,13 @@ export function PatchSchedules({
           <p role="alert" className="text-sm text-destructive">
             {error}
           </p>
+        )}
+        {held && (
+          <ApprovalHeldNotice
+            held={held}
+            what="Resuming this patch schedule"
+            approved={<p className="text-emerald-600">Approved. The schedule is active again.</p>}
+          />
         )}
 
         {schedules.length === 0 ? (
@@ -252,8 +279,8 @@ export function PatchSchedules({
                 <div className="flex flex-wrap items-center gap-2">
                   <ClockIcon className="size-4 shrink-0 text-muted-foreground" />
                   <span className="font-medium">{s.name}</span>
-                  <Badge variant={s.active ? "default" : "secondary"}>
-                    {s.active ? "active" : "paused"}
+                  <Badge variant={s.active ? "default" : s.waitingApprovalId ? "outline" : "secondary"}>
+                    {s.active ? "active" : s.waitingApprovalId ? "waiting for approval" : "paused"}
                   </Badge>
                   <Badge variant="outline">{SCOPES[s.scope]}</Badge>
                   <code className="text-xs text-muted-foreground">{s.cron}</code>
@@ -264,10 +291,10 @@ export function PatchSchedules({
                       size="sm"
                       variant="outline"
                       disabled={pending}
-                      onClick={() => run(() => togglePatchScheduleAction(s.id, !s.active))}
+                      onClick={() => run(() => togglePatchScheduleAction(s.id, !s.active && !s.waitingApprovalId))}
                     >
-                      {s.active ? <PauseIcon /> : <PlayIcon />}
-                      {s.active ? "Pause" : "Resume"}
+                      {s.active || s.waitingApprovalId ? <PauseIcon /> : <PlayIcon />}
+                      {s.active ? "Pause" : s.waitingApprovalId ? "Withdraw" : "Resume"}
                     </Button>
                     <AlertDialog>
                       <AlertDialogTrigger
@@ -303,6 +330,19 @@ export function PatchSchedules({
                   {s.lastRunAt ? ` · last ${utc(s.lastRunAt)}` : ""}
                   {s.lastStatus ? ` · ${s.lastStatus}` : ""}
                 </p>
+                {!s.active && s.pausedReason && (
+                  <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+                    {s.pausedReason}
+                    {s.waitingApprovalId && (
+                      <>
+                        {" "}
+                        <Link href={approvalHref(s.waitingApprovalId)} className="underline underline-offset-2">
+                          View the request
+                        </Link>
+                      </>
+                    )}
+                  </p>
+                )}
               </div>
             ))}
           </div>

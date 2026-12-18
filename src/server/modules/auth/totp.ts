@@ -84,10 +84,36 @@ export function currentCounter(at: Date = new Date()): number {
 }
 
 /**
- * Verifies a submitted code.
+ * The time step a submitted code belongs to, within `window` steps of now, or
+ * null when it matches none.
  *
  * Comparison is constant-time: a timing oracle on a six-digit code is a real
- * shortcut for an attacker who can make many attempts.
+ * shortcut for an attacker who can make many attempts. Every step in the
+ * window is compared, so the position of a match is not timed either.
+ */
+export function matchStep(
+  secret: string,
+  submitted: string,
+  window: number = DEFAULT_WINDOW,
+  at: Date = new Date(),
+): number | null {
+  const cleaned = submitted.replace(/\s/g, "");
+  if (!/^\d{6}$/.test(cleaned)) return null;
+
+  const counter = currentCounter(at);
+  const b = Buffer.from(cleaned);
+  let found: number | null = null;
+  for (let drift = -window; drift <= window; drift++) {
+    const a = Buffer.from(generateCode(secret, counter + drift));
+    if (a.length === b.length && timingSafeEqual(a, b) && found === null) found = counter + drift;
+  }
+  return found;
+}
+
+/**
+ * Verifies a submitted code, without replay protection. Callers that accept a
+ * code as proof (login, Telegram) go through the service, which also refuses
+ * a step at or before the last one accepted (see `isFreshStep`).
  */
 export function verifyCode(
   secret: string,
@@ -95,17 +121,17 @@ export function verifyCode(
   window: number = DEFAULT_WINDOW,
   at: Date = new Date(),
 ): boolean {
-  const cleaned = submitted.replace(/\s/g, "");
-  if (!/^\d{6}$/.test(cleaned)) return false;
+  return matchStep(secret, submitted, window, at) !== null;
+}
 
-  const counter = currentCounter(at);
-  for (let drift = -window; drift <= window; drift++) {
-    const expected = generateCode(secret, counter + drift);
-    const a = Buffer.from(expected);
-    const b = Buffer.from(cleaned);
-    if (a.length === b.length && timingSafeEqual(a, b)) return true;
-  }
-  return false;
+/**
+ * A code is accepted once: its step must be strictly newer than the last one
+ * accepted for the account. This also refuses an older neighbouring code once
+ * a newer one was used. The service enforces the same rule with a
+ * conditional update, so two parallel requests cannot both pass.
+ */
+export function isFreshStep(step: number, lastStep: number | null): boolean {
+  return lastStep === null || step > lastStep;
 }
 
 /** The otpauth:// URI an authenticator app scans. */

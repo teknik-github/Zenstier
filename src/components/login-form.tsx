@@ -34,6 +34,7 @@ function SubmitButton({ label }: { label: string }) {
 export function LoginForm({
   mode = "login",
   notice,
+  invite,
   sso,
   ssoError,
   className,
@@ -41,6 +42,8 @@ export function LoginForm({
 }: {
   mode?: "login" | "register"
   notice?: string
+  /** Registering from an invite link: its secret and the invited address. */
+  invite?: { token: string; email: string }
   /** Present when an OIDC provider is configured. */
   sso?: { name: string }
   /** Why the last SSO attempt was refused, from /login?error=… */
@@ -74,6 +77,9 @@ export function LoginForm({
                 </p>
               )}
 
+              {isRegister && invite && (
+                <input type="hidden" name="invite" value={invite.token} />
+              )}
               {isRegister && (
                 <Field>
                   <FieldLabel htmlFor="name">Name</FieldLabel>
@@ -96,6 +102,9 @@ export function LoginForm({
                   placeholder="m@example.com"
                   autoComplete="email"
                   required
+                  {...(isRegister && invite
+                    ? { defaultValue: invite.email, readOnly: true }
+                    : {})}
                 />
               </Field>
               <Field>

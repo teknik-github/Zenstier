@@ -80,7 +80,9 @@ export function TelegramGatewaySettings({
           dashboard needs no public address. Commands the assistant proposes
           arrive with a Run button that sends them as the member, through
           their role and the approval policy; approvers can opt in to approve
-          or reject requests from Telegram.
+          or reject requests from Telegram. Run and Approve ask for a fresh
+          code from the member&apos;s authenticator app, so members without
+          two-factor authentication can chat but not act.
         </p>
 
         {ipRestricted && (

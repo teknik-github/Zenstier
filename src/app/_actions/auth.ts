@@ -7,6 +7,7 @@ import { registerSchema } from "@/server/modules/auth/auth.schema";
 import {
   registerUser,
   EmailAlreadyRegisteredError,
+  InviteMismatchError,
   RegistrationClosedError,
 } from "@/server/modules/auth/auth.service";
 
@@ -61,10 +62,15 @@ export async function registerAction(
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
   }
 
+  // The invite link's secret, carried from /register?invite=… in a hidden
+  // field. With sign-up closed it is the only way to register.
+  const invite = formData.get("invite");
+  const inviteToken = typeof invite === "string" && invite.length <= 200 ? invite : null;
+
   try {
-    await registerUser(parsed.data);
+    await registerUser(parsed.data, { inviteToken });
   } catch (err) {
-    if (err instanceof RegistrationClosedError) {
+    if (err instanceof RegistrationClosedError || err instanceof InviteMismatchError) {
       return { error: err.message };
     }
     if (err instanceof EmailAlreadyRegisteredError) {

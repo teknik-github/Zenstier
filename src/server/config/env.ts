@@ -120,6 +120,15 @@ const envSchema = z.object({
     .transform((v) => v === "true"),
 
   /**
+   * A member who joined by invite cannot approve requests for this many
+   * hours after joining (0 turns it off). An insider who invites an address
+   * they control gets no instant second pair of eyes, and the join is in the
+   * audit log for that long before it can matter. Server-wide on purpose: a
+   * team admin, the person this guards against, cannot lower it.
+   */
+  APPROVAL_NEW_MEMBER_COOLDOWN_HOURS: z.coerce.number().int().min(0).max(720).default(24),
+
+  /**
    * Metric retention. Raw samples arrive every 30s per device, so without
    * pruning the table grows without bound — roughly 92M rows a year at 100
    * devices. Raw data is rolled up hourly, then deleted.

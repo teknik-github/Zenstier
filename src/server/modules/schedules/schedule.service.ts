@@ -45,8 +45,8 @@ export function describeCron(cron: string): string {
   }
 }
 
-export function listSchedules(teamId: string) {
-  return prisma.schedule.findMany({
+export async function listSchedules(teamId: string) {
+  const rows = await prisma.schedule.findMany({
     where: { teamId },
     orderBy: [{ status: "asc" }, { name: "asc" }],
     include: {
@@ -54,6 +54,12 @@ export function listSchedules(teamId: string) {
       user: { select: { name: true, email: true } },
     },
   });
+  const approverIds = [...new Set(rows.flatMap((r) => (r.approvedById ? [r.approvedById] : [])))];
+  const approvers = approverIds.length
+    ? await prisma.user.findMany({ where: { id: { in: approverIds } }, select: { id: true, name: true, email: true } })
+    : [];
+  const byId = new Map(approvers.map((u) => [u.id, u]));
+  return rows.map((r) => ({ ...r, approvedBy: r.approvedById ? (byId.get(r.approvedById) ?? null) : null }));
 }
 
 export interface ScheduleInput {
@@ -99,9 +105,11 @@ export async function createSchedule(
   if (!command) throw new ScheduleError("Command is required");
 
   // Fail on a bad expression now, rather than silently never running.
-  const next = nextRun(input.cron);
+  nextRun(input.cron);
   await validateTargets(teamId, input);
 
+  // Created paused: it only turns on through activation, which holds it for
+  // approval when the policy would hold its runs.
   const schedule = await prisma.schedule.create({
     data: {
       teamId,
@@ -114,7 +122,8 @@ export async function createSchedule(
       timeoutMs: input.timeoutMs ?? 60_000,
       patchScope: input.patchScope ?? null,
       maintenanceOnly: input.maintenanceOnly ?? false,
-      nextRunAt: next,
+      status: ScheduleStatus.PAUSED,
+      nextRunAt: null,
     },
   });
 
@@ -129,29 +138,54 @@ export async function createSchedule(
     },
   });
   log.info("schedule created", { id: schedule.id, cron: input.cron });
-  return schedule;
+
+  const { requestScheduleActivation } = await import(
+    "@/server/modules/approvals/approval.service"
+  );
+  const activation = await requestScheduleActivation(userId, teamId, schedule.id, "create");
+  const current = await prisma.schedule.findUniqueOrThrow({ where: { id: schedule.id } });
+  return {
+    ...current,
+    /** Set when the policy holds its runs: it stays paused until approved. */
+    approval: activation.status === "pending" ? activation.approval : null,
+  };
 }
 
+/**
+ * Pauses or resumes a schedule. Resuming is activation: when the policy
+ * would hold its runs it stays paused and the returned approval names the
+ * request another member must approve.
+ */
 export async function setScheduleStatus(
   userId: string,
   teamId: string,
   scheduleId: string,
   status: ScheduleStatus,
-) {
+): Promise<{ approval: HeldForApprovalView | null }> {
   const schedule = await prisma.schedule.findFirst({
     where: { id: scheduleId, teamId },
   });
   if (!schedule) throw new ScheduleError("Schedule not found");
 
-  const updated = await prisma.schedule.update({
-    where: { id: scheduleId },
-    data: {
-      status,
-      // Resuming from a pause must not fire immediately for every missed slot.
-      nextRunAt:
-        status === ScheduleStatus.ACTIVE ? nextRun(schedule.cron) : null,
-    },
-  });
+  let approval: HeldForApprovalView | null = null;
+  if (status === ScheduleStatus.ACTIVE) {
+    const { requestScheduleActivation } = await import(
+      "@/server/modules/approvals/approval.service"
+    );
+    const activation = await requestScheduleActivation(userId, teamId, scheduleId, "resume");
+    approval = activation.status === "pending" ? activation.approval : null;
+  } else {
+    // A manual pause also abandons a wait for approval: approving a schedule
+    // someone paused would silently turn it back on.
+    await prisma.schedule.update({
+      where: { id: scheduleId },
+      data: { status: ScheduleStatus.PAUSED, nextRunAt: null, pausedReason: null, pendingApprovalId: null },
+    });
+    if (schedule.pendingApprovalId) {
+      const { withdrawScheduleRequest } = await import("@/server/modules/approvals/approval.service");
+      await withdrawScheduleRequest(userId, teamId, schedule.pendingApprovalId);
+    }
+  }
 
   await prisma.auditLog.create({
     data: {
@@ -160,10 +194,21 @@ export async function setScheduleStatus(
       action: AuditAction.SCHEDULE_UPDATED,
       targetType: "schedule",
       targetId: scheduleId,
-      metadata: { name: schedule.name, status },
+      metadata: {
+        name: schedule.name,
+        status: approval ? "PENDING_APPROVAL" : status,
+        ...(approval ? { approvalRequestId: approval.requestId } : {}),
+      },
     },
   });
-  return updated;
+  return { approval };
+}
+
+/** A held activation, as returned to the dashboard. */
+export interface HeldForApprovalView {
+  requestId: string;
+  expiresAt: string;
+  reasons: string[];
 }
 
 export async function deleteSchedule(
@@ -177,6 +222,10 @@ export async function deleteSchedule(
   if (!schedule) throw new ScheduleError("Schedule not found");
 
   await prisma.schedule.delete({ where: { id: scheduleId } });
+  if (schedule.pendingApprovalId) {
+    const { withdrawScheduleRequest } = await import("@/server/modules/approvals/approval.service");
+    await withdrawScheduleRequest(userId, teamId, schedule.pendingApprovalId);
+  }
   await prisma.auditLog.create({
     data: {
       userId,
@@ -190,6 +239,51 @@ export async function deleteSchedule(
 }
 
 /**
+ * Pauses a schedule a run found no longer allowed: recorded on the schedule
+ * (shown on the page), audited as SCHEDULE_PAUSED, and sent to the team's
+ * alert channels. Resuming goes through activation again.
+ */
+async function pauseSchedule(
+  schedule: { id: string; teamId: string; userId: string; name: string; command: string },
+  problem: string,
+  now: Date,
+) {
+  const reason = `Paused before a run: ${problem}`.slice(0, 300);
+  const { count } = await prisma.schedule.updateMany({
+    where: { id: schedule.id, status: ScheduleStatus.ACTIVE },
+    data: {
+      status: ScheduleStatus.PAUSED,
+      nextRunAt: null,
+      pausedReason: reason,
+      lastRunAt: now,
+      lastStatus: `paused: ${problem}`.slice(0, 200),
+    },
+  });
+  if (count !== 1) return;
+  await prisma.auditLog.create({
+    data: {
+      // Attributed to nobody: the server paused it. The creator is in metadata.
+      userId: null,
+      teamId: schedule.teamId,
+      action: AuditAction.SCHEDULE_PAUSED,
+      targetType: "schedule",
+      targetId: schedule.id,
+      metadata: { name: schedule.name, command: schedule.command, reason: problem, createdBy: schedule.userId },
+    },
+  });
+  log.warn("schedule paused", { id: schedule.id, reason: problem });
+  try {
+    const { sendTeamNotification } = await import("@/server/modules/alerts/alert.service");
+    await sendTeamNotification(schedule.teamId, {
+      text: `Zenstier: schedule "${schedule.name}" was paused instead of running: ${problem}.`,
+      structured: { type: "schedule.paused", scheduleId: schedule.id, name: schedule.name, reason: problem },
+    });
+  } catch (err) {
+    log.warn("schedule pause notification failed", { id: schedule.id, error: String(err) });
+  }
+}
+
+/**
  * Claims and runs every schedule that is due.
  *
  * `nextRunAt` is advanced inside a conditional update, so two workers racing
@@ -199,6 +293,9 @@ export async function deleteSchedule(
  * A missed window is not replayed. If the worker was down for six hours, a
  * five-minute job runs once on recovery rather than seventy-two times — which
  * for a command that restarts services is the only safe reading.
+ *
+ * Before each run the creator and the approval are re-checked
+ * (`scheduleRunProblem`); a schedule that fails is paused, not run.
  *
  * A `maintenanceOnly` schedule runs only on the targets that are inside a
  * maintenance window at the due time; the others are left out of that run.
@@ -217,12 +314,23 @@ export async function runDueSchedules(now: Date = new Date()): Promise<number> {
   let dispatched = 0;
   const maintenance = new MaintenanceLookup(now);
 
+  const { scheduleRunProblem } = await import("@/server/modules/approvals/approval.service");
+
   for (const schedule of due) {
     const claimed = await prisma.schedule.updateMany({
       where: { id: schedule.id, nextRunAt: schedule.nextRunAt },
       data: { nextRunAt: nextRun(schedule.cron, now) },
     });
     if (claimed.count === 0) continue; // another worker took it
+
+    // Runs execute as the creator, unattended: re-check that they still may,
+    // and that the approval (if the policy needs one) still covers the
+    // current targets. Pausing rather than skipping makes someone look.
+    const problem = await scheduleRunProblem(schedule);
+    if (problem) {
+      await pauseSchedule(schedule, problem, now);
+      continue;
+    }
 
     let inWindow: string[] | null = null;
     let outsideWindow = 0;

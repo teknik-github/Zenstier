@@ -31,6 +31,13 @@ import {
   revokeAllSessions,
 } from "../src/server/modules/access/sessions.service";
 import { attemptPasswordLogin } from "../src/server/modules/auth/login.service";
+import {
+  beginTotpSetup,
+  confirmTotpSetup,
+  verifyFreshTotp,
+  verifySecondFactor,
+} from "../src/server/modules/auth/totp.service";
+import { currentCounter, generateCode } from "../src/server/modules/auth/totp";
 import { createApiToken } from "../src/server/modules/api/api-token.service";
 import { ApiError, authenticateApi } from "../src/server/modules/api/api-auth";
 import {
@@ -426,6 +433,63 @@ async function main() {
       })) === 1,
     );
 
+    // ── Two-factor codes work once ──────────────────────────────────────
+    console.log("\nTwo-factor codes work once");
+    {
+      const setup = await beginTotpSetup(owner.id, owner.email);
+      const step = currentCounter();
+      const recovery = await confirmTotpSetup(owner.id, generateCode(setup.secret, step - 1));
+      const login = (totp: string, n: number) =>
+        attemptPasswordLogin({ email: owner.email, password, totp }, fromIp(`198.19.${n}.${(suffix % 200) + 1}`));
+
+      const confirmed = await login(generateCode(setup.secret, step - 1), 1);
+      expect("the code that confirmed setup cannot then sign in", !confirmed.ok);
+
+      const code = generateCode(setup.secret, step);
+      expect("a fresh code signs in", (await login(code, 2)).ok);
+      expect("the same code a second time is refused", !(await login(code, 3)).ok);
+      expect(
+        "an older neighbouring code is refused once a newer one was used",
+        !(await verifySecondFactor(owner.id, generateCode(setup.secret, step - 1))),
+      );
+
+      const next = generateCode(setup.secret, step + 1);
+      const parallel = await Promise.all(
+        Array.from({ length: 6 }, () => verifySecondFactor(owner.id, next)),
+      );
+      expect(
+        `the same code sent 6 times in parallel passes once (${parallel.filter(Boolean).length})`,
+        parallel.filter(Boolean).length === 1,
+      );
+      expect(
+        "the Telegram step-up check shares the spent step",
+        (await verifyFreshTotp(owner.id, next)) === "invalid",
+      );
+      expect(
+        "the step-up check refuses accounts without 2FA",
+        (await verifyFreshTotp(member.id, "123456")) === "not_enrolled",
+      );
+
+      const rc = recovery[0]!;
+      const twice = await Promise.all([verifySecondFactor(owner.id, rc), verifySecondFactor(owner.id, rc)]);
+      expect(
+        `a recovery code used twice at once works once (${twice.filter(Boolean).length})`,
+        twice.filter(Boolean).length === 1,
+      );
+      expect("and not again later", !(await verifySecondFactor(owner.id, rc)));
+      const both = await Promise.all([verifySecondFactor(owner.id, recovery[1]!), verifySecondFactor(owner.id, recovery[2]!)]);
+      const left = (await prisma.user.findUniqueOrThrow({ where: { id: owner.id } })).totpBackupCodes.length;
+      expect(
+        `two different recovery codes at once both work and both are spent (${left} left)`,
+        both.every(Boolean) && left === recovery.length - 3,
+      );
+      expect(
+        "recovery codes are not accepted by the step-up check",
+        (await verifyFreshTotp(owner.id, recovery[3]!)) === "invalid",
+      );
+      await redis().del(`zenstier:lock:login:${owner.email}`, `zenstier:rl:login:acct:${owner.email}`);
+    }
+
     // ── Sessions ────────────────────────────────────────────────────────
     console.log("\nSessions");
     const before = await currentSessionVersion(member.id);
@@ -451,7 +515,7 @@ async function main() {
   } finally {
     env.TRUSTED_PROXIES = originalProxies;
     env.BLOCKED_IPS = originalBlocked;
-    const emails = [member.email, `access-nobody-${suffix}@test.local`];
+    const emails = [member.email, owner.email, `access-nobody-${suffix}@test.local`];
     await redis().del(
       ...emails.flatMap((e) => [`zenstier:lock:login:${e}`, `zenstier:rl:login:acct:${e}`]),
     );

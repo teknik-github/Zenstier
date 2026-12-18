@@ -7,8 +7,14 @@
  */
 import "dotenv/config";
 import { prisma } from "../src/server/infrastructure/db/prisma";
+import { env } from "../src/server/config/env";
 import { hashPassword } from "../src/server/modules/auth/password";
 import {
+  mayRegisterVerifiedEmail,
+  registerUser,
+} from "../src/server/modules/auth/auth.service";
+import {
+  acceptInvite,
   createRole,
   createTeam,
   changeMemberRole,
@@ -143,6 +149,175 @@ async function main() {
     inviteMember(admin.id, ADMIN_RANK, team.id, `ops-${suffix}@test.local`, viewer.id),
   );
 
+  console.log("\nNo granting what you do not hold:");
+
+  // Admin holds everything except team:manage_settings.
+  await mustReject("Admin creates a role carrying team:manage_settings", () =>
+    createRole(admin.id, team.id, {
+      name: `Settings ${suffix}`,
+      permissions: ["device:read", "team:manage_settings"],
+      rank: 20,
+    }),
+  );
+  await mustReject("Admin adds team:manage_settings to a junior role", () =>
+    updateRole(admin.id, ADMIN_RANK, team.id, operator.id, {
+      permissions: ["device:read", "team:manage_settings"],
+    }),
+  );
+  await mustReject("a role at or above own rank, called on the service directly", () =>
+    createRole(admin.id, team.id, { name: `High ${suffix}`, permissions: ["device:read"], rank: 90 }),
+  );
+  await mustAllow("the Owner may grant team:manage_settings", () =>
+    createRole(owner.id, team.id, {
+      name: `Settings ${suffix}`,
+      permissions: ["device:read", "team:manage_settings"],
+      rank: 60,
+    }),
+  );
+  const settingsRole = await prisma.role.findFirstOrThrow({ where: { teamId: team.id, name: `Settings ${suffix}` } });
+  await mustAllow("Admin may edit a role that already has a permission Admin lacks, without adding any", () =>
+    updateRole(admin.id, ADMIN_RANK, team.id, settingsRole.id, {
+      permissions: ["device:read", "command:read", "team:manage_settings"],
+    }),
+  );
+  await mustReject("Admin may not assign that role to a member", async () => {
+    const u = await prisma.user.create({
+      data: { email: `rbac-target-${suffix}@test.local`, passwordHash: await hashPassword("not-a-real-password") },
+    });
+    const m = await prisma.teamMember.create({ data: { teamId: team.id, userId: u.id, roleId: viewer.id } });
+    return changeMemberRole(admin.id, ADMIN_RANK, team.id, m.id, settingsRole.id);
+  });
+  await mustReject("nor invite someone into it", () =>
+    inviteMember(admin.id, ADMIN_RANK, team.id, `settings-${suffix}@test.local`, settingsRole.id),
+  );
+
+  // A role that manages roles and members but cannot run anything.
+  const manager = await prisma.user.create({
+    data: { email: `rbac-manager-${suffix}@test.local`, passwordHash: await hashPassword("not-a-real-password") },
+  });
+  const managerRole = await prisma.role.create({
+    data: {
+      teamId: team.id,
+      name: `Manager ${suffix}`,
+      permissions: ["team:read", "team:manage_roles", "team:manage_members"],
+      rank: 60,
+    },
+  });
+  const readOnly = await prisma.role.create({
+    data: { teamId: team.id, name: `Reader ${suffix}`, permissions: ["team:read"], rank: 5 },
+  });
+  await prisma.teamMember.create({ data: { teamId: team.id, userId: manager.id, roleId: managerRole.id } });
+  await mustReject("a manager without command:execute creates a role that runs commands", () =>
+    createRole(manager.id, team.id, { name: `Runner ${suffix}`, permissions: ["command:execute"], rank: 20 }),
+  );
+  await mustReject("a manager without command:execute promotes a member to Operator", async () => {
+    const u = await prisma.user.create({
+      data: { email: `rbac-promote-${suffix}@test.local`, passwordHash: await hashPassword("not-a-real-password") },
+    });
+    const m = await prisma.teamMember.create({ data: { teamId: team.id, userId: u.id, roleId: readOnly.id } });
+    return changeMemberRole(manager.id, 60, team.id, m.id, operator.id);
+  });
+  await mustReject("a manager without command:execute invites an Operator", () =>
+    inviteMember(manager.id, 60, team.id, `op-${suffix}@test.local`, operator.id),
+  );
+  await mustAllow("a manager may invite into a role within their own permissions", () =>
+    inviteMember(manager.id, 60, team.id, `reader-${suffix}@test.local`, readOnly.id),
+  );
+
+  // A member limited by a command allowlist cannot mint an unlimited role.
+  const limited = await prisma.user.create({
+    data: { email: `rbac-limited-${suffix}@test.local`, passwordHash: await hashPassword("not-a-real-password") },
+  });
+  const limitedRole = await prisma.role.create({
+    data: {
+      teamId: team.id,
+      name: `Limited ${suffix}`,
+      permissions: ["team:read", "team:manage_roles", "command:execute", "device:read"],
+      commandAllowlist: ["uptime", "systemctl status *"],
+      rank: 55,
+    },
+  });
+  await prisma.teamMember.create({ data: { teamId: team.id, userId: limited.id, roleId: limitedRole.id } });
+  await mustReject("an allowlisted member creates a role that runs commands without an allowlist", () =>
+    createRole(limited.id, team.id, { name: `Free ${suffix}`, permissions: ["command:execute"], rank: 20 }),
+  );
+  const juniorRunner = await prisma.role.create({
+    data: { teamId: team.id, name: `Junior ${suffix}`, permissions: ["command:execute"], commandAllowlist: ["uptime"], rank: 15 },
+  });
+  await mustReject("an allowlisted member clears a junior role's allowlist", () =>
+    updateRole(limited.id, 55, team.id, juniorRunner.id, { commandAllowlist: [] }),
+  );
+  await mustReject("an allowlisted member widens a junior role's allowlist beyond their own", () =>
+    updateRole(limited.id, 55, team.id, juniorRunner.id, { commandAllowlist: ["*"] }),
+  );
+  await mustAllow("an allowlisted member may set a junior allowlist within their own", () =>
+    updateRole(limited.id, 55, team.id, juniorRunner.id, { commandAllowlist: ["uptime", "systemctl status *"] }),
+  );
+
+  console.log("\nRegistering from an invite needs the invite link:");
+  {
+    const originalOpen = env.ALLOW_PUBLIC_REGISTRATION;
+    env.ALLOW_PUBLIC_REGISTRATION = false;
+    const invitedEmail = `rbac-invitee-${suffix}@test.local`;
+    const { token } = await inviteMember(owner.id, ownerRole.rank, team.id, invitedEmail, viewer.id);
+    const createdUsers: string[] = [];
+    try {
+      await mustReject("knowing the invited address is not enough to register", () =>
+        registerUser({ name: "Impostor", email: invitedEmail, password: "long-enough-password" }),
+      );
+      await mustReject("a made-up invite token is refused", () =>
+        registerUser(
+          { name: "Impostor", email: invitedEmail, password: "long-enough-password" },
+          { inviteToken: "zst_inv_not-a-real-token" },
+        ),
+      );
+      await mustReject("the link registers only the invited address", () =>
+        registerUser(
+          { name: "Other", email: `rbac-other-${suffix}@test.local`, password: "long-enough-password" },
+          { inviteToken: token },
+        ),
+      );
+      if (await mayRegisterVerifiedEmail(invitedEmail)) ok("SSO with the verified invited address may still sign up");
+      else bad("SSO with the verified invited address may still sign up", "refused");
+
+      const registered = await registerUser(
+        { name: "Invitee", email: invitedEmail, password: "long-enough-password" },
+        { inviteToken: token },
+      ).catch((e: Error) => e);
+      if (registered instanceof Error) bad("the invite link registers the invited address", registered.message);
+      else {
+        createdUsers.push(registered.id);
+        const membership = await prisma.teamMember.findFirst({ where: { teamId: team.id, userId: registered.id } });
+        const invite = await prisma.teamInvite.findFirst({ where: { teamId: team.id, email: invitedEmail } });
+        if (membership?.roleId === viewer.id && membership.invitedById === owner.id)
+          ok("the invite link registers the invited address and joins, recording the inviter");
+        else bad("the invite link registers the invited address and joins, recording the inviter", JSON.stringify(membership));
+        if (invite?.acceptedAt && invite.acceptedById === registered.id) ok("the invite is bound to that account");
+        else bad("the invite is bound to that account", JSON.stringify(invite));
+      }
+      await mustReject("the link cannot be used again", () => acceptInvite(owner.id, token));
+
+      // Two tabs accepting the same link at once: one membership, one claim.
+      const raceEmail = `rbac-race-${suffix}@test.local`;
+      const raceUser = await prisma.user.create({
+        data: { email: raceEmail, passwordHash: await hashPassword("not-a-real-password") },
+      });
+      createdUsers.push(raceUser.id);
+      const race = await inviteMember(owner.id, ownerRole.rank, team.id, raceEmail, viewer.id);
+      const both = await Promise.allSettled([acceptInvite(raceUser.id, race.token), acceptInvite(raceUser.id, race.token)]);
+      const wins = both.filter((r) => r.status === "fulfilled").length;
+      if (wins === 1) ok("one invite accepted twice at once is used once");
+      else bad("one invite accepted twice at once is used once", `${wins} succeeded`);
+    } finally {
+      env.ALLOW_PUBLIC_REGISTRATION = originalOpen;
+      for (const id of createdUsers) {
+        const personal = await prisma.team.findMany({ where: { isPersonal: true, members: { some: { userId: id } } } });
+        await prisma.team.deleteMany({ where: { id: { in: personal.map((t) => t.id) } } });
+      }
+      await prisma.user.deleteMany({ where: { id: { in: createdUsers } } });
+    }
+  }
+
   console.log("\nTeam isolation:");
 
   const otherOwner = await prisma.user.create({
@@ -175,7 +350,12 @@ async function main() {
   void adminMember;
   await prisma.team.deleteMany({ where: { id: { in: [team.id, otherTeam.id] } } });
   await prisma.user.deleteMany({
-    where: { id: { in: [owner.id, admin.id, otherOwner.id] } },
+    where: {
+      OR: [
+        { id: { in: [owner.id, admin.id, otherOwner.id, manager.id, limited.id] } },
+        { email: { startsWith: "rbac-", endsWith: `${suffix}@test.local` } },
+      ],
+    },
   });
 
   console.log(`\n${failed === 0 ? "✓" : "✗"} ${passed} passed, ${failed} failed`);

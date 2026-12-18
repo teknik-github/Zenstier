@@ -32,7 +32,13 @@ import {
   type ScheduleActionState,
 } from "@/app/_actions/schedules";
 import { useFormStatus } from "react-dom";
+import Link from "next/link";
 import { ClockIcon, PauseIcon, PlayIcon } from "lucide-react";
+import {
+  ApprovalHeldNotice,
+  approvalHref,
+  type HeldRequest,
+} from "@/components/approvals/approval-held-notice";
 
 export interface ScheduleRow {
   id: string;
@@ -48,6 +54,12 @@ export interface ScheduleRow {
   runCount: number;
   owner: string;
   maintenanceOnly?: boolean;
+  /** Why the server paused it, if it did. */
+  pausedReason?: string | null;
+  /** The approval request it is waiting on, if any. */
+  waitingApprovalId?: string | null;
+  /** Who approved its current activation, when the policy needed one. */
+  approvedBy?: string | null;
 }
 
 export interface TargetOption {
@@ -99,7 +111,9 @@ export function ScheduleManager({
   const [group, setGroup] = React.useState(NO_GROUP);
   const [selected, setSelected] = React.useState<string[]>([]);
   const [error, setError] = React.useState<string | null>(null);
+  const [held, setHeld] = React.useState<HeldRequest | null>(null);
   const [pending, startTransition] = React.useTransition();
+  const createdHeld = state.approval ?? null;
 
   // Validate the expression as it is typed, so a typo never becomes a
   // schedule that silently never fires.
@@ -119,6 +133,7 @@ export function ScheduleManager({
     startTransition(async () => {
       const result = await fn();
       setError(result.error ?? null);
+      setHeld(result.approval ?? null);
     });
 
   const groupLabels: Record<string, string> = {
@@ -132,6 +147,13 @@ export function ScheduleManager({
         <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
           {error}
         </p>
+      )}
+      {held && (
+        <ApprovalHeldNotice
+          held={held}
+          what="Resuming this schedule"
+          approved={<p className="text-emerald-600">Approved. The schedule is active again.</p>}
+        />
       )}
 
       {canManage && (
@@ -243,6 +265,14 @@ export function ScheduleManager({
               </label>
 
               {state.error && <p className="text-sm text-destructive">{state.error}</p>}
+              {createdHeld && (
+                <ApprovalHeldNotice
+                  key={createdHeld.requestId}
+                  held={createdHeld}
+                  what="Starting this schedule"
+                  approved={<p className="text-emerald-600">Approved. The schedule is active.</p>}
+                />
+              )}
               <SaveButton />
             </form>
           </CardContent>
@@ -262,13 +292,14 @@ export function ScheduleManager({
           ) : (
             schedules.map((s) => {
               const active = s.status === "ACTIVE";
+              const waiting = !active && Boolean(s.waitingApprovalId);
               return (
                 <div key={s.id} className="rounded-lg border p-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <ClockIcon className="size-4 shrink-0 text-muted-foreground" />
                     <span className="font-medium">{s.name}</span>
-                    <Badge variant={active ? "default" : "secondary"}>
-                      {active ? "active" : "paused"}
+                    <Badge variant={active ? "default" : waiting ? "outline" : "secondary"}>
+                      {active ? "active" : waiting ? "waiting for approval" : "paused"}
                     </Badge>
                     <code className="text-xs text-muted-foreground">{s.cron}</code>
                     {s.maintenanceOnly && <Badge variant="outline">maintenance windows only</Badge>}
@@ -281,10 +312,10 @@ export function ScheduleManager({
                           size="sm"
                           variant="outline"
                           disabled={pending}
-                          onClick={() => run(() => toggleScheduleAction(s.id, !active))}
+                          onClick={() => run(() => toggleScheduleAction(s.id, !active && !waiting))}
                         >
-                          {active ? <PauseIcon /> : <PlayIcon />}
-                          {active ? "Pause" : "Resume"}
+                          {active || waiting ? <PauseIcon /> : <PlayIcon />}
+                          {active ? "Pause" : waiting ? "Withdraw" : "Resume"}
                         </Button>
                         <AlertDialog>
                           <AlertDialogTrigger
@@ -321,6 +352,20 @@ export function ScheduleManager({
                     {s.command}
                   </pre>
 
+                  {!active && s.pausedReason && (
+                    <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
+                      {s.pausedReason}
+                      {waiting && s.waitingApprovalId && (
+                        <>
+                          {" "}
+                          <Link href={approvalHref(s.waitingApprovalId)} className="underline underline-offset-2">
+                            View the request
+                          </Link>
+                        </>
+                      )}
+                    </p>
+                  )}
+
                   <p className="mt-2 text-xs text-muted-foreground">
                     {s.nextRunAt && active
                       ? `next ${new Date(s.nextRunAt).toISOString().replace("T", " ").slice(0, 16)} UTC · `
@@ -330,7 +375,8 @@ export function ScheduleManager({
                       ? ` · last ${new Date(s.lastRunAt).toISOString().replace("T", " ").slice(0, 16)} UTC`
                       : ""}
                     {s.lastStatus ? ` · ${s.lastStatus}` : ""}
-                    {` · by ${s.owner}`}
+                    {` · runs as ${s.owner}`}
+                    {active && s.approvedBy ? ` · approved by ${s.approvedBy}` : ""}
                   </p>
                 </div>
               );

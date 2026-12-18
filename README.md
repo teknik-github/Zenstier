@@ -222,7 +222,18 @@ its own authorisation to register, for that exact address only.
   than at the agent's next reconnect. Verified by `pnpm dynsec:verify`.
 - **Split backend identities.** `zenstier-server` (data plane) cannot mint
   credentials; `zenstier-provisioner` (control plane) cannot read a single
-  command result.
+  command result. This split guards against bugs, not against a compromised
+  host. Dynamic Security authorises only the *topic*
+  `$CONTROL/dynamic-security/v1`, not the commands sent on it, so whoever can
+  publish there can run any of them: create a client with a role that reads
+  `zenstier/#`, edit the device role, or delete the backend accounts. The
+  provisioner is therefore a broker administrator in all but name, and both
+  passwords sit in the same `.env` read by the same processes. A real
+  separation would put credential minting in its own small service, on its own
+  host account, holding the only provisioner password and exposing a narrow
+  API (create a disabled device client, enable it, set its password, delete
+  it, push an address policy) with its own checks and audit; the dashboard and
+  worker would then hold no broker control access at all.
 - **Enrollment tokens are not MQTT passwords.** The token is short-lived,
   single-use and human-visible; it is exchanged over HTTPS for a long-lived,
   machine-only broker credential.
