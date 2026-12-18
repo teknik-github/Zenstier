@@ -289,6 +289,11 @@ async function main() {
 
   const stopHeartbeat = startWorkerHeartbeat(() => client?.connected ?? false);
 
+  // One-off data migration: alert bot tokens written before they were sealed.
+  void import("@/server/modules/alerts/alert.service")
+    .then(({ sealLegacyAlertBotTokens }) => sealLegacyAlertBotTokens())
+    .catch((err) => log.error("could not seal legacy alert bot tokens", { error: String(err) }));
+
   const runIpPolicySync = timed("ip_policy_sync", async () => {
     const { syncBrokerPolicies } = await import(
       "@/server/modules/devices/ip-policy"
