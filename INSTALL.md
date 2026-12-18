@@ -495,7 +495,12 @@ Who may sign in:
   `OIDC_AUTO_PROVISION=true`. Use that only for a provider whose every user
   should have access, never a public one like Google.
 
-Zenstier's TOTP is not asked for on SSO logins: enforce MFA at the provider.
+An account that has Zenstier's two-factor authentication turned on is still
+asked for its code (or a recovery code) after an SSO login: the provider's
+login alone opens nothing until the code is entered on `/two-factor`, and
+failed codes count towards the same lockout as password sign-ins. Accounts
+without Zenstier 2FA rely on the provider's own MFA, so enforce MFA there as
+well.
 Provider tokens are not stored, only the account link.
 
 ## Command signing

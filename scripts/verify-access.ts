@@ -31,6 +31,8 @@ import {
   revokeAllSessions,
 } from "../src/server/modules/access/sessions.service";
 import { attemptPasswordLogin } from "../src/server/modules/auth/login.service";
+import { completeSsoSecondFactor, isSsoSecondFactorDone } from "../src/server/modules/auth/sso";
+import { sessionFromToken, sessionJwt } from "../src/server/modules/auth/session-callbacks";
 import {
   beginTotpSetup,
   confirmTotpSetup,
@@ -651,7 +653,8 @@ async function main() {
       await prisma.user.update({ where: { id: owner.id }, data: { totpLastStep: null } });
       await redis().del(`zenstier:rl:step-up:${owner.id}`);
       const secret = openTotpSecret((await prisma.user.findUniqueOrThrow({ where: { id: owner.id } })).totpSecret!)!;
-      const fresh = await issueStepUpGrant(owner.id, generateCode(secret, currentCounter()));
+      const stepCode = generateCode(secret, currentCounter());
+      const fresh = await issueStepUpGrant(owner.id, stepCode);
       expect("a current authenticator code issues a grant", fresh.result === "ok" && Boolean(fresh.grant));
       expect("the grant is valid for that account", await isStepUpGrantValid(owner.id, fresh.grant));
       expect("but not for anyone else", !(await isStepUpGrantValid(member.id, fresh.grant)));
@@ -671,7 +674,7 @@ async function main() {
       );
       expect(
         "the same code cannot be used for a second grant",
-        (await issueStepUpGrant(owner.id, generateCode(secret, currentCounter()))).result === "invalid",
+        (await issueStepUpGrant(owner.id, stepCode)).result === "invalid",
       );
       expect(
         "an account without 2FA cannot step up",
@@ -719,6 +722,58 @@ async function main() {
         }
       }
       expect("every sensitive Server Action calls requireStepUp", missing.length === 0, missing.join(", "));
+    }
+
+    // ── Second factor after SSO ────────────────────────────────────────
+    console.log("\nSecond factor after SSO");
+    {
+      // revokeAllSessions above bumped the owner's version; start clean.
+      await prisma.user.update({ where: { id: owner.id }, data: { totpLastStep: null } });
+      const jwt = (args: { token?: Record<string, unknown>; user?: { id: string }; account?: { provider: string } }) =>
+        sessionJwt({ token: {}, ...args });
+      const session = (token: Record<string, unknown>) =>
+        sessionFromToken<{ user: { id: string }; mfaPending?: { userId: string; nonce: string } }>(
+          { user: { id: "" } },
+          token,
+        );
+      const oidc = { provider: "oidc" };
+      const creds = { provider: "credentials" };
+
+      const pwToken = await jwt({ user: { id: owner.id }, account: creds });
+      expect("a password sign-in (2FA checked in authorize) is not held", pwToken !== null && !("mfa" in pwToken));
+      const plain = await jwt({ user: { id: member.id }, account: oidc });
+      expect("an SSO sign-in without 2FA is not held", plain !== null && !("mfa" in plain));
+
+      const held = (await jwt({ user: { id: owner.id }, account: oidc }))!;
+      const nonce = held.mfa as string;
+      expect("an SSO sign-in for an account with 2FA is held pending", typeof nonce === "string" && nonce.length > 10);
+      const pendingSession = session(held);
+      expect(
+        "a pending session carries no user id (every auth check treats it as signed out)",
+        !pendingSession.user.id && pendingSession.mfaPending?.userId === owner.id,
+      );
+      const stillHeld = (await jwt({ token: { ...held } }))!;
+      expect("it stays pending on later requests", stillHeld.mfa === nonce);
+
+      const secret = openTotpSecret((await prisma.user.findUniqueOrThrow({ where: { id: owner.id } })).totpSecret!)!;
+      const address = clientAddress(fromIp(`198.23.0.${(suffix % 200) + 1}`));
+      expect(
+        "a wrong code does not release it",
+        (await completeSsoSecondFactor(owner.id, nonce, "000000", address)) === "invalid" &&
+          !(await isSsoSecondFactorDone(owner.id, nonce)),
+      );
+      expect(
+        "a current code releases it",
+        (await completeSsoSecondFactor(owner.id, nonce, generateCode(secret, currentCounter()), address)) === "ok",
+      );
+      expect("the marker is bound to the account", !(await isSsoSecondFactorDone(member.id, nonce)));
+      const released = (await jwt({ token: { ...held } }))!;
+      expect("the next request is no longer pending", released !== null && !("mfa" in released));
+      const fullSession = session(released);
+      expect("and the session carries the user id again", fullSession.user.id === owner.id && !fullSession.mfaPending);
+      const other = (await jwt({ user: { id: owner.id }, account: oidc }))!;
+      expect("a new SSO sign-in is held again (a new nonce)", typeof other.mfa === "string" && other.mfa !== nonce);
+      await redis().del(`zenstier:mfa:sso:${nonce}`, `zenstier:rl:login:acct:${owner.email}`);
     }
 
     // ── Sessions ────────────────────────────────────────────────────────

@@ -1,4 +1,4 @@
-import NextAuth, { CredentialsSignin } from "next-auth";
+import NextAuth, { CredentialsSignin, type NextAuthConfig } from "next-auth";
 import type { Provider } from "next-auth/providers";
 import type { Adapter } from "next-auth/adapters";
 import Credentials from "next-auth/providers/credentials";
@@ -7,6 +7,7 @@ import { env, isOidcConfigured } from "@/server/config/env";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { credentialsSchema } from "@/server/modules/auth/auth.schema";
 import { attemptPasswordLogin } from "@/server/modules/auth/login.service";
+import { sessionFromToken, sessionJwt } from "@/server/modules/auth/session-callbacks";
 
 /**
  * Refusals the sign-in form may name. Anything else is the generic "invalid
@@ -74,7 +75,7 @@ const oidcProviders: Provider[] = isOidcConfigured
     ]
   : [];
 
-export const { handlers, auth, signIn, signOut } = NextAuth({
+const config: NextAuthConfig = {
   adapter,
   // The Credentials provider is incompatible with database sessions.
   session: { strategy: "jwt", maxAge: 60 * 60 * 24 * 7 },
@@ -126,36 +127,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       });
       return verdict === true ? true : `/login?error=${verdict}`;
     },
-    /**
-     * Runs on every session read. Each token carries the sessionVersion it
-     * was issued under; "sign out everywhere" bumps the stored value, and a
-     * token that no longer matches (or whose user is gone) is refused.
-     * Tokens from before the column existed carry none and read as 0.
-     */
-    async jwt({ token, user }) {
-      if (user?.id) {
-        token.sub = user.id;
-        const row = await prisma.user.findUnique({
-          where: { id: user.id },
-          select: { sessionVersion: true },
-        });
-        token.sv = row?.sessionVersion ?? 0;
-        return token;
-      }
-      if (!token.sub) return token;
-      const row = await prisma.user.findUnique({
-        where: { id: token.sub },
-        select: { sessionVersion: true },
-      });
-      if (!row || row.sessionVersion !== (typeof token.sv === "number" ? token.sv : 0)) {
-        return null;
-      }
-      return token;
-    },
-    session({ session, token }) {
-      if (token.sub) session.user.id = token.sub;
-      return session;
-    },
+    // Session version check and the SSO second-factor hold; kept in their
+    // own module so access:verify can drive them without Auth.js.
+    jwt: (params) => sessionJwt(params),
+    session: ({ session, token }) => sessionFromToken(session, token),
   },
   events: {
     // Fired only by the adapter, i.e. a first SSO sign-in. The sign-up form
@@ -176,4 +151,6 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       await onSsoSignIn(user.id);
     },
   },
-});
+};
+
+export const { handlers, auth, signIn, signOut } = NextAuth(config);
