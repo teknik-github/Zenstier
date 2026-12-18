@@ -39,27 +39,41 @@ type Result struct {
 }
 
 type Executor struct {
-	cfg config.ExecConfig
+	cfg   config.ExecConfig
+	runAs []string
 }
 
 func New(cfg config.ExecConfig) *Executor { return &Executor{cfg: cfg} }
 
+// SetRunAsAllow sets allow.run_as (nil: any existing account).
+func (e *Executor) SetRunAsAllow(accounts []string) { e.runAs = accounts }
+
+// Check applies the local policy (shell, env, run_as) to a command without
+// running it. A refusal is a *PolicyError or a *RunAsError.
+func (e *Executor) Check(cmd protocol.Command) error { return Check(cmd, e.cfg, e.runAs) }
+
 // Run executes one command. The returned error is non-nil only for failures to
-// spawn; a non-zero exit is reported through Result.
-// Run executes one command. When sink is non-nil, output is also emitted
-// incrementally while the process is still running.
+// spawn or a policy refusal; a non-zero exit is reported through Result. When
+// sink is non-nil, output is also emitted incrementally while the process is
+// still running.
 func (e *Executor) Run(
 	ctx context.Context,
 	cmd protocol.Command,
 	sink ChunkSink,
 ) (*Result, error) {
-	timeout := e.cfg.DefaultTimeout.D
-	if cmd.TimeoutSec > 0 {
-		timeout = time.Duration(cmd.TimeoutSec) * time.Second
+	timeout := ClampSeconds(cmd.TimeoutSec, e.cfg.DefaultTimeout.D, e.cfg.MaxTimeout.D)
+
+	// Checked again here, not only before queueing: nothing reaches exec
+	// without passing the policy.
+	if err := CheckShell(firstNonEmpty(cmd.Shell, e.cfg.Shell, "/bin/sh"), e.cfg); err != nil {
+		return nil, err
 	}
-	// Clamp whatever the server asked for.
-	if timeout > e.cfg.MaxTimeout.D {
-		timeout = e.cfg.MaxTimeout.D
+	if err := CheckEnv(cmd.Env, e.cfg.AllowedEnv); err != nil {
+		return nil, err
+	}
+	account, err := CheckRunAs(cmd.RunAs, e.runAs)
+	if err != nil {
+		return nil, err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -77,15 +91,15 @@ func (e *Executor) Run(
 	// Its own process group, so the whole tree can be signalled.
 	proc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	if cmd.RunAs != "" {
-		cred, err := resolveUser(cmd.RunAs)
+	if account != nil {
+		cred, err := credentialFor(account)
 		if err != nil {
-			return nil, err
+			return nil, &RunAsError{msg: "run_as " + cmd.RunAs + ": " + err.Error()}
 		}
 		proc.SysProcAttr.Credential = cred
 	}
 
-	proc.Env = buildEnv(cmd)
+	proc.Env = buildEnv(cmd, account)
 	// Closed stdin: a command that blocks on a prompt must fail fast rather
 	// than hold a worker slot until the timeout.
 	proc.Stdin = nil
@@ -162,6 +176,22 @@ func (e *Executor) Run(
 	return res, nil
 }
 
+// ClampSeconds turns a sender's duration in seconds into one within max:
+// zero or negative means def, and nothing exceeds max (no overflow either).
+func ClampSeconds(sec int, def, max time.Duration) time.Duration {
+	d := def
+	if sec > 0 {
+		if int64(sec) >= int64(max/time.Second) {
+			return max
+		}
+		d = time.Duration(sec) * time.Second
+	}
+	if d > max {
+		d = max
+	}
+	return d
+}
+
 func exitCodeOf(err error) int {
 	if err == nil {
 		return 0
@@ -181,14 +211,13 @@ func exitCodeOf(err error) int {
 }
 
 // buildEnv constructs a deterministic environment rather than inheriting
-// systemd's, which is not a sane base for admin commands.
-func buildEnv(cmd protocol.Command) []string {
+// systemd's, which is not a sane base for admin commands. cmd.Env has passed
+// CheckEnv, so it cannot replace any of the base variables.
+func buildEnv(cmd protocol.Command, account *user.User) []string {
 	home, shell := "/root", "/bin/sh"
 	username := "root"
-	if cmd.RunAs != "" {
-		if u, err := user.Lookup(cmd.RunAs); err == nil {
-			home, username = u.HomeDir, u.Username
-		}
+	if account != nil {
+		home, username = account.HomeDir, account.Username
 	}
 
 	env := map[string]string{
@@ -204,14 +233,9 @@ func buildEnv(cmd protocol.Command) []string {
 		"ZENSTIER_COMMAND_ID": cmd.ID,
 	}
 
-	// Variables that can subvert the shell are never accepted from the wire.
-	denied := map[string]bool{
-		"LD_PRELOAD": true, "LD_LIBRARY_PATH": true,
-		"IFS": true, "BASH_ENV": true, "ENV": true,
-	}
 	for k, v := range cmd.Env {
-		if denied[strings.ToUpper(k)] {
-			continue
+		if matchesAny(strings.ToUpper(k), envDeny) {
+			continue // refused by CheckEnv already; never trust a caller to have run it
 		}
 		env[k] = v
 	}
@@ -223,11 +247,7 @@ func buildEnv(cmd protocol.Command) []string {
 	return out
 }
 
-func resolveUser(name string) (*syscall.Credential, error) {
-	u, err := user.Lookup(name)
-	if err != nil {
-		return nil, err
-	}
+func credentialFor(u *user.User) (*syscall.Credential, error) {
 	uid, err := strconv.Atoi(u.Uid)
 	if err != nil {
 		return nil, err

@@ -8,6 +8,7 @@ package transfer
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -17,19 +18,25 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/zenstier/agent/internal/buildinfo"
 	"github.com/zenstier/agent/internal/protocol"
 )
 
+// DefaultMaxBytes is the transfer size limit when none is configured.
+const DefaultMaxBytes = 1 << 30
+
 // Client performs transfers against one dashboard.
 type Client struct {
 	serverURL string
 	http      *http.Client
+	maxBytes  int64
 }
 
 func New(serverURL string) *Client {
 	return &Client{
+		maxBytes:  DefaultMaxBytes,
 		serverURL: strings.TrimRight(serverURL, "/"),
 		// No client-level timeout: a large file on a slow link legitimately
 		// takes a while. The command's context bounds it instead.
@@ -47,6 +54,24 @@ func New(serverURL string) *Client {
 func (c *Client) WithHTTPClient(h *http.Client) *Client {
 	c.http = h
 	return c
+}
+
+// WithMaxBytes sets the local size limit for both directions
+// (transfer.max_bytes). A command can lower it, never raise it.
+func (c *Client) WithMaxBytes(n int64) *Client {
+	if n > 0 {
+		c.maxBytes = n
+	}
+	return c
+}
+
+// limit is the effective size limit for a command asking for asked bytes
+// (zero or less: no ask of its own).
+func (c *Client) limit(asked int64) int64 {
+	if asked > 0 && asked < c.maxBytes {
+		return asked
+	}
+	return c.maxBytes
 }
 
 // Result describes what was written or sent.
@@ -90,12 +115,16 @@ func (c *Client) Get(ctx context.Context, spec *protocol.Transfer) (*Result, err
 	if spec.SHA256 == "" {
 		return nil, errors.New("file_get without an expected sha256")
 	}
-	dir := filepath.Dir(dest)
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return nil, fmt.Errorf("directory %s does not exist", dir)
+	if spec.Size > c.maxBytes {
+		return nil, fmt.Errorf("file is %d bytes, over this host's %d byte limit (transfer.max_bytes)", spec.Size, c.maxBytes)
 	}
-	if info, err := os.Lstat(dest); err == nil && info.IsDir() {
-		return nil, fmt.Errorf("%s is a directory", dest)
+	dir, name, err := resolveEntry(dest)
+	if err != nil {
+		return nil, fmt.Errorf("destination %s: %w", dest, err)
+	}
+	defer dir.Close()
+	if info, err := os.Lstat(fdPath(dir, name)); err == nil && !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s exists and is not a regular file", dest)
 	}
 
 	url, err := c.endpoint(spec)
@@ -116,29 +145,32 @@ func (c *Client) Get(ctx context.Context, spec *protocol.Transfer) (*Result, err
 		return nil, fmt.Errorf("download: server answered %s", resp.Status)
 	}
 
-	tmp, err := os.CreateTemp(dir, ".zenstier-*.part")
+	tmp, tmpName, err := createTemp(dir)
 	if err != nil {
 		return nil, fmt.Errorf("create temp file: %w", err)
 	}
-	tmpName := tmp.Name()
 	committed := false
 	defer func() {
 		if !committed {
 			tmp.Close()
-			os.Remove(tmpName)
+			os.Remove(fdPath(dir, tmpName))
 		}
 	}()
 
 	hash := sha256.New()
-	// Read one byte past the expected size so an oversized body is detected
-	// rather than silently truncated.
-	limit := spec.Size + 1
-	if spec.Size <= 0 {
-		limit = 1 << 62
-	}
-	n, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(resp.Body, limit))
+	// Read one byte past the limit so an oversized body is detected rather
+	// than silently truncated. Without a size of its own the command gets
+	// the local limit, never an unbounded download.
+	limit := c.limit(spec.Size)
+	n, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("download: %w", err)
+	}
+	if n > limit {
+		if spec.Size > 0 {
+			return nil, fmt.Errorf("size mismatch: expected %d bytes, got more", spec.Size)
+		}
+		return nil, fmt.Errorf("download is larger than this host's %d byte limit (transfer.max_bytes)", limit)
 	}
 	if spec.Size > 0 && n != spec.Size {
 		return nil, fmt.Errorf("size mismatch: expected %d bytes, got %d", spec.Size, n)
@@ -161,7 +193,9 @@ func (c *Client) Get(ctx context.Context, spec *protocol.Transfer) (*Result, err
 	if err := tmp.Close(); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(tmpName, dest); err != nil {
+	// Both names go through the held directory, so the file lands in the
+	// directory that was checked even if its path changed meanwhile.
+	if err := os.Rename(fdPath(dir, tmpName), fdPath(dir, name)); err != nil {
 		return nil, fmt.Errorf("rename into place: %w", err)
 	}
 	committed = true
@@ -174,7 +208,14 @@ func (c *Client) Put(ctx context.Context, spec *protocol.Transfer) (*Result, err
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(src)
+	dir, name, err := resolveEntry(src)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", src, err)
+	}
+	// O_NOFOLLOW: a symlink swapped in after resolution is refused, and
+	// O_NONBLOCK: a FIFO cannot hang the open waiting for a writer.
+	f, err := os.OpenFile(fdPath(dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	dir.Close()
 	if err != nil {
 		return nil, err
 	}
@@ -188,8 +229,8 @@ func (c *Client) Put(ctx context.Context, spec *protocol.Transfer) (*Result, err
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", src)
 	}
-	if spec.MaxBytes > 0 && info.Size() > spec.MaxBytes {
-		return nil, fmt.Errorf("%s is %d bytes, over the %d byte limit", src, info.Size(), spec.MaxBytes)
+	if limit := c.limit(spec.MaxBytes); info.Size() > limit {
+		return nil, fmt.Errorf("%s is %d bytes, over the %d byte limit", src, info.Size(), limit)
 	}
 
 	url, err := c.endpoint(spec)
@@ -197,7 +238,9 @@ func (c *Client) Put(ctx context.Context, spec *protocol.Transfer) (*Result, err
 		return nil, err
 	}
 	hash := sha256.New()
-	counter := &countingReader{r: io.TeeReader(f, hash)}
+	// Exactly the size that passed the limit: a file growing mid-read sends
+	// (and hashes) its first info.Size() bytes, never more.
+	counter := &countingReader{r: io.TeeReader(io.LimitReader(f, info.Size()), hash)}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, counter)
 	if err != nil {
 		return nil, err
@@ -223,6 +266,25 @@ func (c *Client) Put(ctx context.Context, spec *protocol.Transfer) (*Result, err
 func (c *Client) authorize(req *http.Request, spec *protocol.Transfer) {
 	req.Header.Set("Authorization", "Bearer "+spec.Token)
 	req.Header.Set("User-Agent", "zenstier-agent/"+buildinfo.Version)
+}
+
+// createTemp makes a new 0600 file in dir for a download.
+func createTemp(dir *os.File) (*os.File, string, error) {
+	for i := 0; i < 10; i++ {
+		var b [8]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return nil, "", err
+		}
+		name := ".zenstier-" + hex.EncodeToString(b[:]) + ".part"
+		f, err := os.OpenFile(fdPath(dir, name), os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+		if err == nil {
+			return f, name, nil
+		}
+		if !os.IsExist(err) {
+			return nil, "", err
+		}
+	}
+	return nil, "", errors.New("could not pick a temp file name")
 }
 
 type countingReader struct {

@@ -92,6 +92,8 @@ type allowView struct {
 	FileTransfer bool `json:"file_transfer"`
 	Update       bool `json:"update"`
 	Logs         bool `json:"logs"`
+	// Omitted when unset, so lists that never set it hash as before.
+	RunAs []string `json:"run_as,omitempty"`
 }
 
 type mqttView struct {
@@ -112,6 +114,10 @@ type execView struct {
 	QueueDepth     int    `json:"queue_depth"`
 	MaxOutputBytes int    `json:"max_output_bytes"`
 	WorkDir        string `json:"work_dir"`
+	// What a command may pick for itself. Omitted when unset, so a config
+	// without them hashes exactly as before they existed.
+	AllowedShells []string `json:"allowed_shells,omitempty"`
+	AllowedEnv    []string `json:"allowed_env,omitempty"`
 }
 
 // ConfigFormat versions ConfigView.
@@ -119,8 +125,8 @@ const ConfigFormat = 1
 
 // View builds the normalised view. Deliberately left out: the broker
 // password, its rotation id and pending passwords, broadcast groups (all
-// rewritten by the agent at the server's request), log level, heartbeat and
-// spool settings (operational), pins and the command-signing certificate
+// rewritten by the agent at the server's request), log level, heartbeat,
+// spool, pty and transfer limits (operational), pins and the command-signing certificate
 // (both rewritten by the agent, reported in clear).
 func View(cfg *config.Config) (ConfigView, error) {
 	v := ConfigView{
@@ -141,10 +147,12 @@ func View(cfg *config.Config) (ConfigView, error) {
 			QueueDepth:     cfg.Exec.QueueDepth,
 			MaxOutputBytes: cfg.Exec.MaxOutputBytes,
 			WorkDir:        cfg.Exec.WorkDir,
+			AllowedShells:  cfg.Exec.AllowedShells,
+			AllowedEnv:     cfg.Exec.AllowedEnv,
 		},
 	}
 	if a := cfg.Allow.Effective(); !a.IsDefault() {
-		v.Allow = &allowView{Exec: a.Exec, Pty: a.Pty, FileTransfer: a.FileTransfer, Update: a.Update, Logs: a.Logs}
+		v.Allow = &allowView{Exec: a.Exec, Pty: a.Pty, FileTransfer: a.FileTransfer, Update: a.Update, Logs: a.Logs, RunAs: a.RunAs}
 	}
 	if cfg.MQTT.CAFile != "" {
 		sum, err := fileSHA256(cfg.MQTT.CAFile)

@@ -121,11 +121,27 @@ func (c *ReplayCache) save() error {
 	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
 		return err
 	}
-	tmp := c.path + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o600); err != nil {
+	// A fresh 0600 file each time: WriteFile onto a leftover temp file would
+	// keep that file's mode.
+	f, err := os.CreateTemp(filepath.Dir(c.path), "."+filepath.Base(c.path)+".*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, c.path)
+	tmp := f.Name()
+	if _, err := f.Write(out); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, c.path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // ── Input frames ────────────────────────────────────────────────────────────

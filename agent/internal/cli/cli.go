@@ -370,7 +370,7 @@ func Run(args []string) error {
 	}
 
 	d := dispatch.New(cfg.DeviceID, cfg.Exec, pub, log)
-	d.SetTransferClient(transfer.New(cfg.ServerURL).WithHTTPClient(serverHTTP))
+	d.SetTransferClient(transfer.New(cfg.ServerURL).WithHTTPClient(serverHTTP).WithMaxBytes(cfg.Transfer.MaxBytes), cfg.Transfer.MaxDuration.D)
 	d.SetUpdater(cfg.ServerURL, serverHTTP, func() {
 		restartRequested.Store(true)
 		stop()
@@ -405,7 +405,7 @@ func Run(args []string) error {
 	d.SetAllow(allow)
 	if !allow.IsDefault() {
 		log.Info("local allow list in force", "exec", allow.Exec, "pty", allow.Pty,
-			"file_transfer", allow.FileTransfer, "update", allow.Update, "logs", allow.Logs)
+			"file_transfer", allow.FileTransfer, "update", allow.Update, "logs", allow.Logs, "run_as", allow.RunAs)
 	}
 	keyReport := func() *protocol.CommandKeyReport {
 		kid, serial := keys.Current()
@@ -491,7 +491,11 @@ func Run(args []string) error {
 		go outbox.Run(outboxCtx)
 	}
 
-	terminals := pty.NewManager(4, func(sessionID string, f protocol.PtyFrame) error {
+	terminals := pty.NewManager(pty.Limits{
+		MaxSessions: cfg.Pty.MaxSessions,
+		MaxIdle:     cfg.Pty.MaxIdle.D,
+		MaxDuration: cfg.Pty.MaxDuration.D,
+	}, func(sessionID string, f protocol.PtyFrame) error {
 		return client.PublishPty(sessionID, f)
 	}, log)
 	d.SetPtyManager(terminals)
@@ -687,6 +691,9 @@ func Status(args []string) error {
 	fmt.Printf("commands: signed, key %s\n", keyState)
 	a := cfg.Allow.Effective()
 	fmt.Printf("allow:   exec=%t pty=%t file_transfer=%t update=%t logs=%t\n", a.Exec, a.Pty, a.FileTransfer, a.Update, a.Logs)
+	if len(a.RunAs) > 0 {
+		fmt.Printf("run_as:  only %s\n", strings.Join(a.RunAs, ", "))
+	}
 	return nil
 }
 

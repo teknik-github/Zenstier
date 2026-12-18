@@ -22,7 +22,12 @@ DOCKER_RUN = docker run --rm \
   -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
   $(GOIMAGE)
 
-.PHONY: all build build-all test vet tidy fmt fmt-check clean checksums
+# The race detector needs cgo: gcc is added to the image when missing.
+RACEIMAGE ?= $(GOIMAGE)
+# Packages with goroutines sharing state; the pty manager especially.
+RACEPKGS ?= ./internal/pty/... ./internal/dispatch/... ./internal/executor/... ./internal/logs/... ./internal/spool/...
+
+.PHONY: all build build-all test test-race vet tidy fmt fmt-check clean checksums
 
 all: build-all checksums
 
@@ -41,6 +46,12 @@ fmt-check:
 
 test:
 	$(DOCKER_RUN) go test ./...
+
+test-race:
+	docker run --rm -v $(CURDIR):/src -w /src \
+	  -v zenstier-gomod:/go/pkg/mod -v zenstier-gocache-race:/root/.cache/go-build \
+	  -e CGO_ENABLED=1 -e GOFLAGS=-buildvcs=false \
+	  $(RACEIMAGE) sh -c 'command -v gcc >/dev/null || apk add --no-cache gcc musl-dev >/dev/null; go test -race $(RACEPKGS)'
 
 build:
 	$(DOCKER_RUN) sh -c 'GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/zenstier-linux-amd64 ./cmd/zenstier'

@@ -163,6 +163,11 @@ func (c *Command) Validate() error {
 	if c.ID == "" {
 		return fmt.Errorf("missing command id")
 	}
+	// Ids are persisted (replay cache, spool) and echoed back; the server's
+	// are a uuid behind a short prefix.
+	if len(c.ID) > MaxCommandIDLen || len(c.BatchID) > MaxCommandIDLen || len(c.TargetID) > MaxCommandIDLen {
+		return fmt.Errorf("command id longer than %d characters", MaxCommandIDLen)
+	}
 	switch c.Type {
 	case "", TypeExec:
 		if c.Command == "" {
@@ -203,11 +208,44 @@ func (c *Command) Validate() error {
 		if c.CommandKey == nil || c.CommandKey.Cert == "" || c.CommandKey.Signature == "" {
 			return fmt.Errorf("update_command_key requires command_key.cert and command_key.signature")
 		}
-	case TypeUpdateGroups, TypePing, TypeCollectFacts:
+	case TypeUpdateGroups:
+		// Each group becomes a subscription: bounded, and never a wildcard
+		// or a separator.
+		if len(c.Groups) > MaxGroups {
+			return fmt.Errorf("update_groups lists %d groups; at most %d", len(c.Groups), MaxGroups)
+		}
+		for _, g := range c.Groups {
+			if !validGroupID(g) {
+				return fmt.Errorf("invalid group id %q", g)
+			}
+		}
+	case TypePing, TypeCollectFacts:
 	default:
 		return fmt.Errorf("unsupported type %q", c.Type)
 	}
 	return nil
+}
+
+// Bounds Validate applies.
+const (
+	MaxCommandIDLen = 128
+	MaxGroups       = 256
+)
+
+// validGroupID accepts the characters a group id can safely put in a topic
+// level.
+func validGroupID(g string) bool {
+	if g == "" || len(g) > 128 {
+		return false
+	}
+	for _, r := range g {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.', r == ':':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // Result is published by the device to its result topic.

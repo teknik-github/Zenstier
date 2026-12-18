@@ -19,6 +19,10 @@ import (
 const (
 	defaultIdle = 15 * time.Minute
 	defaultMax  = 4 * time.Hour
+	// Window sizes beyond these are clamped: no real screen is larger, and
+	// the shell and every full-screen program size buffers from them.
+	MaxCols = 1000
+	MaxRows = 500
 	// Output is read in chunks of at most this size; each becomes one MQTT
 	// message, comfortably under the broker's 256 KiB limit once base64'd.
 	readChunk = 16 << 10
@@ -30,27 +34,75 @@ var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
 // Publisher sends one frame on a session's output topic.
 type Publisher func(sessionID string, f protocol.PtyFrame) error
 
+// A session is in the table from the moment Open reserves its slot, before
+// the shell exists: input frames and CloseAll can reach it while start is
+// still running, so everything start sets is guarded by mu.
 type session struct {
-	id       string
-	master   *os.File
-	cmd      *exec.Cmd
-	input    chan struct{} // signalled on every keystroke, for the idle timer
-	closing  sync.Once
-	reason   string
-	reasonMu sync.Mutex
+	id    string
+	input chan struct{} // signalled on every keystroke, for the idle timer
+
+	mu       sync.Mutex
+	master   *os.File  // nil until started
+	cmd      *exec.Cmd // nil until started
+	reason   string    // why it was closed; first one wins
+	hungUp   bool      // SIGHUP sent
+	closeReq bool      // terminate called before the shell started
+}
+
+func (s *session) pty() *os.File {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.master
+}
+
+// Limits bound every session whatever pty_open asks for (config pty:).
+type Limits struct {
+	MaxSessions int
+	MaxIdle     time.Duration
+	MaxDuration time.Duration
 }
 
 // Manager owns the live sessions on this host.
 type Manager struct {
 	mu       sync.Mutex
 	sessions map[string]*session
-	max      int
+	lim      Limits
 	publish  Publisher
 	log      *slog.Logger
 }
 
-func NewManager(max int, publish Publisher, log *slog.Logger) *Manager {
-	return &Manager{sessions: map[string]*session{}, max: max, publish: publish, log: log}
+func NewManager(lim Limits, publish Publisher, log *slog.Logger) *Manager {
+	if lim.MaxSessions <= 0 {
+		lim.MaxSessions = 4
+	}
+	if lim.MaxIdle <= 0 {
+		lim.MaxIdle = 2 * time.Hour
+	}
+	if lim.MaxDuration <= 0 {
+		lim.MaxDuration = 12 * time.Hour
+	}
+	return &Manager{sessions: map[string]*session{}, lim: lim, publish: publish, log: log}
+}
+
+// lifetimes turns the sender's idle and total limits into ones within the
+// local caps: absent means the default, and nothing exceeds the cap.
+func (m *Manager) lifetimes(spec *protocol.PtyOpen) (idle, maxLife time.Duration) {
+	return clampSec(spec.IdleSec, defaultIdle, m.lim.MaxIdle), clampSec(spec.MaxSec, defaultMax, m.lim.MaxDuration)
+}
+
+func clampSec(sec int, def, max time.Duration) time.Duration {
+	d := def
+	if sec > 0 {
+		if int64(sec) >= int64(max/time.Second) {
+			return max
+		}
+		d = time.Duration(sec) * time.Second
+	}
+	return min(d, max)
+}
+
+func clampSize(cols, rows uint16) (uint16, uint16) {
+	return min(cols, MaxCols), min(rows, MaxRows)
 }
 
 // shell picks a login shell. bash where present, since that is what an
@@ -102,9 +154,9 @@ func (m *Manager) Open(spec *protocol.PtyOpen) error {
 		m.mu.Unlock()
 		return errors.New("session already open")
 	}
-	if len(m.sessions) >= m.max {
+	if len(m.sessions) >= m.lim.MaxSessions {
 		m.mu.Unlock()
-		return fmt.Errorf("too many open terminals on this device (max %d)", m.max)
+		return fmt.Errorf("too many open terminals on this device (max %d)", m.lim.MaxSessions)
 	}
 	// Reserve the slot before the slow part so a burst cannot overshoot max.
 	s := &session{id: spec.SessionID, input: make(chan struct{}, 1)}
@@ -132,6 +184,7 @@ func (m *Manager) start(s *session, spec *protocol.PtyOpen) error {
 	}
 	defer slave.Close() // the child holds its own copies
 	setSize(master, spec.Cols, spec.Rows)
+	idle, maxLife := m.lifetimes(spec)
 
 	sh := shell()
 	cmd := exec.Command(sh, "-l")
@@ -149,15 +202,13 @@ func (m *Manager) start(s *session, spec *protocol.PtyOpen) error {
 		master.Close()
 		return fmt.Errorf("start %s: %w", sh, err)
 	}
+	s.mu.Lock()
 	s.master, s.cmd = master, cmd
-
-	idle := time.Duration(spec.IdleSec) * time.Second
-	if idle <= 0 {
-		idle = defaultIdle
-	}
-	maxLife := time.Duration(spec.MaxSec) * time.Second
-	if maxLife <= 0 {
-		maxLife = defaultMax
+	closeReq := s.closeReq
+	s.mu.Unlock()
+	if closeReq {
+		// CloseAll (agent stopping) reached the session while it started.
+		m.hangUp(s)
 	}
 
 	done := make(chan struct{})
@@ -184,9 +235,9 @@ func (m *Manager) start(s *session, spec *protocol.PtyOpen) error {
 		delete(m.sessions, s.id)
 		m.mu.Unlock()
 
-		s.reasonMu.Lock()
+		s.mu.Lock()
 		reason := s.reason
-		s.reasonMu.Unlock()
+		s.mu.Unlock()
 		if reason == "" {
 			reason = "exited"
 		}
@@ -229,9 +280,8 @@ func (m *Manager) watch(s *session, idle, maxLife time.Duration, done <-chan str
 		case <-done:
 			return
 		case <-s.input:
-			if !idleTimer.Stop() {
-				<-idleTimer.C
-			}
+			// Go 1.23+ timers: Reset discards a pending expiry, so no drain
+			// (the old Stop-then-receive idiom would block forever here).
 			idleTimer.Reset(idle)
 		case <-idleTimer.C:
 			m.terminate(s, "idle timeout")
@@ -244,22 +294,38 @@ func (m *Manager) watch(s *session, idle, maxLife time.Duration, done <-chan str
 }
 
 // terminate hangs up the whole process group, as closing a real terminal
-// would, and kills it if it has not gone a few seconds later.
+// would, and kills it if it has not gone a few seconds later. On a session
+// still starting it records the request, and start hangs up once the shell
+// exists.
 func (m *Manager) terminate(s *session, reason string) {
-	s.closing.Do(func() {
-		s.reasonMu.Lock()
+	s.mu.Lock()
+	if s.reason == "" {
 		s.reason = reason
-		s.reasonMu.Unlock()
-		if s.cmd == nil || s.cmd.Process == nil {
-			return
-		}
-		pgid := s.cmd.Process.Pid
-		syscall.Kill(-pgid, syscall.SIGHUP)
-		go func() {
-			time.Sleep(3 * time.Second)
-			syscall.Kill(-pgid, syscall.SIGKILL)
-		}()
-	})
+	}
+	started := s.cmd != nil
+	if !started {
+		s.closeReq = true
+	}
+	s.mu.Unlock()
+	if started {
+		m.hangUp(s)
+	}
+}
+
+func (m *Manager) hangUp(s *session) {
+	s.mu.Lock()
+	if s.hungUp || s.cmd == nil || s.cmd.Process == nil {
+		s.mu.Unlock()
+		return
+	}
+	s.hungUp = true
+	pgid := s.cmd.Process.Pid
+	s.mu.Unlock()
+	syscall.Kill(-pgid, syscall.SIGHUP)
+	go func() {
+		time.Sleep(3 * time.Second)
+		syscall.Kill(-pgid, syscall.SIGKILL)
+	}()
 }
 
 // HandleInput applies one frame from the server to its session. Frames for
@@ -268,8 +334,12 @@ func (m *Manager) HandleInput(sessionID string, payload []byte) {
 	m.mu.Lock()
 	s := m.sessions[sessionID]
 	m.mu.Unlock()
-	if s == nil || s.master == nil {
+	if s == nil {
 		return
+	}
+	master := s.pty()
+	if master == nil {
+		return // still starting; the browser has not seen a prompt yet
 	}
 	var f protocol.PtyFrame
 	if err := json.Unmarshal(payload, &f); err != nil {
@@ -285,9 +355,9 @@ func (m *Manager) HandleInput(sessionID string, payload []byte) {
 		case s.input <- struct{}{}:
 		default:
 		}
-		s.master.Write(data)
+		master.Write(data)
 	case "r":
-		setSize(s.master, f.Cols, f.Rows)
+		setSize(master, f.Cols, f.Rows)
 	case "c":
 		m.terminate(s, "closed by user")
 	}

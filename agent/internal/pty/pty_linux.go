@@ -23,15 +23,30 @@ func openPTY() (*os.File, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	var unlock int32
-	if err := ioctl(master.Fd(), syscall.TIOCSPTLCK, uintptr(unsafe.Pointer(&unlock))); err != nil {
+	// Not Fd(): that would switch the master to blocking mode, and a Read
+	// blocked in the kernel is not woken by Close.
+	rc, err := master.SyscallConn()
+	if err != nil {
 		master.Close()
-		return nil, "", fmt.Errorf("unlockpt: %w", err)
+		return nil, "", err
 	}
+	var unlock int32
 	var n uint32
-	if err := ioctl(master.Fd(), syscall.TIOCGPTN, uintptr(unsafe.Pointer(&n))); err != nil {
+	var ioErr error
+	if err := rc.Control(func(fd uintptr) {
+		if ioErr = ioctl(fd, syscall.TIOCSPTLCK, uintptr(unsafe.Pointer(&unlock))); ioErr != nil {
+			ioErr = fmt.Errorf("unlockpt: %w", ioErr)
+			return
+		}
+		if ioErr = ioctl(fd, syscall.TIOCGPTN, uintptr(unsafe.Pointer(&n))); ioErr != nil {
+			ioErr = fmt.Errorf("ptsname: %w", ioErr)
+		}
+	}); err != nil {
+		ioErr = err
+	}
+	if ioErr != nil {
 		master.Close()
-		return nil, "", fmt.Errorf("ptsname: %w", err)
+		return nil, "", ioErr
 	}
 	return master, fmt.Sprintf("/dev/pts/%d", n), nil
 }
@@ -40,10 +55,25 @@ type winsize struct {
 	Rows, Cols, X, Y uint16
 }
 
+// setSize applies a window size, clamped to MaxCols x MaxRows. It goes
+// through SyscallConn rather than Fd(): the session's exit path may close the
+// master concurrently, and a raw fd number read before that Close could by
+// then name some other file. Control holds the descriptor open meanwhile.
 func setSize(f *os.File, cols, rows uint16) error {
 	if cols == 0 || rows == 0 {
 		return nil
 	}
+	cols, rows = clampSize(cols, rows)
 	ws := winsize{Rows: rows, Cols: cols}
-	return ioctl(f.Fd(), syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&ws)))
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var ioErr error
+	if err := rc.Control(func(fd uintptr) {
+		ioErr = ioctl(fd, syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&ws)))
+	}); err != nil {
+		return err
+	}
+	return ioErr
 }
