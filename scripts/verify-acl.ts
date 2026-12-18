@@ -6,6 +6,7 @@
  * mosquitto.conf.
  */
 import "dotenv/config";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import mqtt, { type MqttClient } from "mqtt";
@@ -19,7 +20,11 @@ const CONTROL = "$CONTROL/dynamic-security/v1";
 const RESPONSE = "$CONTROL/dynamic-security/v1/response";
 const A = "test-device-aaa";
 const B = "test-device-bbb";
-const PASS = "test-password-not-secret-1234";
+// Fresh per run: the observer below can read every zenstier/# topic
+// (rotation passwords, terminal keystrokes), so a run that dies before its
+// cleanup must not leave a credential anyone could guess. `pnpm
+// dynsec:reconcile --fix` removes leftovers (every `test-` client and this role).
+const PASS = randomBytes(24).toString("base64url");
 const OBSERVER = "test-observer-zzz";
 const OBSERVER_ROLE = "zenstier-acltest-observer";
 
@@ -117,8 +122,39 @@ async function publishReaches(
   });
 }
 
+let adminClient: MqttClient | null = null;
+let cleaning: Promise<void> | null = null;
+
+/**
+ * Removes every throwaway credential and the observer role. Runs on success,
+ * failure and Ctrl-C alike; each delete tolerates "not found".
+ */
+function cleanup(): Promise<void> {
+  cleaning ??= (async () => {
+    const adm = adminClient ?? (await admin().catch(() => null));
+    if (!adm) {
+      console.error("cleanup: could not reach the broker as admin; run `pnpm dynsec:reconcile --fix`");
+      return;
+    }
+    for (const username of [A, B, OBSERVER]) {
+      await ctrl(adm, [{ command: "deleteClient", username }]).catch(() => undefined);
+    }
+    await ctrl(adm, [{ command: "deleteRole", rolename: OBSERVER_ROLE }]).catch(() => undefined);
+    await adm.endAsync().catch(() => undefined);
+  })();
+  return cleaning;
+}
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => {
+    console.error(`\n${signal}: removing test credentials`);
+    void cleanup().finally(() => process.exit(130));
+  });
+}
+
 async function main() {
   const adm = await admin();
+  adminClient = adm;
   for (const id of [A, B]) {
     await ctrl(adm, [
       {
@@ -240,17 +276,19 @@ async function main() {
   check("live session terminated by deleteClient", wasConnected && kicked);
 
   a.end(true);
-  await ctrl(adm, [{ command: "deleteClient", username: B }]);
   await server.endAsync();
-  await ctrl(adm, [{ command: "deleteClient", username: OBSERVER }]);
-  await ctrl(adm, [{ command: "deleteRole", rolename: OBSERVER_ROLE }]);
-  await adm.endAsync();
-
-  console.log(`\n${failed === 0 ? "✓" : "✗"} ${passed} passed, ${failed} failed`);
-  process.exit(failed === 0 ? 0 : 1);
 }
 
-main().catch((e) => {
-  console.error("suite error:", e);
-  process.exit(1);
-});
+main()
+  .then(
+    () => 0,
+    (e) => {
+      console.error("suite error:", e);
+      return 1;
+    },
+  )
+  .then(async (code) => {
+    await cleanup();
+    console.log(`\n${failed === 0 && code === 0 ? "✓" : "✗"} ${passed} passed, ${failed} failed`);
+    process.exit(failed === 0 && code === 0 ? 0 : 1);
+  });
