@@ -3,7 +3,7 @@ import { AuditAction } from "@/generated/prisma/enums";
 import { env } from "@/server/config/env";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
-import { mayRegister } from "./auth.service";
+import { mayRegisterVerifiedEmail } from "./auth.service";
 
 const log = logger.child({ module: "sso" });
 
@@ -59,7 +59,7 @@ export async function checkSsoSignIn(attempt: SsoAttempt): Promise<true | SsoDen
   });
   if (existing) return true;
 
-  if (env.OIDC_AUTO_PROVISION || (await mayRegister(email))) return true;
+  if (env.OIDC_AUTO_PROVISION || (await mayRegisterVerifiedEmail(email))) return true;
 
   log.warn("sso sign-in refused: no account and sign-up closed", { email });
   return "SsoNotInvited";

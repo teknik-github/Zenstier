@@ -1,4 +1,3 @@
-import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/server/modules/auth/session";
 import { acceptInvite, TeamError } from "@/server/modules/teams/team.service";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -11,9 +10,35 @@ export default async function InvitePage({
   const { token } = await params;
   const user = await getCurrentUser();
 
-  // Not signed in: send them to login and come back here afterwards.
+  // Not signed in: offer to sign in (and come back here) or to create the
+  // account from this link. Nothing is accepted until an account opens it.
   if (!user) {
-    redirect(`/login?callbackUrl=${encodeURIComponent(`/invite/${token}`)}`);
+    const back = `/invite/${token}`;
+    return (
+      <div className="flex min-h-svh items-center justify-center bg-muted p-6">
+        <Card className="w-full max-w-md">
+          <CardHeader>
+            <CardTitle>You were invited to a Zenstier team</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              Sign in with the invited address, or create an account with it from this link.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button render={<Link href={`/register?invite=${encodeURIComponent(token)}`} />}>
+                Create an account
+              </Button>
+              <Button
+                variant="outline"
+                render={<Link href={`/login?callbackUrl=${encodeURIComponent(back)}`} />}
+              >
+                Sign in
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
   }
 
   let error: string | null = null;

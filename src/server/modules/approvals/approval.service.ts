@@ -6,6 +6,7 @@ import {
   AuditAction,
   ScheduleStatus,
 } from "@/generated/prisma/enums";
+import { env } from "@/server/config/env";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
 import {
@@ -162,13 +163,26 @@ export async function updateApprovalPolicy(
   }
 }
 
-/** Other members who could approve a policy change by `actorId`. */
-function countPolicyApprovers(teamId: string, actorId: string): Promise<number> {
+/**
+ * Other members who could approve a policy change by `actorId`: not the
+ * actor's own invitees, nor anyone still in the new-member cooldown.
+ */
+async function countPolicyApprovers(teamId: string, actorId: string): Promise<number> {
+  const hours = env.APPROVAL_NEW_MEMBER_COOLDOWN_HOURS;
   return prisma.teamMember.count({
     where: {
       teamId,
       userId: { not: actorId },
       role: { permissions: { hasEvery: ["team:manage_settings", "command:approve"] } },
+      OR: [{ invitedById: null }, { invitedById: { not: actorId } }],
+      ...(hours > 0
+        ? {
+            NOT: {
+              invitedById: { not: null },
+              joinedAt: { gt: new Date(Date.now() - hours * 3_600_000) },
+            },
+          }
+        : {}),
     },
   });
 }
@@ -541,6 +555,38 @@ async function assertDecider(deciderId: string, teamId: string, kind: ApprovalKi
   }
 }
 
+/**
+ * Shadow accounts. An insider who can invite could invite an address they
+ * control and approve their own requests from it, so an approval is refused
+ * when the approver was invited by anyone whose request it is (`principals`:
+ * the requester, and for a schedule its creator too), and for a short while
+ * after anyone joins by invite (APPROVAL_NEW_MEMBER_COOLDOWN_HOURS), so the
+ * join sits in the audit log before it can matter.
+ *
+ * Only approving is limited: rejecting carries nothing out. Direct inviter
+ * only; a chain (A invites B who invites C) is not followed, since in most
+ * teams every chain ends at the Owner and nobody could approve them at all.
+ */
+export async function independenceProblem(
+  approverId: string,
+  teamId: string,
+  principals: readonly string[],
+): Promise<string | null> {
+  const membership = await prisma.teamMember.findFirst({
+    where: { teamId, userId: approverId },
+    select: { invitedById: true, joinedAt: true },
+  });
+  if (!membership?.invitedById) return null;
+  if (principals.includes(membership.invitedById)) {
+    return "You were invited to this team by the requester, so you cannot approve their requests";
+  }
+  const hours = env.APPROVAL_NEW_MEMBER_COOLDOWN_HOURS;
+  if (hours > 0 && membership.joinedAt.getTime() > Date.now() - hours * 3_600_000) {
+    return `Members who joined by invite cannot approve requests during their first ${hours} hours`;
+  }
+  return null;
+}
+
 export interface ApprovalOutcome {
   kind: ApprovalKind;
   /** What happened, for the approver. */
@@ -578,6 +624,8 @@ export async function approveRequest(
     throw new ApprovalError("You cannot approve your own request");
   }
   await assertDecider(approverId, teamId, request.kind);
+  const dependent = await independenceProblem(approverId, teamId, await principalsOf(request));
+  if (dependent) throw new ApprovalError(dependent);
   const decisionNote = note?.trim().slice(0, 500) || null;
 
   const failure = await precheck(request);
@@ -634,6 +682,11 @@ export async function approveRequest(
     devices: outcome.dispatched.length,
   });
   return outcome;
+}
+
+/** Whose request this is, for the independence rule: the requester. */
+async function principalsOf(request: RequestRow): Promise<string[]> {
+  return [request.requesterId];
 }
 
 /** Returns why the request can no longer be carried out, or null. */

@@ -222,6 +222,44 @@ async function main() {
   await cancelRequest(operator.id, team.id, toCancel.approval!.requestId);
   ok("requester cancelled their own request");
 
+  console.log("\nShadow accounts (inviter rule, new-member cooldown):");
+  {
+    // An Admin (holds command:approve) the requester invited, as an insider
+    // inviting an address they control would.
+    const shadow = await mkUser("shadow");
+    const fresh = await mkUser("fresh");
+    const adminRole = roleBy("Admin");
+    await prisma.teamMember.createMany({
+      data: [
+        { teamId: team.id, userId: shadow.id, roleId: adminRole.id, invitedById: operator.id, joinedAt: new Date(Date.now() - 30 * 86_400_000) },
+        { teamId: team.id, userId: fresh.id, roleId: adminRole.id, invitedById: owner.id },
+      ],
+    });
+    const held = await dispatchCommand(operator.id, team.id, input("rm -rf /shadow", deviceIds.slice(0, 1)));
+    await mustRejectWith("the member the requester invited cannot approve, however long ago", "invited to this team by the requester", () =>
+      approveRequest(shadow.id, team.id, held.approval!.requestId),
+    );
+    await mustRejectWith("a member who joined by invite just now cannot approve yet", "first", () =>
+      approveRequest(fresh.id, team.id, held.approval!.requestId),
+    );
+    expect(
+      "the request is still pending after both refusals",
+      (await prisma.commandApprovalRequest.findUniqueOrThrow({ where: { id: held.approval!.requestId } })).status === "PENDING",
+    );
+    await rejectRequest(shadow.id, team.id, held.approval!.requestId, "rejecting carries nothing out");
+    ok("rejecting is still allowed (it carries nothing out)");
+    await prisma.teamMember.updateMany({
+      where: { teamId: team.id, userId: fresh.id },
+      data: { joinedAt: new Date(Date.now() - 3 * 86_400_000) },
+    });
+    const held2 = await dispatchCommand(operator.id, team.id, input("rm -rf /shadow2", deviceIds.slice(0, 1)));
+    await mustRejectWith("after the cooldown an unrelated invitee approves (dispatch then fails offline)", "offline", () =>
+      approveRequest(fresh.id, team.id, held2.approval!.requestId),
+    );
+    await prisma.teamMember.deleteMany({ where: { teamId: team.id, userId: { in: [shadow.id, fresh.id] } } });
+    await prisma.user.deleteMany({ where: { id: { in: [shadow.id, fresh.id] } } });
+  }
+
   console.log("\nExpiry:");
   const toExpire = await dispatchCommand(operator.id, team.id, input("rm -rf /b", deviceIds.slice(0, 1)));
   await prisma.commandApprovalRequest.update({
