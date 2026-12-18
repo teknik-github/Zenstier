@@ -268,6 +268,15 @@ const envSchema = z.object({
   LOGIN_LOCKOUT_THRESHOLD: z.coerce.number().int().min(3).max(100).default(8),
   LOGIN_LOCKOUT_WINDOW_MINUTES: z.coerce.number().int().positive().max(24 * 60).default(15),
   LOGIN_LOCKOUT_MINUTES: z.coerce.number().int().positive().max(24 * 60).default(15),
+  /**
+   * Sign-in attempts per 15 minutes, summed over every request whose address
+   * cannot be verified (no TRUSTED_PROXIES, or a request that bypassed the
+   * proxy). Such an address is client-controlled, so the per-address limit
+   * alone would not stop a password spray that varies X-Forwarded-For.
+   * Successful sign-ins are refunded. 0 turns it off. Configure
+   * TRUSTED_PROXIES and this never applies.
+   */
+  LOGIN_UNVERIFIED_LIMIT: z.coerce.number().int().min(0).max(100_000).default(300),
 
   /** Disables the MQTT worker; useful for `next build` and unit tests. */
   ZENSTIER_DISABLE_WORKER: z

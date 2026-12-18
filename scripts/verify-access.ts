@@ -90,6 +90,8 @@ async function main() {
 
   const suffix = Date.now();
   const password = "correct-horse-battery";
+  const cleanupEmails: string[] = [];
+  const cleanupKeys: string[] = [];
   const mkUser = async (tag: string) =>
     prisma.user.create({
       data: {
@@ -433,6 +435,89 @@ async function main() {
       })) === 1,
     );
 
+    // ── Sign-in reservation ─────────────────────────────────────────────
+    console.log("\nSign-in reservation (parallel attempts)");
+    {
+      const tail = (suffix % 200) + 1;
+      const raceEmail = `access-race-${suffix}@test.local`;
+      cleanupEmails.push(raceEmail);
+      await prisma.user.create({
+        data: { email: raceEmail, name: "Race", passwordHash: await hashPassword(password) },
+      });
+      const burst = await Promise.all(
+        Array.from({ length: threshold * 3 }, (_, i) =>
+          attemptPasswordLogin({ email: raceEmail, password: "wrong-password-x" }, fromIp(`198.20.${i}.${tail}`)),
+        ),
+      );
+      const reasons = burst.map((r) => (r.ok ? "ok" : r.reason));
+      const invalid = reasons.filter((r) => r === "invalid").length;
+      expect(
+        `${threshold * 3} parallel guesses: only ${threshold} reach the password check, the rest are refused as locked`,
+        invalid === threshold - 1 && reasons.filter((r) => r === "locked").length === threshold * 2 + 1,
+        reasons.join(","),
+      );
+      const afterBurst = await attemptPasswordLogin({ email: raceEmail, password }, fromIp(`198.20.250.${tail}`));
+      expect("the right password is refused after the burst", !afterBurst.ok && afterBurst.reason === "locked");
+      expect(
+        "the burst lock is audited once",
+        (await prisma.auditLog.count({ where: { action: "USER_ACCOUNT_LOCKED", metadata: { path: ["email"], equals: raceEmail } } })) === 1,
+      );
+
+      const ghosts = Array.from({ length: 40 }, (_, i) => `access-spray-${i}-${suffix}@test.local`);
+      cleanupEmails.push(...ghosts);
+      const sprayIp = `198.21.0.${tail}`;
+      cleanupKeys.push(`zenstier:rl:login:ip:${sprayIp}`);
+      const spray = await Promise.all(
+        ghosts.map((email) => attemptPasswordLogin({ email, password: "wrong-password-x" }, fromIp(sprayIp))),
+      );
+      const passedIp = spray.filter((r) => !r.ok && r.reason !== "rate_limited").length;
+      expect(
+        `40 parallel guesses from one address at 40 accounts: exactly 20 get through (${passedIp})`,
+        passedIp === 20,
+      );
+
+      const busyIp = `198.21.1.${tail}`;
+      cleanupKeys.push(`zenstier:rl:login:ip:${busyIp}`);
+      let allOk = true;
+      for (let i = 0; i < 25; i++) {
+        const r = await attemptPasswordLogin({ email: member.email, password }, fromIp(busyIp));
+        allOk &&= r.ok;
+      }
+      expect("25 successful sign-ins from one address are never rate-limited (refunded)", allOk);
+
+      // No trusted proxy: the address is whatever the client wrote, so a
+      // changing header must still hit the shared unverified bucket.
+      const originalUnverified = env.LOGIN_UNVERIFIED_LIMIT;
+      cleanupKeys.push("zenstier:rl:login:unverified");
+      await redis().del("zenstier:rl:login:unverified");
+      env.TRUSTED_PROXIES = "";
+      env.LOGIN_UNVERIFIED_LIMIT = 5;
+      try {
+        const spoofed: string[] = [];
+        for (let i = 0; i < 8; i++) {
+          const email = `access-spoof-${i}-${suffix}@test.local`;
+          cleanupEmails.push(email);
+          cleanupKeys.push(`zenstier:rl:login:ip:198.22.${i}.${tail}`);
+          const r = await attemptPasswordLogin({ email, password: "wrong-password-x" }, fromIp(`198.22.${i}.${tail}`));
+          spoofed.push(r.ok ? "ok" : r.reason);
+        }
+        expect(
+          "without a trusted proxy, a new X-Forwarded-For per guess still hits the shared limit",
+          spoofed.slice(0, 5).every((r) => r === "invalid") && spoofed.slice(5).every((r) => r === "rate_limited"),
+          spoofed.join(","),
+        );
+        env.TRUSTED_PROXIES = "1";
+        const email = `access-spoof-trusted-${suffix}@test.local`;
+        cleanupEmails.push(email);
+        cleanupKeys.push(`zenstier:rl:login:ip:198.22.100.${tail}`);
+        const trusted = await attemptPasswordLogin({ email, password: "wrong-password-x" }, fromIp(`198.22.100.${tail}`));
+        expect("a verified address is not charged to the unverified bucket", !trusted.ok && trusted.reason === "invalid");
+      } finally {
+        env.TRUSTED_PROXIES = "1";
+        env.LOGIN_UNVERIFIED_LIMIT = originalUnverified;
+      }
+    }
+
     // ── Two-factor codes work once ──────────────────────────────────────
     console.log("\nTwo-factor codes work once");
     {
@@ -515,10 +600,12 @@ async function main() {
   } finally {
     env.TRUSTED_PROXIES = originalProxies;
     env.BLOCKED_IPS = originalBlocked;
-    const emails = [member.email, owner.email, `access-nobody-${suffix}@test.local`];
+    const emails = [member.email, owner.email, `access-nobody-${suffix}@test.local`, ...cleanupEmails];
     await redis().del(
       ...emails.flatMap((e) => [`zenstier:lock:login:${e}`, `zenstier:rl:login:acct:${e}`]),
+      ...cleanupKeys,
     );
+    await prisma.user.deleteMany({ where: { email: { in: cleanupEmails } } });
     await prisma.team.delete({ where: { id: team.id } });
     await prisma.user.deleteMany({ where: { id: { in: [owner.id, member.id] } } });
   }
