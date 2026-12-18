@@ -48,7 +48,7 @@ bold "==> Environment"
 gen() { openssl rand -base64 "${1:-24}" | tr -d '/+=\n' | cut -c1-"${2:-32}"; }
 
 # Prefer a routable address so agents on other machines can reach the broker.
-source "${REPO_ROOT}/scripts/lib/lan-ip.sh"
+source "${ROOT}/scripts/lib/lan-ip.sh"
 LAN_IP="${ZENSTIER_LAN_IP:-$(detect_lan_ip)}"
 LAN_IP="${LAN_IP:-localhost}"
 
