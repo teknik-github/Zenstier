@@ -12,6 +12,7 @@ import {
   safeFetch,
 } from "@/server/infrastructure/net/safe-fetch";
 import { prisma } from "@/server/infrastructure/db/prisma";
+import { open as openSealed, seal } from "@/server/infrastructure/crypto/secret-box";
 import { logger } from "@/server/infrastructure/logger/logger";
 import { consumeRateLimit } from "@/server/infrastructure/ratelimit/ratelimit";
 import { failingChecksByDevice } from "@/server/modules/compliance/compliance.service";
@@ -196,6 +197,51 @@ export async function deleteRule(
   });
 }
 
+/**
+ * The alert channel's Telegram bot token is sealed at rest like the gateway's
+ * (secret-box.ts), under its own purpose. Rows written before that hold the
+ * token in clear; a clear token always starts with the bot's numeric id, a
+ * sealed one with "v1:", so the two never look alike.
+ */
+const ALERT_BOT_TOKEN_PURPOSE = "alert-telegram-bot-token";
+
+function isSealed(stored: string): boolean {
+  return stored.startsWith("v1:");
+}
+
+export function sealAlertBotToken(token: string): string {
+  return seal(token, ALERT_BOT_TOKEN_PURPOSE);
+}
+
+/** Opens a stored token; a legacy clear one is returned as it is. */
+export function openAlertBotToken(stored: string): string {
+  return isSealed(stored) ? openSealed(stored, ALERT_BOT_TOKEN_PURPOSE) : stored;
+}
+
+/**
+ * Re-seals alert bot tokens still stored in clear. Idempotent; the worker runs
+ * it at start and `pnpm secrets:seal` runs it on demand. Needs AUTH_SECRET,
+ * which is why this is app code and not a SQL migration.
+ */
+export async function sealLegacyAlertBotTokens(): Promise<number> {
+  const rows = await prisma.team.findMany({
+    where: { telegramBotToken: { not: null }, NOT: { telegramBotToken: { startsWith: "v1:" } } },
+    select: { id: true, telegramBotToken: true },
+  });
+  let sealed = 0;
+  for (const row of rows) {
+    const clear = row.telegramBotToken!;
+    // Conditional on the old value, so a token changed meanwhile is kept.
+    const res = await prisma.team.updateMany({
+      where: { id: row.id, telegramBotToken: clear },
+      data: { telegramBotToken: sealAlertBotToken(clear) },
+    });
+    sealed += res.count;
+  }
+  if (sealed) log.info("sealed legacy alert bot tokens", { count: sealed });
+  return sealed;
+}
+
 export interface NotificationSettings {
   webhookUrl?: string | null;
   telegramBotToken?: string | null;
@@ -234,7 +280,7 @@ export async function setNotificationSettings(
       // An empty token means "leave it as it is": the UI never renders the
       // stored value back, so submitting the form must not wipe it.
       ...(input.telegramBotToken
-        ? { telegramBotToken: input.telegramBotToken }
+        ? { telegramBotToken: sealAlertBotToken(input.telegramBotToken) }
         : {}),
       telegramChatId: input.telegramChatId ?? null,
     },
@@ -281,10 +327,17 @@ export async function clearTelegram(userId: string, teamId: string) {
  * contained an underscore is worse than an unformatted one.
  */
 async function sendTelegram(
-  token: string,
+  storedToken: string,
   chatId: string,
   text: string,
 ): Promise<{ ok: boolean; error?: string }> {
+  let token: string;
+  try {
+    token = openAlertBotToken(storedToken);
+  } catch {
+    // Sealed under another AUTH_SECRET (rotated) or tampered with.
+    return { ok: false, error: "the stored bot token cannot be decrypted; enter it again" };
+  }
   try {
     const response = await fetch(
       `${env.TELEGRAM_API_BASE.replace(/\/$/, "")}/bot${token}/sendMessage`,
@@ -310,7 +363,7 @@ async function sendTelegram(
       error: body.description ?? `HTTP ${response.status}`,
     };
   } catch (err) {
-    return { ok: false, error: String(err) };
+    return { ok: false, error: String(err).replaceAll(token, "***") };
   }
 }
 

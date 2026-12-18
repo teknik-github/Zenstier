@@ -335,10 +335,24 @@ export async function handlePtyOutput(publicDeviceId: string, sessionId: string,
   }
 }
 
-/** Worker hook for the pty_open result: a refusal closes the session. */
-export async function handleOpenResult(commandId: string, status: string | undefined, error: string | undefined) {
+/**
+ * Worker hook for the pty_open result: a refusal closes the session. Only the
+ * device the session was opened on may close it this way; `publicDeviceId`
+ * comes from the result topic, which the broker ACL ties to the sender.
+ */
+export async function handleOpenResult(
+  publicDeviceId: string,
+  commandId: string,
+  status: string | undefined,
+  error: string | undefined,
+) {
   if (status === "completed") return;
   const sessionId = commandId.slice(TERMINAL_ID_PREFIX.length);
+  const s = await lookup(sessionId);
+  if (!s || s.deviceId !== publicDeviceId) {
+    if (s) log.error("device answered another device's terminal", { deviceId: publicDeviceId, sessionId });
+    return;
+  }
   await closeSession(sessionId, error ?? `Agent could not open a terminal (${status ?? "unknown"})`, null);
 }
 

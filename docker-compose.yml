@@ -1,10 +1,30 @@
 name: zenstier
 
+# Hardening shared by every service: images pinned by digest (the tag is kept
+# in a comment; bump both together, `docker buildx imagetools inspect
+# <image>:<tag>` prints the digest), no privilege gain through setuid
+# binaries, no Linux capabilities, a read-only root filesystem, and a
+# non-root user from the start, so no entrypoint has to chown or drop
+# privileges. Data lives only in the named volumes and tmpfs mounts below.
+x-hardening: &hardening
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  read_only: true
+
 services:
   postgres:
-    image: postgres:17-alpine
+    # postgres:17-alpine
+    image: postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
     container_name: zenstier-postgres
     restart: unless-stopped
+    <<: *hardening
+    # uid 70 in the alpine image, the owner of the data volume. Volumes made
+    # by older releases (entrypoint run as root) are already owned by it.
+    user: postgres
+    tmpfs:
+      - /var/run/postgresql:uid=70,gid=70,mode=3777,size=16m
+      - /tmp:mode=1777,size=64m
+    shm_size: 128m
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-zenstier}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
@@ -21,14 +41,34 @@ services:
     networks: [zenstier]
 
   redis:
-    image: redis:7-alpine
+    # redis:7-alpine
+    image: redis@sha256:57e4255cc971b1c8d6f8a6ca283ac01bc3ecdd914273ef6bfaede87aaecd6541
     container_name: zenstier-redis
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "no", "--save", ""]
+    <<: *hardening
+    user: redis
+    environment:
+      # Also in REDIS_URL (redis://:<password>@host:port) for the app.
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (scripts/bootstrap.sh adds it)}
+    # The password reaches redis-server through a 0600 config file on a
+    # private tmpfs, never on its command line, where every local user could
+    # read it in `ps`. Nothing is persisted: the bus, rate limits and locks
+    # are all transient.
+    command:
+      - sh
+      - -c
+      - >-
+        umask 077 &&
+        printf 'requirepass "%s"\n' "$$REDIS_PASSWORD" > /data/redis.conf &&
+        exec redis-server /data/redis.conf --appendonly no --save "" --dir /data
+    tmpfs:
+      - /data:mode=0700,uid=999,gid=1000,size=16m
     ports:
       - "127.0.0.1:6385:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      # REDISCLI_AUTH keeps the password out of argv; PONG proves the
+      # password works, not only that the port answers.
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -38,9 +78,14 @@ services:
     # eclipse-mosquitto:2.1.2-alpine plus the zenstier-ip-policy plugin, which
     # mosquitto.conf loads (a stock image would refuse to start with it).
     build: ./infra/mosquitto
+    # Built locally; the base image is pinned by digest in the Dockerfile.
     image: zenstier-mosquitto:2.1.2-ippolicy1
     container_name: zenstier-mosquitto
     restart: unless-stopped
+    <<: *hardening
+    # The image's mosquitto user. Started as it, the broker never runs as
+    # root; the data volume and server.key (gen-dev-ca.sh) belong to 1883.
+    user: "1883:1883"
     # The dynamic-security admin lives in .env.broker (0600, written by
     # scripts/bootstrap.sh), not in .env: Next.js and the worker load .env and
     # have no use for it. The broker reads MOSQUITTO_DYNSEC_PASSWORD on its

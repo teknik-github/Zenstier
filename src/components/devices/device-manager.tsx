@@ -191,6 +191,7 @@ function DeviceList({
 }) {
   const { status: liveStatus, facts: liveFacts } = useEventStream();
   const [pending, startTransition] = useTransition();
+  const [actionError, setActionError] = useState<string | null>(null);
 
   if (devices.length === 0) {
     return (
@@ -202,6 +203,11 @@ function DeviceList({
 
   return (
     <div className="space-y-2">
+      {actionError && (
+        <p role="alert" className="text-sm text-destructive">
+          {actionError}
+        </p>
+      )}
       {devices.map((device) => {
         const live = liveStatus[device.deviceId];
         const status = live?.status ?? device.status;
@@ -274,7 +280,8 @@ function DeviceList({
                 disabled={pending}
                 onConfirm={() =>
                   startTransition(async () => {
-                    await revokeDeviceAction(device.deviceId);
+                    const result = await revokeDeviceAction(device.deviceId);
+                    setActionError(result.ok ? null : (result.error ?? "Revoke failed"));
                   })
                 }
                 trigger={
@@ -293,7 +300,8 @@ function DeviceList({
                 disabled={pending}
                 onConfirm={() =>
                   startTransition(async () => {
-                    await deleteDeviceAction(device.deviceId);
+                    const result = await deleteDeviceAction(device.deviceId);
+                    setActionError(result.ok ? null : (result.error ?? "Delete failed"));
                   })
                 }
                 trigger={

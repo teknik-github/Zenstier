@@ -63,6 +63,8 @@ const CREDENTIAL_ROTATION_INTERVAL_MS = 5_000;
  * with a lost state file needs it.
  */
 const IP_POLICY_SYNC_INTERVAL_MS = 5 * 60_000;
+/** Orphaned device credentials are removed after two consecutive sightings. */
+const BROKER_ORPHAN_INTERVAL_MS = 10 * 60_000;
 /** Deletes AI conversations past each team's retention setting. */
 const AI_RETENTION_INTERVAL_MS = 60 * 60_000;
 /** Telegram bots: start/stop poll loops, send approval cards. */
@@ -287,6 +289,11 @@ async function main() {
 
   const stopHeartbeat = startWorkerHeartbeat(() => client?.connected ?? false);
 
+  // One-off data migration: alert bot tokens written before they were sealed.
+  void import("@/server/modules/alerts/alert.service")
+    .then(({ sealLegacyAlertBotTokens }) => sealLegacyAlertBotTokens())
+    .catch((err) => log.error("could not seal legacy alert bot tokens", { error: String(err) }));
+
   const runIpPolicySync = timed("ip_policy_sync", async () => {
     const { syncBrokerPolicies } = await import(
       "@/server/modules/devices/ip-policy"
@@ -298,6 +305,18 @@ async function main() {
       log.error("device address policy sync failed", { error: String(err) }),
     );
   }, IP_POLICY_SYNC_INTERVAL_MS);
+
+  const runOrphanSweep = timed("broker_orphans", async () => {
+    const { sweepOrphanCredentials } = await import(
+      "@/server/modules/devices/broker-orphans"
+    );
+    await sweepOrphanCredentials();
+  });
+  const orphanSweep = setInterval(() => {
+    void runOrphanSweep().catch((err) =>
+      log.error("orphaned credential sweep failed", { error: String(err) }),
+    );
+  }, BROKER_ORPHAN_INTERVAL_MS);
 
   const runReap = timed("reaper", reap);
   const reaper = setInterval(() => void runReap().catch((err) =>
@@ -439,6 +458,7 @@ async function main() {
     clearInterval(rollouts);
     clearInterval(credentialRotation);
     clearInterval(ipPolicySync);
+    clearInterval(orphanSweep);
     clearInterval(telegramTimer);
     clearInterval(vulnScan);
     try {

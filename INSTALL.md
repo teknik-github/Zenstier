@@ -143,7 +143,7 @@ Both should report `0 failed`. They are worth running after any change to
 | Dashboard | 3020 | `0.0.0.0` |
 | Mosquitto MQTTS | 8883 | `127.0.0.1` and `BROKER_BIND_IP` — agents connect here |
 | PostgreSQL | 5480 | loopback only |
-| Redis | 6385 | loopback only |
+| Redis | 6385 | loopback only, `requirepass` (`REDIS_PASSWORD`) |
 
 Mosquitto's plaintext 1883 listener is bound to the container's loopback and is
 never published: it exists only for the healthcheck, which needs no
@@ -873,7 +873,9 @@ alert** to confirm before relying on it.
   the payload carries a rendered `text` field and structured data.
 - **Telegram** — create a bot with `@BotFather`, add it to your group, then
   read the chat ID from `api.telegram.org/bot<token>/getUpdates`. The token is
-  stored write-only and never rendered back.
+  stored write-only, sealed with a key derived from `AUTH_SECRET` (like the
+  Telegram gateway's), and never rendered back. Rotating `AUTH_SECRET` makes
+  it unreadable: enter it again afterwards.
 
 If the official Telegram host is blocked where you run Zenstier, point
 `TELEGRAM_API_BASE` at a mirror.
@@ -1218,7 +1220,30 @@ leaves the rest alone.
   on `0.0.0.0`.
 
 Then recreate the broker so the new port binding and healthcheck apply
-(`docker compose up -d mosquitto`) and restart the dashboard and worker. Until
+(`docker compose up -d mosquitto`) and restart the dashboard and worker.
+
+**Upgrading from a release before the Redis password and container
+hardening.** `docker compose` refuses to start without `REDIS_PASSWORD`, so:
+
+1. Rerun `./scripts/bootstrap.sh`. It adds `REDIS_PASSWORD` to `.env` and puts
+   the same password into `REDIS_URL` (`redis://:<password>@localhost:6385`).
+   By hand: generate an alphanumeric password, add `REDIS_PASSWORD=<it>` and
+   change `REDIS_URL` to carry it.
+2. `docker compose up -d --build` recreates all three containers: Redis with
+   `requirepass`, and every service as a non-root user with no capabilities,
+   `no-new-privileges` and a read-only root filesystem, on digest-pinned
+   images. Redis holds nothing durable (the event bus, rate limits, locks), so
+   recreating it loses nothing that matters. Postgres and Mosquitto keep their
+   volumes; their data is already owned by the users they now start as.
+3. Restart the dashboard and worker straight away: until they load the new
+   `REDIS_URL` they cannot reach Redis, and login fails closed meanwhile.
+4. The worker seals alert-channel Telegram bot tokens still stored in clear
+   when it starts; `pnpm secrets:seal` does the same on demand and reports
+   what is left.
+
+Enrollment no longer stores the device's MQTT password anywhere before the
+agent claims its token (it used to sit in Redis for up to 24 hours); a token
+issued by an older release still enrolls, with a fresh password. Until
 you do, scripts still find the admin credential in `.env`, with a warning. The interactive terminal, for example, needs the
 `pty` topic ACLs and does not work until the seed has run; live log views
 likewise need the `logs` topic ACLs.
@@ -1253,6 +1278,16 @@ The default setup is a **development** one. Before exposing it:
   it.
 - **Keep the CA key offline** (see "Certificates and the CA key") and bind the
   broker to a LAN or VPN address with `DOCKER-USER` rules (see "Ports").
+- **Deleting a device revokes its broker credential first.** If the broker
+  refuses, the delete is refused too, so a deleted device can never keep a
+  working credential. Credentials that end up orphaned anyway (a restore, a
+  manual SQL fix) are removed by the worker on its second consecutive
+  10-minute sweep; it refuses to remove anything when the database knows no
+  device credentials at all, or when the orphans are more than a quarter of
+  the broker's (and more than ten), which looks like a wrong `DATABASE_URL`.
+  Those cases are logged; `pnpm dynsec:reconcile [--fix]` handles them by
+  hand. Several databases sharing one broker (as in development) see each
+  other's credentials as orphans: keep that to short-lived test runs.
 - **Back up Postgres.** It holds the audit trail, which is the point of the
   product.
 - **Leave `ALLOW_PUBLIC_REGISTRATION=false`.** Create the first account with

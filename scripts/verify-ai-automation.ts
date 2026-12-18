@@ -27,6 +27,7 @@ type ChatRequest = { model: string; messages: ChatMessage[]; tools?: { function:
 
 const requests: ChatRequest[] = [];
 const telegrams: string[] = [];
+const telegramPaths: string[] = [];
 let responder: (req: ChatRequest) => StubReply = () => ({ text: "no responder" });
 
 function sse(res: ServerResponse, obj: unknown) {
@@ -40,6 +41,7 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const raw = Buffer.concat(chunks).toString("utf8");
     if (req.url?.startsWith("/bot") && req.url.endsWith("/sendMessage")) {
       telegrams.push((JSON.parse(raw) as { text: string }).text);
+      telegramPaths.push(req.url);
       res.writeHead(200, { "Content-Type": "application/json" }).end('{"ok":true}');
       return;
     }
@@ -114,7 +116,7 @@ async function main() {
   const { hashPassword } = await import("../src/server/modules/auth/password");
   const { createTeam } = await import("../src/server/modules/teams/team.service");
   const agent = await import("../src/server/modules/ai/agent.service");
-  const { evaluateAlerts } = await import("../src/server/modules/alerts/alert.service");
+  const { evaluateAlerts, sealLegacyAlertBotTokens, setNotificationSettings } = await import("../src/server/modules/alerts/alert.service");
   const investigations = await import("../src/server/modules/ai/investigation.service");
   const tasks = await import("../src/server/modules/ai/task.service");
   const runbooks = await import("../src/server/modules/ai/runbook.service");
@@ -147,7 +149,14 @@ async function main() {
     ],
   });
   // Notifications go to the stub Telegram.
-  await prisma.team.update({ where: { id: teamA.id }, data: { telegramBotToken: "123456:stub-token-abcdefghijklmnop", telegramChatId: "42" } });
+  // Written in clear, the way releases before sealing stored it, then sealed
+  // by the same migration the worker runs at start.
+  const BOT_TOKEN = "123456:stub-token-abcdefghijklmnop";
+  await prisma.team.update({ where: { id: teamA.id }, data: { telegramBotToken: BOT_TOKEN, telegramChatId: "42" } });
+  await sealLegacyAlertBotTokens();
+  const sealedRow = await prisma.team.findUniqueOrThrow({ where: { id: teamA.id }, select: { telegramBotToken: true } });
+  expect("a legacy clear alert bot token is sealed at rest", sealedRow.telegramBotToken?.startsWith("v1:") === true && !sealedRow.telegramBotToken.includes("stub-token"));
+  expect("sealing twice changes nothing", (await sealLegacyAlertBotTokens()) === 0 || (await prisma.team.findUniqueOrThrow({ where: { id: teamA.id } })).telegramBotToken === sealedRow.telegramBotToken);
 
   const mkDevice = (tag: string, teamId = teamA.id, userId = owner.id) =>
     prisma.device.create({
@@ -331,6 +340,13 @@ async function main() {
   const taskSession = run1.sessionId ? await prisma.aiSession.findUnique({ where: { id: run1.sessionId } }) : null;
   expect("it ran as the creator, channel task, and stored the output", run1.status === "SUCCEEDED" && run1.userId === owner.id && taskSession?.userId === owner.id && taskSession.channel === "task" && run1.output.includes("FLEET SUMMARY"), `${run1.status} ${run1.reason}`);
   expect("its result was delivered", run1.delivered && telegrams.some((t) => t.includes("FLEET SUMMARY") && t.includes(AI_NOTICE)));
+  expect("the sealed bot token is opened for delivery", telegramPaths.length > 0 && telegramPaths.every((p) => p === `/bot${BOT_TOKEN}/sendMessage`));
+  {
+    const owner2 = await prisma.teamMember.findFirstOrThrow({ where: { teamId: teamA.id }, select: { userId: true } });
+    await setNotificationSettings(owner2.userId, teamA.id, { telegramBotToken: BOT_TOKEN, telegramChatId: "42" });
+    const saved = await prisma.team.findUniqueOrThrow({ where: { id: teamA.id }, select: { telegramBotToken: true } });
+    expect("a token saved from the settings form is stored sealed", saved.telegramBotToken?.startsWith("v1:") === true && !saved.telegramBotToken.includes("stub-token"));
+  }
 
   await mustThrow("another member cannot edit a task that runs as its creator", () =>
     tasks.updateTask(adminActor, task.id, { name: "hijack", prompt: "do something else entirely", cron: "* * * * *", deviceIds: [], notify: false }),
