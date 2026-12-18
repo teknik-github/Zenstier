@@ -50,6 +50,17 @@ const envSchema = z.object({
   AGENT_TLS_BROKER_CERT_FILE: z.string().optional(),
   AGENT_TLS_SERVER_CERT_FILE: z.string().optional(),
 
+  /**
+   * Command signing. Agents run nothing that this ed25519 key (PKCS#8 PEM,
+   * mode 0600, kept out of .env) did not sign. The certificate, issued with
+   * the offline release key by `pnpm agent:release cert`, is how agents learn
+   * the key: sent at enrollment and pushed whenever an agent reports another
+   * key id. Both or neither. Unset: commands go out unsigned, which only
+   * agents that predate signing accept. See INSTALL.md "Command signing".
+   */
+  COMMAND_SIGNING_KEY_FILE: z.string().optional(),
+  COMMAND_SIGNING_CERT_FILE: z.string().optional(),
+
   COMMAND_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(30),
 
   /**
