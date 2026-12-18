@@ -13,6 +13,7 @@
     "worker": "tsx --conditions=react-server --tsconfig tsconfig.worker.json src/server/worker/main.ts",
     "worker:dev": "tsx watch --conditions=react-server --tsconfig tsconfig.worker.json src/server/worker/main.ts",
     "user:create": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/create-user.ts",
+    "totp:seal": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/seal-totp-secrets.ts",
     "e2e:dispatch": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/e2e-dispatch.ts",
     "e2e:revoke": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/e2e-revoke.ts",
     "dev:web": "next dev -H 0.0.0.0 -p 3020",

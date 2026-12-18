@@ -41,6 +41,7 @@ export default async function SecurityPage() {
       <TotpSettings
         enabled={status.enabled}
         backupCodesRemaining={status.backupCodesRemaining}
+        hasPassword={status.hasPassword}
       />
       <SessionSettings />
       {telegram}

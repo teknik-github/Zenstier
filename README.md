@@ -199,8 +199,10 @@ only ever deleted once their bucket has actually been written.
 **Two-factor authentication** is TOTP (RFC 6238), implemented against the spec
 and verified in `totp.test.mjs` against the official test vectors rather than
 trusted to a dependency. Recovery codes are single-use and consumed on
-redemption. Disabling 2FA requires a current code, so a hijacked session cannot
-strip it. A failed second factor consumes login-rate-limit budget, so it cannot
+redemption. Secrets are sealed at rest (AES-256-GCM, key derived from
+`AUTH_SECRET`). Disabling 2FA requires the password and a current code, rate
+limited to five attempts per 15 minutes, so a hijacked session cannot strip
+it. A failed second factor consumes login-rate-limit budget, so it cannot
 be brute-forced for free once a password is known.
 
 **Sign-up is closed by default.** `ALLOW_PUBLIC_REGISTRATION=false` means
@@ -410,8 +412,10 @@ only ever deleted once their bucket has actually been written.
 **Two-factor authentication** is TOTP (RFC 6238), implemented against the spec
 and verified in `totp.test.mjs` against the official test vectors rather than
 trusted to a dependency. Recovery codes are single-use and consumed on
-redemption. Disabling 2FA requires a current code, so a hijacked session cannot
-strip it. A failed second factor consumes login-rate-limit budget, so it cannot
+redemption. Secrets are sealed at rest (AES-256-GCM, key derived from
+`AUTH_SECRET`). Disabling 2FA requires the password and a current code, rate
+limited to five attempts per 15 minutes, so a hijacked session cannot strip
+it. A failed second factor consumes login-rate-limit budget, so it cannot
 be brute-forced for free once a password is known.
 
 **Sign-up is closed by default.** `ALLOW_PUBLIC_REGISTRATION=false` means

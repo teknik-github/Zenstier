@@ -34,6 +34,9 @@ import { attemptPasswordLogin } from "../src/server/modules/auth/login.service";
 import {
   beginTotpSetup,
   confirmTotpSetup,
+  disableTotp,
+  sealLegacyTotpSecrets,
+  TotpError,
   verifyFreshTotp,
   verifySecondFactor,
 } from "../src/server/modules/auth/totp.service";
@@ -573,6 +576,65 @@ async function main() {
         (await verifyFreshTotp(owner.id, recovery[3]!)) === "invalid",
       );
       await redis().del(`zenstier:lock:login:${owner.email}`, `zenstier:rl:login:acct:${owner.email}`);
+    }
+
+    // ── Two-factor secrets at rest, and turning 2FA off ────────────────
+    console.log("\nTwo-factor secrets at rest");
+    {
+      const stored = async (id: string) =>
+        (await prisma.user.findUniqueOrThrow({ where: { id }, select: { totpSecret: true } })).totpSecret ?? "";
+      const ownerStored = await stored(owner.id);
+      expect("a new TOTP secret is stored sealed, never in clear", ownerStored.startsWith("v1:") && !ownerStored.includes("="));
+
+      // A secret written before sealing existed, in clear.
+      const legacy = "JBSWY3DPEHPK3PXP";
+      await prisma.user.update({
+        where: { id: member.id },
+        data: { totpSecret: legacy, totpEnabled: true, totpLastStep: null, totpBackupCodes: [] },
+      });
+      const step = currentCounter();
+      expect("a clear legacy secret still verifies", await verifySecondFactor(member.id, generateCode(legacy, step)));
+      const resealed = await stored(member.id);
+      expect("and is sealed by that first use", resealed.startsWith("v1:"));
+
+      await prisma.user.update({ where: { id: member.id }, data: { totpSecret: legacy } });
+      const swept = await sealLegacyTotpSecrets();
+      expect(`totp:seal seals the remaining clear secrets (${swept.sealed})`, swept.sealed >= 1 && (await stored(member.id)).startsWith("v1:"));
+      expect("a sealed secret still verifies", await verifySecondFactor(member.id, generateCode(legacy, step + 1)));
+
+      console.log("\nTurning 2FA off");
+      await redis().del(`zenstier:rl:totp-disable:${member.id}`);
+      // Codes are only valid within a step of now, and each step once: start
+      // from a clean slate so the current code is usable below.
+      await prisma.user.update({ where: { id: member.id }, data: { totpLastStep: null } });
+      const now = () => generateCode(legacy, currentCounter());
+      const disable = async (input: { code: string; password?: string }) => {
+        try {
+          await disableTotp(member.id, input);
+          return "ok";
+        } catch (err) {
+          return err instanceof TotpError ? err.message : String(err);
+        }
+      };
+      expect(
+        "a valid code without the password is refused",
+        (await disable({ code: now() })) !== "ok",
+      );
+      expect(
+        "the password with a wrong code is refused",
+        (await disable({ code: "000000", password })) !== "ok",
+      );
+      for (let i = 0; i < 3; i++) await disable({ code: "000000", password: "nope" });
+      const limited = await disable({ code: now(), password });
+      expect("the sixth attempt is rate-limited even with the right password and code", /Too many/.test(limited), limited);
+      await redis().del(`zenstier:rl:totp-disable:${member.id}`);
+      expect(
+        "password and a fresh code turn it off",
+        (await disable({ code: now(), password })) === "ok",
+      );
+      const off = await prisma.user.findUniqueOrThrow({ where: { id: member.id } });
+      expect("and the secret is gone", !off.totpEnabled && off.totpSecret === null);
+      await redis().del(`zenstier:rl:totp-disable:${member.id}`);
     }
 
     // ── Sessions ────────────────────────────────────────────────────────

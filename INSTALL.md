@@ -1118,8 +1118,18 @@ email is locked for `LOGIN_LOCKOUT_MINUTES` (15). Locks apply equally to
 addresses with no account, so they reveal nothing; no email is sent. The lock
 is audited in each of the account's teams, and a member ranked above the
 locked person can lift it early from the Members page. This is in addition to
-the per-address limit of 20 failures per 15 minutes. Note that anyone who
-knows an email can keep it locked; SSO sign-in is not affected.
+the per-address limit of 20 failures per 15 minutes. Both are charged before
+the password is checked and refunded on success, so a burst of parallel
+guesses is cut at the limit rather than after it. Note that anyone who knows
+an email can keep it locked; SSO sign-in is not affected.
+
+Without `TRUSTED_PROXIES` the address is whatever the client put in
+`X-Forwarded-For`, so the per-address limit alone can be dodged by changing
+the header. Sign-ins from unverified addresses therefore also share one
+instance-wide budget, `LOGIN_UNVERIFIED_LIMIT` (default 300 attempts per 15
+minutes, successes refunded, `0` to disable). Someone spraying passwords can
+use it up and hold off password sign-in for everyone not behind a trusted
+proxy for that window; configure `TRUSTED_PROXIES` and it never applies.
 
 **Sign out everywhere** (Security page) ends every session of the account,
 the current one included, at its next request.
@@ -1140,6 +1150,13 @@ If the release changes `infra/mosquitto/` (the broker image or
 
 `dynsec:seed` is safe to re-run. It adds any ACL the running broker lacks and
 leaves the rest alone.
+
+**Upgrading from a release that stored TOTP secrets in clear.** Secrets are
+now sealed with a key derived from `AUTH_SECRET`. Old rows keep working and
+are sealed the first time each account uses its code; run `pnpm totp:seal`
+once to seal the rest straight away (safe to repeat, and beside a running
+dashboard). Rotating `AUTH_SECRET` afterwards makes the sealed secrets
+unreadable: those accounts sign in with a recovery code and enrol again.
 
 **Upgrading from a release before `.env.broker`.** Rerun
 `./scripts/bootstrap.sh`; it keeps your secrets and migrates in place:
