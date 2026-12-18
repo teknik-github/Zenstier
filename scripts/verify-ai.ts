@@ -266,6 +266,28 @@ async function main() {
     expect("recent command output is left out of the live context without command:read", !live.includes("DEVICE OUTPUT"));
   }
 
+  console.log("\nTerminal recordings need their own permission");
+  {
+    // Operator has ai:use and audit:read, but not terminal:read_transcripts.
+    const r = await turn(operatorActor, "what happened in the last terminal session", [
+      tools({ name: "get_terminal_transcript", args: { sessionId: "00000000-0000-4000-8000-000000000000" } }),
+      text("ok"),
+    ]);
+    const offered = (r.requests[0]!.tools ?? []).map((t) => t.function.name);
+    expect(
+      "audit:read alone offers the audit and session list but not recordings",
+      offered.includes("search_audit") && offered.includes("list_terminal_sessions") && !offered.includes("get_terminal_transcript"),
+      offered.join(","),
+    );
+    const [result] = toolMessages(r.requests[1]!);
+    expect("calling get_terminal_transcript anyway is denied", Boolean(result?.startsWith("Permission denied")), result?.slice(0, 120));
+    const owner = await turn(ownerActor, "hi", [text("hello")]);
+    expect(
+      "a role with terminal:read_transcripts is offered it",
+      (owner.requests[0]!.tools ?? []).some((t) => t.function.name === "get_terminal_transcript"),
+    );
+  }
+
   console.log("\nUntrusted data stays wrapped");
   {
     const r = await turn(ownerActor, "what did uptime print", [tools({ name: "get_command", args: { id: cmdA.id } }), text("it printed all good")]);

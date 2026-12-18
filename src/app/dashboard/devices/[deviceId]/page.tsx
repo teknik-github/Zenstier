@@ -499,7 +499,7 @@ export default async function DeviceDetailPage({
                   online={online}
                   idleMinutes={env.TERMINAL_IDLE_MINUTES}
                   sessions={terminals}
-                  canAudit={ctx.can("audit:read")}
+                  canAudit={ctx.can("terminal:read_transcripts")}
                   approval={terminalApproval}
                 />
               </CardContent>

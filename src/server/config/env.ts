@@ -17,7 +17,18 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
 
   AUTH_SECRET: z.string().min(16, "AUTH_SECRET must be at least 16 chars"),
+  /**
+   * The dashboard's public URL. With AUTH_TRUST_HOST on, Auth.js otherwise
+   * builds its URLs from the request's Host header, which a client or a
+   * misconfigured proxy controls; production therefore requires it (see the
+   * check below). Development may leave it unset so localhost and a LAN
+   * address both work.
+   */
   AUTH_URL: z.string().url().optional(),
+  AUTH_TRUST_HOST: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true"),
 
   MQTT_URL: z.string().min(1).default("mqtt://localhost:1883"),
   MQTT_BACKEND_USERNAME: z.string().min(1),
@@ -66,9 +77,15 @@ const envSchema = z.object({
   /**
    * AI console. Any OpenAI-compatible endpoint works — DeepSeek, OpenAI,
    * Ollama, vLLM — so the provider is a deployment choice, not a code change.
-   * Leaving AI_API_KEY unset simply disables the feature.
+   * Leaving AI_API_KEY unset simply disables the feature. There is no default
+   * endpoint: device output, logs and terminal recordings the assistant reads
+   * go to AI_BASE_URL, so setting a key without naming where it goes is
+   * refused at startup (see checkedEnvSchema).
    */
-  AI_BASE_URL: z.string().min(1).default("https://api.deepseek.com"),
+  AI_BASE_URL: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.string().url("AI_BASE_URL must be a URL, e.g. https://api.openai.com").optional(),
+  ),
   AI_API_KEY: z.string().optional(),
   AI_MODEL: z.string().min(1).default("deepseek-chat"),
   AI_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(1500),
@@ -271,6 +288,15 @@ const envSchema = z.object({
   LOGIN_LOCKOUT_THRESHOLD: z.coerce.number().int().min(3).max(100).default(8),
   LOGIN_LOCKOUT_WINDOW_MINUTES: z.coerce.number().int().positive().max(24 * 60).default(15),
   LOGIN_LOCKOUT_MINUTES: z.coerce.number().int().positive().max(24 * 60).default(15),
+  /**
+   * Sign-in attempts per 15 minutes, summed over every request whose address
+   * cannot be verified (no TRUSTED_PROXIES, or a request that bypassed the
+   * proxy). Such an address is client-controlled, so the per-address limit
+   * alone would not stop a password spray that varies X-Forwarded-For.
+   * Successful sign-ins are refunded. 0 turns it off. Configure
+   * TRUSTED_PROXIES and this never applies.
+   */
+  LOGIN_UNVERIFIED_LIMIT: z.coerce.number().int().min(0).max(100_000).default(300),
 
   /** Disables the MQTT worker; useful for `next build` and unit tests. */
   ZENSTIER_DISABLE_WORKER: z
@@ -278,10 +304,36 @@ const envSchema = z.object({
     .optional(),
 });
 
+/** Cross-field rules, kept apart so `Env` stays the plain object type. */
+const checkedEnvSchema = envSchema.superRefine((v, ctx) => {
+  // `next build` evaluates modules with NODE_ENV=production but serves
+  // nothing; the deployment's .env may not exist on the build host.
+  const building = process.env.NEXT_PHASE === "phase-production-build";
+  if (v.AI_API_KEY && !v.AI_BASE_URL) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["AI_BASE_URL"],
+      message:
+        "AI_API_KEY is set but AI_BASE_URL is not. Name the provider explicitly (e.g. https://api.openai.com, " +
+        "https://api.deepseek.com or http://localhost:11434 for Ollama): the assistant sends device output, " +
+        "logs and terminal recordings there. Unset AI_API_KEY to turn the assistant off.",
+    });
+  }
+  if (v.NODE_ENV === "production" && v.AUTH_TRUST_HOST && !v.AUTH_URL && !building) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["AUTH_URL"],
+      message:
+        "AUTH_URL is required in production while AUTH_TRUST_HOST is on: set it to the URL users open " +
+        "(e.g. https://zenstier.example.com), or Auth.js builds its URLs from the client's Host header",
+    });
+  }
+});
+
 export type Env = z.infer<typeof envSchema>;
 
 function loadEnv(): Env {
-  const parsed = envSchema.safeParse(process.env);
+  const parsed = checkedEnvSchema.safeParse(process.env);
   if (!parsed.success) {
     const issues = parsed.error.issues
       .map((i) => `  - ${i.path.join(".") || "(root)"}: ${i.message}`)
@@ -296,7 +348,13 @@ export const env: Env = loadEnv();
 export const isProduction = env.NODE_ENV === "production";
 
 /** The AI console is only offered when a provider is actually configured. */
-export const isAiConfigured = Boolean(env.AI_API_KEY);
+export const isAiConfigured = Boolean(env.AI_API_KEY && env.AI_BASE_URL);
+
+/**
+ * Host (and port) of the AI endpoint, shown wherever team data is about to
+ * be sent to it. Null when the assistant is off.
+ */
+export const aiEndpointHost: string | null = isAiConfigured ? new URL(env.AI_BASE_URL!).host : null;
 export const isDevelopment = env.NODE_ENV === "development";
 
 /** SSO is offered only when the provider is fully configured. */

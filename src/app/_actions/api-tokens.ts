@@ -8,6 +8,7 @@ import {
   revokeApiToken,
 } from "@/server/modules/api/api-token.service";
 import { logger } from "@/server/infrastructure/logger/logger";
+import { isStepUpRequired, requireStepUp } from "@/server/modules/auth/step-up";
 
 const log = logger.child({ module: "api-token-actions" });
 
@@ -23,6 +24,8 @@ export interface CreateApiTokenState {
   error?: string;
   /** Shown once. */
   token?: string;
+  /** A fresh authenticator code is needed first. */
+  stepUp?: boolean;
 }
 
 export async function createApiTokenAction(
@@ -42,6 +45,7 @@ export async function createApiTokenAction(
   }
 
   try {
+    await requireStepUp(ctx.user.id);
     const created = await createApiToken(ctx, {
       name: parsed.data.name,
       permissions: parsed.data.permissions,
@@ -52,6 +56,7 @@ export async function createApiTokenAction(
     revalidatePath("/dashboard/team/api-tokens");
     return { ok: true, token: created.plaintext };
   } catch (err) {
+    if (isStepUpRequired(err)) return { error: err.message, stepUp: true };
     log.warn("api token creation rejected", { error: String(err) });
     return { error: err instanceof Error ? err.message : "Could not create token" };
   }

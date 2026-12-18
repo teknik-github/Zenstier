@@ -16,6 +16,11 @@ const HEARTBEAT_MS = 15_000;
 const MAX_LIFETIME_MS = 10 * 60_000;
 const MAX_REPLAY_BUFFER = 512;
 
+/** Events that carry a command or its output. */
+function isCommandEvent(event: SseEvent): boolean {
+  return event.type.startsWith("command.");
+}
+
 export async function GET(request: NextRequest) {
   // Route handlers are reachable directly and the proxy excludes /api, so both
   // authentication and authorisation must happen here.
@@ -31,6 +36,11 @@ export async function GET(request: NextRequest) {
   if (!ctx.can("device:read")) {
     return new Response("Forbidden", { status: 403 });
   }
+  // Presence, metrics and facts need device:read. Command events carry the
+  // command's output (chunks, and stdout/stderr in results), which is
+  // command history: without command:read they are neither replayed nor
+  // streamed, exactly as the history pages refuse them.
+  const canReadCommands = ctx.can("command:read");
 
   const requested = (request.nextUrl.searchParams.get("devices") ?? "")
     .split(",")
@@ -107,13 +117,14 @@ export async function GET(request: NextRequest) {
       // The team channel carries approval updates, which name no device.
       const channels = [...publicIds.map(deviceChannel), teamChannel(teamId)];
       unsubscribe = subscribe(channels, (event) => {
+        if (!canReadCommands && isCommandEvent(event)) return;
         if (!replaying) return send(event);
         if (pending.length >= MAX_REPLAY_BUFFER) return;
         pending.push(event);
       });
 
       try {
-        if (cursor !== null) {
+        if (cursor !== null && canReadCommands) {
           const missed = await prisma.commandOutput.findMany({
             where: { deviceId: { in: internalIds }, id: { gt: cursor } },
             orderBy: { id: "asc" },

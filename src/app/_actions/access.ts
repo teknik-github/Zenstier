@@ -12,12 +12,15 @@ import {
 import { LockoutError, unlockMember } from "@/server/modules/access/lockout.service";
 import { revokeAllSessions } from "@/server/modules/access/sessions.service";
 import { signOut } from "@/auth";
+import { isStepUpRequired, requireStepUp } from "@/server/modules/auth/step-up";
 
 export interface IpPolicyState {
   ok?: boolean;
   error?: string;
   /** The refusal can be overridden by ticking the lockout confirmation. */
   needsConfirmation?: boolean;
+  /** A fresh authenticator code is needed first. */
+  stepUp?: boolean;
 }
 
 const policySchema = z.object({
@@ -39,6 +42,7 @@ export async function updateTeamIpPolicyAction(
   if (!parsed.success) return { error: "Invalid input" };
 
   try {
+    await requireStepUp(ctx.user.id);
     await updateTeamIpPolicy(
       { userId: ctx.user.id, teamId: ctx.team.id },
       parsed.data,
@@ -48,6 +52,7 @@ export async function updateTeamIpPolicyAction(
     if (err instanceof AccessPolicyError) {
       return { error: err.message, needsConfirmation: err.needsConfirmation };
     }
+    if (isStepUpRequired(err)) return { error: err.message, stepUp: true };
     throw err;
   }
   revalidatePath("/dashboard/team/settings");

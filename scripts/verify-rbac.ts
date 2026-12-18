@@ -91,6 +91,18 @@ async function main() {
 
   const ADMIN_RANK = adminRole.rank;
 
+  console.log("\nTerminal recordings are not in the read-only roles:");
+  const has = (role: { permissions: string[] }, p: string) => role.permissions.includes(p);
+  for (const [label, allowed] of [
+    ["Viewer can read the audit log", has(viewer, "audit:read")],
+    ["Viewer cannot read terminal recordings", !has(viewer, "terminal:read_transcripts")],
+    ["Operator cannot read terminal recordings", !has(operator, "terminal:read_transcripts")],
+    ["Owner and Admin can", has(ownerRole, "terminal:read_transcripts") && has(adminRole, "terminal:read_transcripts")],
+  ] as const) {
+    if (allowed) ok(label);
+    else bad(label, "unexpected role permissions");
+  }
+
   console.log("\nPrivilege escalation (acting as Admin, rank 80):");
 
   await mustReject("edit own role to gain more permissions", () =>

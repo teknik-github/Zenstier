@@ -42,6 +42,7 @@ const ACTION_LABELS: Record<string, string> = {
   USER_2FA_ENABLED: "Two-factor enabled",
   USER_2FA_DISABLED: "Two-factor disabled",
   USER_2FA_RECOVERY_USED: "Recovery code used",
+  USER_STEP_UP: "Confirmed with a code",
   DEVICE_ENROLLED: "Device enrolled",
   DEVICE_DELETED: "Device deleted",
   DEVICE_STATUS_CHANGED: "Device status changed",

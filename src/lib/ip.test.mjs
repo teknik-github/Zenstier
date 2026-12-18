@@ -306,6 +306,31 @@ test("no trusted proxy: address is never trusted, spoofing cannot raise it", () 
   assert.deepEqual(verdict, { allowed: false, reason: "unverified" });
 });
 
+test("no proxy: a direct client picks the right-most element itself", () => {
+  // Next only fills X-Forwarded-For when the request has none, so a client
+  // talking to Next directly decides the whole header. Each value it sends is
+  // a different, untrusted address: a per-address limit keyed on it can be
+  // dodged, which is why sign-in also charges one shared bucket whenever the
+  // address is untrusted (login.service loginBuckets).
+  const seen = new Set();
+  for (let i = 1; i <= 5; i++) {
+    const r = resolveClientAddress(`198.51.100.${i}`, NONE);
+    assert.equal(r.trusted, false);
+    seen.add(r.ip);
+  }
+  assert.equal(seen.size, 5);
+  // Appending a fake "proxy" after it changes nothing: still untrusted.
+  assert.deepEqual(resolveClientAddress("203.0.113.5, 127.0.0.1", NONE), { ip: "127.0.0.1", trusted: false });
+});
+
+test("hops: a request that bypasses the proxy can plant the client element", () => {
+  // With TRUSTED_PROXIES=1 the right-most element is trusted because the
+  // proxy appended it. A client reaching Next directly (not through the
+  // proxy) writes that element itself, so Next must not be reachable except
+  // through the proxy: bind it to 127.0.0.1 (ZENSTIER_WEB_HOST, the default).
+  assert.deepEqual(resolveClientAddress("10.0.0.1", ONE), { ip: "10.0.0.1", trusted: true });
+});
+
 test("hop count", () => {
   // One appending proxy: the right-most element is what it saw.
   assert.deepEqual(resolveClientAddress("203.0.113.5", ONE), { ip: "203.0.113.5", trusted: true });

@@ -103,3 +103,83 @@ export async function onSsoSignIn(userId: string) {
     },
   });
 }
+
+// ── Second factor after SSO ────────────────────────────────────────────────
+//
+// An SSO sign-in proves the provider's login, not Zenstier's second factor.
+// For an account with 2FA, the session minted by the OIDC callback is held
+// "pending" (a random nonce in the JWT) until the member enters a code on
+// /two-factor. Pending sessions are refused by getCurrentUser, so every page,
+// action and API route treats them as signed out, and requireUser sends them
+// to /two-factor. Entering the code stores a marker for the nonce in Redis
+// (for as long as a session lives), which the jwt callback checks; a Redis
+// error keeps the session pending (fails closed).
+
+const SSO_MFA_TTL_SECONDS = 60 * 60 * 24 * 7;
+const ssoMfaKey = (nonce: string) => `zenstier:mfa:sso:${nonce}`;
+
+/** A nonce for a new SSO session that still needs the second factor, or null. */
+export async function beginSsoSecondFactor(userId: string): Promise<string | null> {
+  const { hasTotp } = await import("./totp.service");
+  if (!(await hasTotp(userId))) return null;
+  const { randomUUID } = await import("node:crypto");
+  return randomUUID();
+}
+
+/** Whether the second factor for this pending session has been entered. */
+export async function isSsoSecondFactorDone(userId: string, nonce: string): Promise<boolean> {
+  try {
+    const { redis } = await import("@/server/infrastructure/events/bus");
+    return (await redis().get(ssoMfaKey(nonce))) === userId;
+  } catch {
+    return false;
+  }
+}
+
+export type SsoSecondFactorResult = "ok" | "invalid" | "locked" | "rate_limited";
+
+/**
+ * Checks the code for a pending SSO session. Charged to the same account
+ * lockout and address buckets as a password sign-in (reserved before the
+ * check), so the code cannot be brute-forced here. A recovery code works, for
+ * someone who lost the device.
+ */
+export async function completeSsoSecondFactor(
+  userId: string,
+  nonce: string,
+  code: string,
+  address: { ip: string | null; trusted: boolean },
+): Promise<SsoSecondFactorResult> {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
+  if (!user) return "invalid";
+  const { loginBuckets } = await import("./login.service");
+  const { recordLoginFailure, releaseLoginAttempt, reserveLoginAttempt } = await import(
+    "@/server/modules/access/lockout.service"
+  );
+  const buckets = loginBuckets(address);
+  const reservation = await reserveLoginAttempt(user.email, buckets, address.ip);
+  if (reservation.kind === "locked") return "locked";
+  if (reservation.kind === "rate_limited") return "rate_limited";
+
+  const { verifySecondFactor } = await import("./totp.service");
+  if (!(await verifySecondFactor(userId, code.trim().slice(0, 64)))) {
+    const lock = await recordLoginFailure(user.email, address.ip, reservation.attempt);
+    return lock.locked ? "locked" : "invalid";
+  }
+  await releaseLoginAttempt(user.email, buckets);
+
+  const { redis } = await import("@/server/infrastructure/events/bus");
+  await redis().set(ssoMfaKey(nonce), userId, "EX", SSO_MFA_TTL_SECONDS);
+  await prisma.auditLog.create({
+    data: {
+      userId,
+      action: AuditAction.USER_STEP_UP,
+      targetType: "user",
+      targetId: userId,
+      metadata: { via: "sso", provider: env.OIDC_NAME },
+      ipAddress: address.ip,
+    },
+  });
+  log.info("sso second factor completed", { userId });
+  return "ok";
+}

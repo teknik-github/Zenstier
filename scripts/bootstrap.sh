@@ -129,6 +129,10 @@ DATABASE_URL="postgresql://zenstier:${PG_PASS}@localhost:5480/zenstier?schema=pu
 
 AUTH_SECRET=$(openssl rand -base64 32)
 AUTH_TRUST_HOST=true
+# Required by "pnpm start" (production): the URL users open, e.g. your proxy.
+#AUTH_URL=https://zenstier.example.com
+# "pnpm start" listens on 127.0.0.1:3020 unless told otherwise.
+#ZENSTIER_WEB_HOST=127.0.0.1
 
 MQTT_URL=mqtts://localhost:8883
 MQTT_CA_FILE=./infra/certs/ca.crt
@@ -335,10 +339,12 @@ cat <<DONE
 
 $(bold "Zenstier is ready.")
 
-  Start it:      pnpm start:all          (dashboard + MQTT worker)
+  Start it:      pnpm start:all          (dashboard + MQTT worker; set AUTH_URL first)
   Or in dev:     pnpm dev
 
-  Dashboard:     http://${AGENT_HOST}:3020
+  Dashboard:     http://127.0.0.1:3020 with pnpm start (ZENSTIER_WEB_HOST to change;
+                 a TLS reverse proxy in front is the intended setup)
+                 http://${AGENT_HOST}:3020 with pnpm dev
   Create an account at /register, then add a device under Devices.
 
   Build agents:  pnpm agent:build         -> agent/dist/zenstier-linux-{amd64,arm64}

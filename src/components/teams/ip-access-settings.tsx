@@ -1,5 +1,6 @@
 "use client";
 
+import { useStepUp } from "@/components/security/step-up";
 import { useActionState, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { Button } from "@/components/ui/button";
@@ -37,8 +38,9 @@ export function IpAccessSettings({
   canVerify: boolean;
   canManage: boolean;
 }) {
+  const withStepUp = useStepUp();
   const [state, formAction] = useActionState<IpPolicyState, FormData>(
-    updateTeamIpPolicyAction,
+    (prev, formData) => withStepUp(() => updateTeamIpPolicyAction(prev, formData)),
     {},
   );
   // Controlled, so a refused save keeps what was typed (React resets

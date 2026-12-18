@@ -104,7 +104,8 @@ you approve one by clicking `▷ run 2` or simply typing `run 2`.
 
 It is an agent: with function calling it investigates through read-only tools
 (devices, metrics, inventory, firewall facts, alerts, compliance, command
-history, and for audit readers the audit log and terminal recordings), each run
+history, the audit log for audit readers, and terminal recordings for members
+allowed to read them), each run
 with the asking member's permissions and scoped to their team. Conversations are
 kept per user and searchable, team and personal memory notes carry across them,
 and a usage page reports tokens, cache hits and estimated cost.
@@ -199,8 +200,10 @@ only ever deleted once their bucket has actually been written.
 **Two-factor authentication** is TOTP (RFC 6238), implemented against the spec
 and verified in `totp.test.mjs` against the official test vectors rather than
 trusted to a dependency. Recovery codes are single-use and consumed on
-redemption. Disabling 2FA requires a current code, so a hijacked session cannot
-strip it. A failed second factor consumes login-rate-limit budget, so it cannot
+redemption. Secrets are sealed at rest (AES-256-GCM, key derived from
+`AUTH_SECRET`). Disabling 2FA requires the password and a current code, rate
+limited to five attempts per 15 minutes, so a hijacked session cannot strip
+it. A failed second factor consumes login-rate-limit budget, so it cannot
 be brute-forced for free once a password is known.
 
 **Sign-up is closed by default.** `ALLOW_PUBLIC_REGISTRATION=false` means
@@ -260,7 +263,10 @@ A **role** is just a named set of permission slugs, which is what makes the
 model composable: an admin can build exactly the access a person needs instead
 of picking from fixed tiers. Four system roles are seeded per team — Owner
 (100), Admin (80), Operator (50), Viewer (10) — and any number of custom roles
-can be added.
+can be added. Terminal recordings (everything a root shell printed) need their
+own permission, `terminal:read_transcripts`, which only Owner and Admin hold
+by default: the audit log alone (`audit:read`, held by Viewer) does not open
+them.
 
 **Rank is the authority rule.** A member can only create, assign, edit or
 delete roles ranked *below* their own, and can never act on an equal or senior
@@ -315,7 +321,8 @@ you approve one by clicking `▷ run 2` or simply typing `run 2`.
 
 It is an agent: with function calling it investigates through read-only tools
 (devices, metrics, inventory, firewall facts, alerts, compliance, command
-history, and for audit readers the audit log and terminal recordings), each run
+history, the audit log for audit readers, and terminal recordings for members
+allowed to read them), each run
 with the asking member's permissions and scoped to their team. Conversations are
 kept per user and searchable, team and personal memory notes carry across them,
 and a usage page reports tokens, cache hits and estimated cost.
@@ -410,8 +417,10 @@ only ever deleted once their bucket has actually been written.
 **Two-factor authentication** is TOTP (RFC 6238), implemented against the spec
 and verified in `totp.test.mjs` against the official test vectors rather than
 trusted to a dependency. Recovery codes are single-use and consumed on
-redemption. Disabling 2FA requires a current code, so a hijacked session cannot
-strip it. A failed second factor consumes login-rate-limit budget, so it cannot
+redemption. Secrets are sealed at rest (AES-256-GCM, key derived from
+`AUTH_SECRET`). Disabling 2FA requires the password and a current code, rate
+limited to five attempts per 15 minutes, so a hijacked session cannot strip
+it. A failed second factor consumes login-rate-limit budget, so it cannot
 be brute-forced for free once a password is known.
 
 **Sign-up is closed by default.** `ALLOW_PUBLIC_REGISTRATION=false` means
@@ -481,7 +490,12 @@ CSS is a far weaker vector than inline JS, which is nonce-gated.
 
 - Agents run as root and are deliberately **not** systemd-sandboxed; see the
   note in `agent/packaging/zenstier.service`.
-- There is no per-command approval workflow or command allowlist yet.
+- **Role command allowlists match text, not behaviour.** A pattern like
+  `find *`, `tar *`, `apt-get *`, `vim *`, `awk *`, `env *` or `python*` lets a
+  restricted role run anything as root (see GTFOBins). The role editor warns
+  about such entries and the audit row lists them, but saving is allowed. List
+  exact commands, and use the approval policy where a second pair of eyes is
+  the real control.
 
 - `mysql2` / `deepmerge-ts` are pinned forward in `pnpm-workspace.yaml`; they
   arrive via the Prisma CLI and are not on any runtime path here.
@@ -493,11 +507,13 @@ agent builds inside a container.
 
 ```bash
 ./scripts/bootstrap.sh    # secrets, certs, containers, migrations, broker roles
-pnpm start:all            # dashboard on :3020 + MQTT worker
+pnpm start:all            # dashboard on 127.0.0.1:3020 + MQTT worker
 ```
 
-The script is idempotent and generates `.env` with fresh random secrets. Then
-register at `http://<host>:3020/register`.
+The script is idempotent and generates `.env` with fresh random secrets. Set
+`AUTH_URL` in `.env` to the URL people open before `pnpm start` (it refuses to
+run without it), and put a reverse proxy in front or set `ZENSTIER_WEB_HOST`
+to listen beyond loopback. Then register at `<AUTH_URL>/register`.
 
 **[INSTALL.md](INSTALL.md)** covers agent installation, production hardening
 and troubleshooting in full.
@@ -573,7 +589,7 @@ The wire format is defined twice — `src/lib/protocol.ts` and
 
 | Service | Port |
 |---|---|
-| Dashboard | 3020 |
+| Dashboard | 3020 (`127.0.0.1` with `pnpm start`; `ZENSTIER_WEB_HOST`) |
 | PostgreSQL | 5480 (loopback) |
 | Redis | 6385 (loopback) |
 | Mosquitto MQTTS | 8883 (loopback + `BROKER_BIND_IP`) |

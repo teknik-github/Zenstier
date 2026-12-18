@@ -15,10 +15,11 @@ const log = logger.child({ module: "access" });
  * real account and a made-up one, so locking reveals nothing. The per-IP
  * limit in auth.ts is separate and still applies.
  *
- * Failures are counted in a fixed window. Reaching the threshold sets a lock
- * key with its own TTL and clears the counter, so the lock lasts exactly
- * LOGIN_LOCKOUT_MINUTES from the last failure that tripped it, however the
- * earlier failures were spread across the window.
+ * Attempts are counted in a fixed window, charged before the password is
+ * checked (reserveLoginAttempt) and refunded on success. Reaching the
+ * threshold sets a lock key with its own TTL and clears the counter, so the
+ * lock lasts exactly LOGIN_LOCKOUT_MINUTES from the failure that tripped it,
+ * however the earlier failures were spread across the window.
  */
 
 const failuresKey = (email: string) => `zenstier:rl:login:acct:${email}`;
@@ -40,49 +41,154 @@ export async function accountLockedUntil(email: string): Promise<Date | null> {
   }
 }
 
-const FAIL_SCRIPT = `
-local n = redis.call('INCR', KEYS[1])
-if n == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
-if n >= tonumber(ARGV[2]) then
-  redis.call('SET', KEYS[2], ARGV[4], 'PX', ARGV[3])
-  redis.call('DEL', KEYS[1])
-  return n
+/** A fixed-window counter the sign-in reservation charges, e.g. per address. */
+export interface LoginBucket {
+  /** Full Redis key. */
+  key: string;
+  limit: number;
+  windowMs: number;
+}
+
+export type LoginReservation =
+  /** `attempt` is this attempt's number in the account's window, from 1. */
+  | { kind: "ok"; attempt: number }
+  | { kind: "locked" }
+  | { kind: "rate_limited" };
+
+/**
+ * Charges an attempt to every counter BEFORE the password is checked, in one
+ * atomic script, so parallel guesses cannot all pass a check that runs ahead
+ * of a count that only lands after bcrypt. A success refunds the address
+ * buckets and clears the account counter (releaseLoginAttempt), so someone
+ * who signs in often is still never locked out.
+ *
+ * Order: an active lock refuses without charging anything; then each address
+ * bucket (refused when over its limit, the account counter untouched); then
+ * the account counter. Attempts past the threshold within one window are
+ * refused outright and set the lock, so at most LOGIN_LOCKOUT_THRESHOLD
+ * passwords per account are ever compared per window, however many arrive
+ * at once.
+ */
+const RESERVE_SCRIPT = `
+if redis.call('EXISTS', KEYS[1]) == 1 then return {0, 0} end
+for i = 3, #KEYS do
+  local limit = tonumber(ARGV[3 + (i - 3) * 2])
+  local window = tonumber(ARGV[4 + (i - 3) * 2])
+  local n = redis.call('INCR', KEYS[i])
+  if n == 1 then redis.call('PEXPIRE', KEYS[i], window) end
+  if n > limit then return {2, i} end
 end
+local n = redis.call('INCR', KEYS[2])
+if n == 1 then redis.call('PEXPIRE', KEYS[2], ARGV[1]) end
+if n > tonumber(ARGV[2]) then return {3, n} end
+return {1, n}
+`;
+
+const RELEASE_SCRIPT = `
+redis.call('DEL', KEYS[1])
+for i = 2, #KEYS do
+  local v = tonumber(redis.call('GET', KEYS[i]) or '0')
+  if v > 0 then redis.call('DECR', KEYS[i]) end
+end
+return 1
+`;
+
+const LOCK_SCRIPT = `
+local set = redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[1], 'NX')
+redis.call('DEL', KEYS[1])
+if set then return 1 end
 return 0
 `;
 
+export async function reserveLoginAttempt(
+  rawEmail: string,
+  buckets: LoginBucket[],
+  ip: string | null,
+): Promise<LoginReservation> {
+  const email = normalizeLoginEmail(rawEmail);
+  let result: [number, number];
+  try {
+    result = (await redis().eval(
+      RESERVE_SCRIPT,
+      2 + buckets.length,
+      lockKey(email),
+      failuresKey(email),
+      ...buckets.map((b) => b.key),
+      String(env.LOGIN_LOCKOUT_WINDOW_MINUTES * 60_000),
+      String(env.LOGIN_LOCKOUT_THRESHOLD),
+      ...buckets.flatMap((b) => [String(b.limit), String(b.windowMs)]),
+    )) as [number, number];
+  } catch (err) {
+    // Fail CLOSED: without the counters there is no brute-force limit.
+    log.error("could not reserve a sign-in attempt", { error: String(err) });
+    return { kind: "locked" };
+  }
+  const [code, n] = result.map(Number) as [number, number];
+  if (code === 1) return { kind: "ok", attempt: n };
+  if (code === 2) return { kind: "rate_limited" };
+  if (code === 3) {
+    // More attempts arrived in one window than the threshold allows. The
+    // ones within it are still being checked; this one locks the account.
+    await lockAccount(email, ip, n);
+    return { kind: "locked" };
+  }
+  return { kind: "locked" };
+}
+
+/** A correct sign-in: refunds the address buckets, clears the failure count (never a lock). */
+export async function releaseLoginAttempt(rawEmail: string, buckets: LoginBucket[]): Promise<void> {
+  try {
+    await redis().eval(
+      RELEASE_SCRIPT,
+      1 + buckets.length,
+      failuresKey(normalizeLoginEmail(rawEmail)),
+      ...buckets.map((b) => b.key),
+    );
+  } catch {
+    /* best effort: the charge simply stays until its window ends */
+  }
+}
+
 /**
- * Counts a failed attempt for the email. When it trips the lock, writes a
- * USER_ACCOUNT_LOCKED audit row in every team the account belongs to (none if
- * there is no such account). No email is sent: a lockout notification is a
- * way to spam a victim's inbox.
+ * A failed attempt, already counted by reserveLoginAttempt. The one that
+ * reaches the threshold locks the account and writes a USER_ACCOUNT_LOCKED
+ * audit row in every team the account belongs to (none if there is no such
+ * account). No email is sent: a lockout notification is a way to spam a
+ * victim's inbox.
  */
 export async function recordLoginFailure(
   rawEmail: string,
   ip: string | null,
+  attempt: number,
 ): Promise<{ locked: boolean }> {
-  const email = normalizeLoginEmail(rawEmail);
+  if (attempt < env.LOGIN_LOCKOUT_THRESHOLD) return { locked: false };
+  await lockAccount(normalizeLoginEmail(rawEmail), ip, attempt);
+  return { locked: true };
+}
+
+/** Sets the lock (once per lock: SET NX) and audits it. */
+async function lockAccount(email: string, ip: string | null, failures: number): Promise<void> {
   const lockMs = env.LOGIN_LOCKOUT_MINUTES * 60_000;
-  let failures = 0;
+  let fresh = false;
   try {
-    failures = Number(
-      await redis().eval(
-        FAIL_SCRIPT,
-        2,
-        failuresKey(email),
-        lockKey(email),
-        String(env.LOGIN_LOCKOUT_WINDOW_MINUTES * 60_000),
-        String(env.LOGIN_LOCKOUT_THRESHOLD),
-        String(lockMs),
-        String(Date.now() + lockMs),
-      ),
-    );
+    fresh =
+      Number(
+        await redis().eval(
+          LOCK_SCRIPT,
+          2,
+          failuresKey(email),
+          lockKey(email),
+          String(lockMs),
+          String(Date.now() + lockMs),
+        ),
+      ) === 1;
   } catch (err) {
-    // accountLockedUntil fails closed, so a dead Redis already refuses logins.
-    log.error("could not count failed sign-in", { error: String(err) });
-    return { locked: false };
+    // accountLockedUntil and the reservation fail closed, so a dead Redis
+    // already refuses sign-ins.
+    log.error("could not lock account", { error: String(err) });
+    return;
   }
-  if (failures === 0) return { locked: false };
+  if (!fresh) return;
 
   log.warn("account locked after failed sign-ins", { email, ip, failures });
   const user = await prisma.user.findUnique({
@@ -103,16 +209,6 @@ export async function recordLoginFailure(
         ipAddress: ip,
       })),
     });
-  }
-  return { locked: true };
-}
-
-/** A correct sign-in clears the failure count (but never an active lock). */
-export async function clearLoginFailures(rawEmail: string): Promise<void> {
-  try {
-    await redis().del(failuresKey(normalizeLoginEmail(rawEmail)));
-  } catch {
-    /* best effort */
   }
 }
 

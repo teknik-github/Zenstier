@@ -38,6 +38,7 @@ export const PERMISSIONS = [
   "ai:manage_runbooks",
   // Governance
   "audit:read",
+  "terminal:read_transcripts",
   "team:read",
   "team:manage_members",
   "team:manage_roles",
@@ -263,6 +264,14 @@ export const PERMISSION_CATALOGUE: PermissionMeta[] = [
     description: "Read the record of who did what, and when.",
   },
   {
+    key: "terminal:read_transcripts",
+    group: "Governance",
+    label: "Read terminal recordings",
+    description:
+      "Replay and download what root shells printed in recorded terminal sessions, including any secrets shown on screen, and let the assistant read them. Each view is audited. Seeing that a session happened only needs View audit log.",
+    sensitive: true,
+  },
+  {
     key: "team:read",
     group: "Governance",
     label: "View team",
@@ -355,7 +364,7 @@ export const SYSTEM_ROLES: SystemRoleSpec[] = [
   },
   {
     name: "Viewer",
-    description: "Read-only access to devices, history and the audit log.",
+    description: "Read-only access to devices, history and the audit log (not terminal recordings).",
     rank: 10,
     permissions: ["device:read", "command:read", "audit:read", "team:read"],
   },

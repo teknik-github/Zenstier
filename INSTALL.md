@@ -48,12 +48,20 @@ ZENSTIER_ADMIN_PASSWORD='a-strong-password' \
 Then run it:
 
 ```bash
-pnpm start:all      # dashboard on :3020 + MQTT ingest worker
-# or during development
+pnpm start:all      # dashboard on 127.0.0.1:3020 + MQTT ingest worker
+# or during development (listens on all interfaces)
 pnpm dev
 ```
 
-Open `http://<host>:3020` and register.
+`pnpm start` refuses to run without `AUTH_URL` in `.env`: set it to the URL
+people open (for example `https://zenstier.example.com` behind your reverse
+proxy). Otherwise Auth.js builds its URLs from the request's `Host` header,
+which the client controls. It listens on `127.0.0.1:3020` by default
+(`ZENSTIER_WEB_HOST`, `ZENSTIER_WEB_PORT` in `.env`): put a TLS reverse proxy in
+front (see "Production notes"), or set `ZENSTIER_WEB_HOST=0.0.0.0` (or a LAN or
+VPN address) on purpose to reach it directly.
+
+Open the dashboard and register.
 
 ### Reachability matters
 
@@ -140,7 +148,7 @@ Both should report `0 failed`. They are worth running after any change to
 
 | Service | Port | Exposure |
 |---|---|---|
-| Dashboard | 3020 | `0.0.0.0` |
+| Dashboard | 3020 | `127.0.0.1` with `pnpm start` (`ZENSTIER_WEB_HOST`); all interfaces with `pnpm dev` |
 | Mosquitto MQTTS | 8883 | `127.0.0.1` and `BROKER_BIND_IP` — agents connect here |
 | PostgreSQL | 5480 | loopback only |
 | Redis | 6385 | loopback only, `requirepass` (`REDIS_PASSWORD`) |
@@ -407,11 +415,21 @@ answer, and need the dashboard's `COMMAND_SIGNING_*` set (bootstrap does it).
 Any OpenAI-compatible endpoint. Add to `.env` and restart:
 
 ```bash
-AI_BASE_URL=https://api.deepseek.com   # or OpenAI, Ollama, vLLM…
+AI_BASE_URL=http://localhost:11434     # required, no default: Ollama, vLLM, OpenAI, DeepSeek…
 AI_API_KEY=sk-...
-AI_MODEL=deepseek-chat
+AI_MODEL=llama3.1
 AI_RATE_LIMIT_PER_HOUR=60
 ```
+
+**Choose the endpoint deliberately.** Everything the assistant reads for a
+team goes to `AI_BASE_URL`: command output, inventory, audit entries, terminal
+recordings, and device logs where a team turns log access on. A model you run
+yourself keeps that on your network; a hosted provider receives it. There is
+no default endpoint: setting `AI_API_KEY` without `AI_BASE_URL` stops the
+dashboard at startup with a message saying so (upgrading from a release that
+defaulted to `https://api.deepseek.com`: add that line explicitly if it is
+what you were using). The endpoint's host is shown in the AI console's title
+bar and under **Team settings → AI assistant**.
 
 Optional agent settings (defaults shown):
 
@@ -428,7 +446,8 @@ AI_PRICE_OUTPUT_PER_MTOK=0
 
 The assistant is an agent: it investigates with **read-only** tools (devices,
 metrics, inventory, firewall facts, alerts, compliance, command history, and
-for members with `audit:read` the audit log and terminal recordings), keeps
+for members with `audit:read` the audit log, and for members with
+`terminal:read_transcripts` terminal recordings), keeps
 conversations, remembers notes, and proposes commands. **It cannot run
 anything.** A proposal is only a record. A human reviews it, picks the
 targets and clicks Run; the command then goes through `dispatchCommand` as
@@ -560,7 +579,12 @@ Who may sign in:
   `OIDC_AUTO_PROVISION=true`. Use that only for a provider whose every user
   should have access, never a public one like Google.
 
-Zenstier's TOTP is not asked for on SSO logins: enforce MFA at the provider.
+An account that has Zenstier's two-factor authentication turned on is still
+asked for its code (or a recovery code) after an SSO login: the provider's
+login alone opens nothing until the code is entered on `/two-factor`, and
+failed codes count towards the same lockout as password sign-ins. Accounts
+without Zenstier 2FA rely on the provider's own MFA, so enforce MFA there as
+well.
 Provider tokens are not stored, only the account link.
 
 ## Command signing
@@ -1082,11 +1106,12 @@ and an IP allowlist built on that would be worthless.
 | `1` | One reverse proxy that appends the client address to `X-Forwarded-For`. The right-most entry is the client. Use `2` for a CDN in front of nginx, and so on. |
 | `127.0.0.1, 10.0.0.0/8, …` | Every proxy hop by address. Entries inside these ranges are skipped from the right; the first one outside is the client. Prefer this when an inner proxy could be reached around the outer one. |
 
-Then make sure the proxy is the **only** way in. Next listens on
-`0.0.0.0:3020` (`pnpm start`), so firewall that port to the proxy host (for
-example `ufw deny 3020` with nginx on the same machine), or change `-H` to
-`127.0.0.1` in `package.json`. A client that reaches port 3020 directly can
-still forge the header.
+Then make sure the proxy is the **only** way in. `pnpm start` listens on
+`127.0.0.1:3020` by default, which is right for a proxy on the same machine.
+If you set `ZENSTIER_WEB_HOST` to another address for a proxy elsewhere,
+firewall port 3020 to that proxy: a client that reaches Next directly writes
+`X-Forwarded-For` itself, and with `TRUSTED_PROXIES=1` its value would be
+believed.
 
 Proxy settings that work with `TRUSTED_PROXIES=1`:
 
@@ -1185,11 +1210,35 @@ email is locked for `LOGIN_LOCKOUT_MINUTES` (15). Locks apply equally to
 addresses with no account, so they reveal nothing; no email is sent. The lock
 is audited in each of the account's teams, and a member ranked above the
 locked person can lift it early from the Members page. This is in addition to
-the per-address limit of 20 failures per 15 minutes. Note that anyone who
-knows an email can keep it locked; SSO sign-in is not affected.
+the per-address limit of 20 failures per 15 minutes. Both are charged before
+the password is checked and refunded on success, so a burst of parallel
+guesses is cut at the limit rather than after it. Note that anyone who knows
+an email can keep it locked; SSO sign-in is not affected.
+
+Without `TRUSTED_PROXIES` the address is whatever the client put in
+`X-Forwarded-For`, so the per-address limit alone can be dodged by changing
+the header. Sign-ins from unverified addresses therefore also share one
+instance-wide budget, `LOGIN_UNVERIFIED_LIMIT` (default 300 attempts per 15
+minutes, successes refunded, `0` to disable). Someone spraying passwords can
+use it up and hold off password sign-in for everyone not behind a trusted
+proxy for that window; configure `TRUSTED_PROXIES` and it never applies.
 
 **Sign out everywhere** (Security page) ends every session of the account,
 the current one included, at its next request.
+
+### Confirming sensitive changes (step-up)
+
+For accounts with two-factor authentication, these need a current code from
+the authenticator app even in a signed-in session: approving or rejecting a
+held request, changing the approval policy, creating an API token, inviting a
+member or changing a member's role, creating, editing or deleting a role (its
+permissions or command allowlist), and changing the team's IP allow or block
+list. The dashboard asks for the code in a dialog; once confirmed, that
+browser is not asked again for 10 minutes. Recovery codes are not accepted
+there, wrong codes are limited to six per 15 minutes, and "sign out
+everywhere" ends the 10-minute window too. Each confirmation is audited as
+"Confirmed with a code". Accounts without 2FA are not asked, which is one
+more reason to turn it on for everyone who can approve or manage the team.
 
 ## Upgrading
 
@@ -1207,6 +1256,19 @@ If the release changes `infra/mosquitto/` (the broker image or
 
 `dynsec:seed` is safe to re-run. It adds any ACL the running broker lacks and
 leaves the rest alone.
+
+**Upgrading: `pnpm start` now needs `AUTH_URL` and binds to loopback.** Add
+`AUTH_URL=<the URL users open>` to `.env`, and either keep the dashboard
+behind a reverse proxy on the same host or set `ZENSTIER_WEB_HOST` to the
+address it used to be reached on (it was `0.0.0.0`). Until `AUTH_URL` is set
+the dashboard stops at startup with a message saying so.
+
+**Upgrading from a release that stored TOTP secrets in clear.** Secrets are
+now sealed with a key derived from `AUTH_SECRET`. Old rows keep working and
+are sealed the first time each account uses its code; run `pnpm totp:seal`
+once to seal the rest straight away (safe to repeat, and beside a running
+dashboard). Rotating `AUTH_SECRET` afterwards makes the sealed secrets
+unreadable: those accounts sign in with a recovery code and enrol again.
 
 **Upgrading from a release before `.env.broker`.** Rerun
 `./scripts/bootstrap.sh`; it keeps your secrets and migrates in place:
@@ -1292,6 +1354,15 @@ The default setup is a **development** one. Before exposing it:
   product.
 - **Leave `ALLOW_PUBLIC_REGISTRATION=false`.** Create the first account with
   `pnpm user:create`; everyone after that arrives by invite.
+- **Treat role command allowlists as a convenience, not a sandbox.** They
+  match command text. Any wildcard argument to a tool that can start another
+  program or write a file (`find *`, `tar *`, `apt-get *`, `vim *`, `less *`,
+  `awk *`, `env *`, `cp *`, `curl *`, an interpreter, or a wildcard in the
+  command name such as `bash*`) gives that role a root shell; see GTFOBins.
+  **Team → Roles** warns about such entries as you type and lists the ones
+  you saved anyway in the audit row. Prefer exact commands
+  (`systemctl status nginx`, `find /var/log -name syslog`), and hold anything
+  broader for approval.
 - **Turn on 2FA** for every account that can run commands. After the broker
   ACLs and RBAC, a password is the weakest remaining link.
 - **File transfers** are staged in `FILE_STORAGE_DIR` (default
@@ -1301,7 +1372,10 @@ The default setup is a **development** one. Before exposing it:
   (nginx `client_max_body_size`) for `/api/v1/transfers` and
   `/api/v1/agent/transfers/`.
 - **Terminal transcripts** (screen output only, never keystrokes) are kept up
-  to `TERMINAL_TRANSCRIPT_MAX_KB` per session. Exclude `/api/terminal/*/stream`
+  to `TERMINAL_TRANSCRIPT_MAX_KB` per session. Reading them needs
+  `terminal:read_transcripts` (Owner and Admin by default; upgrading moves it
+  off `audit:read`, so Operator, Viewer and custom roles lose it until it is
+  granted). Exclude `/api/terminal/*/stream`
   from buffering as for `/api/events`.
 - **Tune retention** with `METRICS_RAW_RETENTION_HOURS` (default 48) and
   `METRICS_HOURLY_RETENTION_DAYS` (default 90) to taste.

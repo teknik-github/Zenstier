@@ -34,7 +34,7 @@ export default async function TerminalReplayPage({
 }: {
   params: Promise<{ sessionId: string }>;
 }) {
-  const ctx = await requirePermissionPage("audit:read");
+  const ctx = await requirePermissionPage("terminal:read_transcripts");
   const { sessionId } = await params;
   if (!UUID.test(sessionId)) notFound();
 

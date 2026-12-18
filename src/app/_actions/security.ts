@@ -58,9 +58,10 @@ export async function disableTotpAction(
   formData: FormData,
 ): Promise<SecurityState> {
   const user = await requireUser();
-  const code = formData.get("code")?.toString() ?? "";
+  const code = formData.get("code")?.toString().slice(0, 64) ?? "";
+  const password = formData.get("password")?.toString().slice(0, 1024) ?? "";
   try {
-    await disableTotp(user.id, code);
+    await disableTotp(user.id, { code, password });
     revalidatePath("/dashboard/security");
     return { ok: true };
   } catch (err) {

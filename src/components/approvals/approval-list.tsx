@@ -14,6 +14,7 @@ import {
   type ApprovalActionState,
 } from "@/app/_actions/approvals";
 import { useEventStream } from "@/components/realtime/event-stream";
+import { useStepUp } from "@/components/security/step-up";
 
 export type ApprovalKindView =
   | "COMMAND"
@@ -150,9 +151,11 @@ function PendingCard({
   const [note, setNote] = useState("");
   const [result, setResult] = useState<ApprovalActionState | null>(null);
   const [pending, startTransition] = useTransition();
+  const withStepUp = useStepUp();
 
+  // Deciding needs a fresh authenticator code (step-up) for accounts with 2FA.
   const run = (fn: () => Promise<ApprovalActionState>) =>
-    startTransition(async () => setResult(await fn()));
+    startTransition(async () => setResult(await withStepUp(fn)));
 
   return (
     <div id={`request-${row.id}`} className="scroll-mt-20 space-y-3 rounded-lg border p-4">

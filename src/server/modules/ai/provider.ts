@@ -41,6 +41,7 @@ export async function callModel(
   messages: LoopMessage[],
   options: CallOptions & { tools: boolean; toolDefs: unknown[]; signal?: AbortSignal },
 ): Promise<ModelRound> {
+  if (!env.AI_BASE_URL) throw new Error("AI_BASE_URL is not set");
   const url = `${env.AI_BASE_URL.replace(/\/$/, "")}/v1/chat/completions`;
   const withTools = options.tools && options.toolDefs.length > 0;
   const body: Record<string, unknown> = {

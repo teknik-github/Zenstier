@@ -5,6 +5,7 @@ import { AppSidebar } from "@/components/app-sidebar";
 import { SiteHeader } from "@/components/site-header";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { EventStreamProvider } from "@/components/realtime/event-stream";
+import { StepUpProvider } from "@/components/security/step-up";
 import { countPendingApprovals } from "@/server/modules/approvals/approval.service";
 
 export default async function DashboardLayout({
@@ -54,7 +55,7 @@ export default async function DashboardLayout({
           <SiteHeader />
           <div className="flex flex-1 flex-col">
             <div className="@container/main flex flex-1 flex-col gap-2">
-              {children}
+              <StepUpProvider>{children}</StepUpProvider>
             </div>
           </div>
         </SidebarInset>

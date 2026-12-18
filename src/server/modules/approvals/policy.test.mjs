@@ -3,6 +3,7 @@
 // Run with: node --experimental-strip-types src/server/modules/approvals/policy.test.mjs
 import assert from "node:assert";
 import {
+  allowlistEscapeWarnings,
   evaluateActionPolicy,
   evaluatePolicy,
   isActionAllowedForRole,
@@ -23,6 +24,25 @@ function check(name, fn) {
     console.log(`FAIL ${name}\n     ${err.message}`);
   }
 }
+
+check("allowlist escape warnings: wildcard arguments to GTFOBins commands", () => {
+  const flagged = (list) => allowlistEscapeWarnings(list).map((w) => w.pattern);
+  assert.deepEqual(
+    flagged(["find *", "tar *", "apt-get *", "vim *", "less *", "awk *", "env *", "/usr/bin/find / -name *", "python3 *", "sudo -u * id"]),
+    ["find *", "tar *", "apt-get *", "vim *", "less *", "awk *", "env *", "/usr/bin/find / -name *", "python3 *", "sudo -u * id"],
+  );
+  // A wildcard in the command word matches any program.
+  assert.deepEqual(flagged(["bash*", "python*", "*", "py?hon -V"]), ["bash*", "python*", "*", "py?hon -V"]);
+  // Fixed commands, and wildcards after harmless ones, are fine.
+  assert.deepEqual(
+    flagged(["uptime", "df -h", "find /var/log -name syslog", "systemctl status *", "journalctl -u * -n *", "ls -la *", "cat /proc/loadavg"]),
+    [],
+  );
+  // An escaped star is a literal, not a wildcard.
+  assert.deepEqual(flagged(["tar \\*"]), []);
+  const [w] = allowlistEscapeWarnings(["find *"]);
+  assert.match(w.reason, /find with free arguments/);
+});
 
 check("empty allowlist allows everything", () => {
   assert.equal(isAllowedByAllowlist("rm -rf /", []), true);

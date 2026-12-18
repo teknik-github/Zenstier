@@ -13,9 +13,12 @@ export interface SessionUser {
  * Reads the current session. Deduplicated per request via React `cache` so
  * multiple callers in one render do not re-verify the JWT.
  */
+const readSession = cache(async () => auth());
+
 export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
-  const session = await auth();
-  if (!session?.user?.id) return null;
+  const session = await readSession();
+  // A pending SSO session (second factor not yet entered) is not signed in.
+  if (!session?.user?.id || session.mfaPending) return null;
   return {
     id: session.user.id,
     email: session.user.email ?? "",
@@ -33,8 +36,16 @@ export async function requireUser(): Promise<SessionUser> {
   // session cookie that decrypts but was refused here (signed out everywhere,
   // or the user is gone). The proxy would bounce /login back to /dashboard
   // forever; this route clears the cookie first.
-  if (!user) redirect("/api/auth/session-ended");
+  if (!user) {
+    if (await getPendingSecondFactor()) redirect("/two-factor");
+    redirect("/api/auth/session-ended");
+  }
   return user;
+}
+
+/** The pending SSO second factor of this session, if any (for /two-factor). */
+export async function getPendingSecondFactor(): Promise<{ userId: string; nonce: string } | null> {
+  return (await readSession())?.mfaPending ?? null;
 }
 
 /** Same check for API routes, which must return 401 rather than redirect. */

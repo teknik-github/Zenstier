@@ -541,8 +541,13 @@ export async function completeTransfer(publicDeviceId: string, payload: ResultPa
   await notify(publicDeviceId, t.id, TransferStatus.COMPLETED);
 }
 
-/** A pulled file, for download by a team member. */
+/**
+ * A pulled file, for download by a team member. The same role rule as
+ * pulling it: a role with a command allowlist never moves files, including
+ * one a colleague pulled (it could fetch /etc/shadow that way).
+ */
 export async function openDownload(actor: Actor, transferId: string) {
+  await assertTransferAllowed(actor, "FILE_PULL");
   const t = await prisma.fileTransfer.findFirst({
     where: {
       id: transferId,

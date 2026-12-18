@@ -1,5 +1,6 @@
 "use client";
 
+import { useStepUp } from "@/components/security/step-up";
 import { useActionState, useState, useTransition } from "react";
 import { useFormStatus } from "react-dom";
 import { Badge } from "@/components/ui/badge";
@@ -14,7 +15,8 @@ import {
   updateRolePermissionsAction,
   type ActionState,
 } from "@/app/_actions/teams";
-import { ShieldAlertIcon } from "lucide-react";
+import { ShieldAlertIcon, TriangleAlertIcon } from "lucide-react";
+import { allowlistEscapeWarnings, parsePatternList } from "@/server/modules/approvals/policy";
 
 export interface RoleRow {
   id: string;
@@ -60,6 +62,7 @@ function RoleCard({
 }) {
   const [selected, setSelected] = useState<string[]>(role.permissions);
   const [pending, startTransition] = useTransition();
+  const withStepUp = useStepUp();
   const [saved, setSaved] = useState(false);
 
   const dirty =
@@ -73,7 +76,7 @@ function RoleCard({
 
   const save = () =>
     startTransition(async () => {
-      const result = await updateRolePermissionsAction(role.id, selected);
+      const result = await withStepUp(() => updateRolePermissionsAction(role.id, selected));
       onError(result.error ?? null);
       if (result.ok) {
         setSaved(true);
@@ -116,7 +119,7 @@ function RoleCard({
               disabled={pending}
               onClick={() =>
                 startTransition(async () => {
-                  const result = await deleteRoleAction(role.id);
+                  const result = await withStepUp(() => deleteRoleAction(role.id));
                   onError(result.error ?? null);
                 })
               }
@@ -183,17 +186,21 @@ function AllowlistEditor({
   const initial = role.commandAllowlist.join("\n");
   const [text, setText] = useState(initial);
   const [pending, startTransition] = useTransition();
+  const withStepUp = useStepUp();
   const [saved, setSaved] = useState(false);
 
   const save = () =>
     startTransition(async () => {
-      const result = await updateRoleAllowlistAction(role.id, text);
+      const result = await withStepUp(() => updateRoleAllowlistAction(role.id, text));
       onError(result.error ?? null);
       if (result.ok) {
         setSaved(true);
         setTimeout(() => setSaved(false), 2000);
       }
     });
+
+  // Recomputed as the text changes; the save returns the same list.
+  const warnings = allowlistEscapeWarnings(parsePatternList(text));
 
   // Read-only roles with no allowlist have nothing worth showing.
   if (!editable && role.commandAllowlist.length === 0) return null;
@@ -232,6 +239,29 @@ function AllowlistEditor({
         placeholder={"uptime\nsystemctl status *\njournalctl -u * -n *"}
         className="w-full rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 read-only:opacity-70 dark:bg-input/30"
       />
+      {warnings.length > 0 && (
+        <div className="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
+          <p className="flex items-center gap-1.5 font-medium">
+            <TriangleAlertIcon className="size-4 text-amber-600" />
+            {warnings.length === 1 ? "This entry lets" : "These entries let"} the
+            role escape the allowlist
+          </p>
+          <ul className="space-y-1">
+            {warnings.map((w) => (
+              <li key={w.pattern}>
+                <code className="font-mono">{w.pattern}</code>
+                <span className="text-muted-foreground">: {w.reason}.</span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-muted-foreground">
+            The allowlist matches command text only, and commands run as root.
+            List exact commands (<code>find /var/log -name syslog</code>), not
+            wildcards after a tool that can run other programs. You can still
+            save it.
+          </p>
+        </div>
+      )}
       <p className="text-xs text-muted-foreground">
         One pattern per line. When the list is not empty, members with this
         role can only run commands that match a pattern in full, from the
@@ -257,8 +287,9 @@ export function RoleEditor({
   currentRank: number;
   canManage: boolean;
 }) {
+  const withStepUp = useStepUp();
   const [createState, createFormAction] = useActionState<ActionState, FormData>(
-    createRoleAction,
+    (prev, formData) => withStepUp(() => createRoleAction(prev, formData)),
     {},
   );
   const [error, setError] = useState<string | null>(null);

@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { AuditAction } from "@/generated/prisma/enums";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
-import { validatePatternList } from "@/server/modules/approvals/policy";
+import { allowlistEscapeWarnings, validatePatternList } from "@/server/modules/approvals/policy";
 import {
   OWNER_ROLE,
   SYSTEM_ROLES,
@@ -328,7 +328,11 @@ export async function updateRole(
         name: updated.name,
         permissions: updated.permissions,
         ...(input.commandAllowlist
-          ? { commandAllowlist: updated.commandAllowlist }
+          ? {
+              commandAllowlist: updated.commandAllowlist,
+              // Entries the editor warned about but the admin saved anyway.
+              escapableEntries: allowlistEscapeWarnings(updated.commandAllowlist).map((w) => w.pattern),
+            }
           : {}),
       },
     },

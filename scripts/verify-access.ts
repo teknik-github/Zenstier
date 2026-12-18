@@ -31,13 +31,26 @@ import {
   revokeAllSessions,
 } from "../src/server/modules/access/sessions.service";
 import { attemptPasswordLogin } from "../src/server/modules/auth/login.service";
+import { completeSsoSecondFactor, isSsoSecondFactorDone } from "../src/server/modules/auth/sso";
+import { sessionFromToken, sessionJwt } from "../src/server/modules/auth/session-callbacks";
 import {
   beginTotpSetup,
   confirmTotpSetup,
+  disableTotp,
+  sealLegacyTotpSecrets,
+  TotpError,
   verifyFreshTotp,
   verifySecondFactor,
 } from "../src/server/modules/auth/totp.service";
 import { currentCounter, generateCode } from "../src/server/modules/auth/totp";
+import { openTotpSecret } from "../src/server/modules/auth/totp.service";
+import {
+  checkStepUpGrant,
+  encodeStepUpGrant,
+  isStepUpGrantValid,
+  issueStepUpGrant,
+  STEP_UP_TTL_MS,
+} from "../src/server/modules/auth/step-up";
 import { createApiToken } from "../src/server/modules/api/api-token.service";
 import { ApiError, authenticateApi } from "../src/server/modules/api/api-auth";
 import {
@@ -90,6 +103,8 @@ async function main() {
 
   const suffix = Date.now();
   const password = "correct-horse-battery";
+  const cleanupEmails: string[] = [];
+  const cleanupKeys: string[] = [];
   const mkUser = async (tag: string) =>
     prisma.user.create({
       data: {
@@ -433,6 +448,89 @@ async function main() {
       })) === 1,
     );
 
+    // ── Sign-in reservation ─────────────────────────────────────────────
+    console.log("\nSign-in reservation (parallel attempts)");
+    {
+      const tail = (suffix % 200) + 1;
+      const raceEmail = `access-race-${suffix}@test.local`;
+      cleanupEmails.push(raceEmail);
+      await prisma.user.create({
+        data: { email: raceEmail, name: "Race", passwordHash: await hashPassword(password) },
+      });
+      const burst = await Promise.all(
+        Array.from({ length: threshold * 3 }, (_, i) =>
+          attemptPasswordLogin({ email: raceEmail, password: "wrong-password-x" }, fromIp(`198.20.${i}.${tail}`)),
+        ),
+      );
+      const reasons = burst.map((r) => (r.ok ? "ok" : r.reason));
+      const invalid = reasons.filter((r) => r === "invalid").length;
+      expect(
+        `${threshold * 3} parallel guesses: only ${threshold} reach the password check, the rest are refused as locked`,
+        invalid === threshold - 1 && reasons.filter((r) => r === "locked").length === threshold * 2 + 1,
+        reasons.join(","),
+      );
+      const afterBurst = await attemptPasswordLogin({ email: raceEmail, password }, fromIp(`198.20.250.${tail}`));
+      expect("the right password is refused after the burst", !afterBurst.ok && afterBurst.reason === "locked");
+      expect(
+        "the burst lock is audited once",
+        (await prisma.auditLog.count({ where: { action: "USER_ACCOUNT_LOCKED", metadata: { path: ["email"], equals: raceEmail } } })) === 1,
+      );
+
+      const ghosts = Array.from({ length: 40 }, (_, i) => `access-spray-${i}-${suffix}@test.local`);
+      cleanupEmails.push(...ghosts);
+      const sprayIp = `198.21.0.${tail}`;
+      cleanupKeys.push(`zenstier:rl:login:ip:${sprayIp}`);
+      const spray = await Promise.all(
+        ghosts.map((email) => attemptPasswordLogin({ email, password: "wrong-password-x" }, fromIp(sprayIp))),
+      );
+      const passedIp = spray.filter((r) => !r.ok && r.reason !== "rate_limited").length;
+      expect(
+        `40 parallel guesses from one address at 40 accounts: exactly 20 get through (${passedIp})`,
+        passedIp === 20,
+      );
+
+      const busyIp = `198.21.1.${tail}`;
+      cleanupKeys.push(`zenstier:rl:login:ip:${busyIp}`);
+      let allOk = true;
+      for (let i = 0; i < 25; i++) {
+        const r = await attemptPasswordLogin({ email: member.email, password }, fromIp(busyIp));
+        allOk &&= r.ok;
+      }
+      expect("25 successful sign-ins from one address are never rate-limited (refunded)", allOk);
+
+      // No trusted proxy: the address is whatever the client wrote, so a
+      // changing header must still hit the shared unverified bucket.
+      const originalUnverified = env.LOGIN_UNVERIFIED_LIMIT;
+      cleanupKeys.push("zenstier:rl:login:unverified");
+      await redis().del("zenstier:rl:login:unverified");
+      env.TRUSTED_PROXIES = "";
+      env.LOGIN_UNVERIFIED_LIMIT = 5;
+      try {
+        const spoofed: string[] = [];
+        for (let i = 0; i < 8; i++) {
+          const email = `access-spoof-${i}-${suffix}@test.local`;
+          cleanupEmails.push(email);
+          cleanupKeys.push(`zenstier:rl:login:ip:198.22.${i}.${tail}`);
+          const r = await attemptPasswordLogin({ email, password: "wrong-password-x" }, fromIp(`198.22.${i}.${tail}`));
+          spoofed.push(r.ok ? "ok" : r.reason);
+        }
+        expect(
+          "without a trusted proxy, a new X-Forwarded-For per guess still hits the shared limit",
+          spoofed.slice(0, 5).every((r) => r === "invalid") && spoofed.slice(5).every((r) => r === "rate_limited"),
+          spoofed.join(","),
+        );
+        env.TRUSTED_PROXIES = "1";
+        const email = `access-spoof-trusted-${suffix}@test.local`;
+        cleanupEmails.push(email);
+        cleanupKeys.push(`zenstier:rl:login:ip:198.22.100.${tail}`);
+        const trusted = await attemptPasswordLogin({ email, password: "wrong-password-x" }, fromIp(`198.22.100.${tail}`));
+        expect("a verified address is not charged to the unverified bucket", !trusted.ok && trusted.reason === "invalid");
+      } finally {
+        env.TRUSTED_PROXIES = "1";
+        env.LOGIN_UNVERIFIED_LIMIT = originalUnverified;
+      }
+    }
+
     // ── Two-factor codes work once ──────────────────────────────────────
     console.log("\nTwo-factor codes work once");
     {
@@ -490,6 +588,194 @@ async function main() {
       await redis().del(`zenstier:lock:login:${owner.email}`, `zenstier:rl:login:acct:${owner.email}`);
     }
 
+    // ── Two-factor secrets at rest, and turning 2FA off ────────────────
+    console.log("\nTwo-factor secrets at rest");
+    {
+      const stored = async (id: string) =>
+        (await prisma.user.findUniqueOrThrow({ where: { id }, select: { totpSecret: true } })).totpSecret ?? "";
+      const ownerStored = await stored(owner.id);
+      expect("a new TOTP secret is stored sealed, never in clear", ownerStored.startsWith("v1:") && !ownerStored.includes("="));
+
+      // A secret written before sealing existed, in clear.
+      const legacy = "JBSWY3DPEHPK3PXP";
+      await prisma.user.update({
+        where: { id: member.id },
+        data: { totpSecret: legacy, totpEnabled: true, totpLastStep: null, totpBackupCodes: [] },
+      });
+      const step = currentCounter();
+      expect("a clear legacy secret still verifies", await verifySecondFactor(member.id, generateCode(legacy, step)));
+      const resealed = await stored(member.id);
+      expect("and is sealed by that first use", resealed.startsWith("v1:"));
+
+      await prisma.user.update({ where: { id: member.id }, data: { totpSecret: legacy } });
+      const swept = await sealLegacyTotpSecrets();
+      expect(`totp:seal seals the remaining clear secrets (${swept.sealed})`, swept.sealed >= 1 && (await stored(member.id)).startsWith("v1:"));
+      expect("a sealed secret still verifies", await verifySecondFactor(member.id, generateCode(legacy, step + 1)));
+
+      console.log("\nTurning 2FA off");
+      await redis().del(`zenstier:rl:totp-disable:${member.id}`);
+      // Codes are only valid within a step of now, and each step once: start
+      // from a clean slate so the current code is usable below.
+      await prisma.user.update({ where: { id: member.id }, data: { totpLastStep: null } });
+      const now = () => generateCode(legacy, currentCounter());
+      const disable = async (input: { code: string; password?: string }) => {
+        try {
+          await disableTotp(member.id, input);
+          return "ok";
+        } catch (err) {
+          return err instanceof TotpError ? err.message : String(err);
+        }
+      };
+      expect(
+        "a valid code without the password is refused",
+        (await disable({ code: now() })) !== "ok",
+      );
+      expect(
+        "the password with a wrong code is refused",
+        (await disable({ code: "000000", password })) !== "ok",
+      );
+      for (let i = 0; i < 3; i++) await disable({ code: "000000", password: "nope" });
+      const limited = await disable({ code: now(), password });
+      expect("the sixth attempt is rate-limited even with the right password and code", /Too many/.test(limited), limited);
+      await redis().del(`zenstier:rl:totp-disable:${member.id}`);
+      expect(
+        "password and a fresh code turn it off",
+        (await disable({ code: now(), password })) === "ok",
+      );
+      const off = await prisma.user.findUniqueOrThrow({ where: { id: member.id } });
+      expect("and the secret is gone", !off.totpEnabled && off.totpSecret === null);
+      await redis().del(`zenstier:rl:totp-disable:${member.id}`);
+    }
+
+    // ── Step-up for sensitive actions ──────────────────────────────────
+    console.log("\nStep-up");
+    {
+      await prisma.user.update({ where: { id: owner.id }, data: { totpLastStep: null } });
+      await redis().del(`zenstier:rl:step-up:${owner.id}`);
+      const secret = openTotpSecret((await prisma.user.findUniqueOrThrow({ where: { id: owner.id } })).totpSecret!)!;
+      const stepCode = generateCode(secret, currentCounter());
+      const fresh = await issueStepUpGrant(owner.id, stepCode);
+      expect("a current authenticator code issues a grant", fresh.result === "ok" && Boolean(fresh.grant));
+      expect("the grant is valid for that account", await isStepUpGrantValid(owner.id, fresh.grant));
+      expect("but not for anyone else", !(await isStepUpGrantValid(member.id, fresh.grant)));
+      const [payload, sig] = fresh.grant!.split(".");
+      const forged = Buffer.from(JSON.stringify({ u: owner.id, v: 0, e: Date.now() + 3_600_000 })).toString("base64url");
+      expect("a forged payload with the old signature is refused", !(await isStepUpGrantValid(owner.id, `${forged}.${sig}`)));
+      expect("a truncated signature is refused", !(await isStepUpGrantValid(owner.id, `${payload}.${sig!.slice(0, 10)}`)));
+      const version = (await currentSessionVersion(owner.id))!;
+      expect(
+        "a grant expires after 10 minutes",
+        checkStepUpGrant(fresh.grant, owner.id, version, Date.now() + STEP_UP_TTL_MS - 1000) &&
+          !checkStepUpGrant(fresh.grant, owner.id, version, Date.now() + STEP_UP_TTL_MS + 1000),
+      );
+      expect(
+        "a grant claiming a longer life is refused",
+        !checkStepUpGrant(encodeStepUpGrant(owner.id, version, Date.now() + 3_600_000), owner.id, version),
+      );
+      expect(
+        "the same code cannot be used for a second grant",
+        (await issueStepUpGrant(owner.id, stepCode)).result === "invalid",
+      );
+      expect(
+        "an account without 2FA cannot step up",
+        (await issueStepUpGrant(member.id, "123456")).result === "not_enrolled",
+      );
+      // Two attempts so far; four wrong ones use up the six.
+      for (let i = 0; i < 4; i++) await issueStepUpGrant(owner.id, "000000");
+      expect(
+        "wrong codes are rate-limited (6 per 15 minutes)",
+        (await issueStepUpGrant(owner.id, generateCode(secret, currentCounter() + 1))).result === "rate_limited",
+      );
+      await revokeAllSessions(owner.id, "10.1.2.3");
+      expect("sign out everywhere voids the grant", !(await isStepUpGrantValid(owner.id, fresh.grant)));
+      expect(
+        "a step-up is audited",
+        (await prisma.auditLog.count({ where: { userId: owner.id, action: "USER_STEP_UP" } })) === 1,
+      );
+      await redis().del(`zenstier:rl:step-up:${owner.id}`, `zenstier:rl:step-up:${member.id}`);
+
+      // The gate itself runs in Server Actions, which need a request; check
+      // that every sensitive action still calls it, so a refactor cannot drop
+      // one silently.
+      const { readFileSync } = await import("node:fs");
+      const gated: Record<string, string[]> = {
+        "src/app/_actions/approvals.ts": ["approveRequestAction", "rejectRequestAction", "updateApprovalPolicyAction"],
+        "src/app/_actions/api-tokens.ts": ["createApiTokenAction"],
+        "src/app/_actions/access.ts": ["updateTeamIpPolicyAction"],
+        "src/app/_actions/teams.ts": [
+          "inviteMemberAction",
+          "changeMemberRoleAction",
+          "createRoleAction",
+          "updateRolePermissionsAction",
+          "updateRoleAllowlistAction",
+          "deleteRoleAction",
+        ],
+      };
+      const missing: string[] = [];
+      for (const [file, fns] of Object.entries(gated)) {
+        const src = readFileSync(file, "utf8");
+        for (const fn of fns) {
+          const start = src.indexOf(`export async function ${fn}(`);
+          const next = src.indexOf("export async function ", start + 1);
+          const body = src.slice(start, next === -1 ? undefined : next);
+          if (start === -1 || !body.includes("await requireStepUp(ctx.user.id)")) missing.push(fn);
+        }
+      }
+      expect("every sensitive Server Action calls requireStepUp", missing.length === 0, missing.join(", "));
+    }
+
+    // ── Second factor after SSO ────────────────────────────────────────
+    console.log("\nSecond factor after SSO");
+    {
+      // revokeAllSessions above bumped the owner's version; start clean.
+      await prisma.user.update({ where: { id: owner.id }, data: { totpLastStep: null } });
+      const jwt = (args: { token?: Record<string, unknown>; user?: { id: string }; account?: { provider: string } }) =>
+        sessionJwt({ token: {}, ...args });
+      const session = (token: Record<string, unknown>) =>
+        sessionFromToken<{ user: { id: string }; mfaPending?: { userId: string; nonce: string } }>(
+          { user: { id: "" } },
+          token,
+        );
+      const oidc = { provider: "oidc" };
+      const creds = { provider: "credentials" };
+
+      const pwToken = await jwt({ user: { id: owner.id }, account: creds });
+      expect("a password sign-in (2FA checked in authorize) is not held", pwToken !== null && !("mfa" in pwToken));
+      const plain = await jwt({ user: { id: member.id }, account: oidc });
+      expect("an SSO sign-in without 2FA is not held", plain !== null && !("mfa" in plain));
+
+      const held = (await jwt({ user: { id: owner.id }, account: oidc }))!;
+      const nonce = held.mfa as string;
+      expect("an SSO sign-in for an account with 2FA is held pending", typeof nonce === "string" && nonce.length > 10);
+      const pendingSession = session(held);
+      expect(
+        "a pending session carries no user id (every auth check treats it as signed out)",
+        !pendingSession.user.id && pendingSession.mfaPending?.userId === owner.id,
+      );
+      const stillHeld = (await jwt({ token: { ...held } }))!;
+      expect("it stays pending on later requests", stillHeld.mfa === nonce);
+
+      const secret = openTotpSecret((await prisma.user.findUniqueOrThrow({ where: { id: owner.id } })).totpSecret!)!;
+      const address = clientAddress(fromIp(`198.23.0.${(suffix % 200) + 1}`));
+      expect(
+        "a wrong code does not release it",
+        (await completeSsoSecondFactor(owner.id, nonce, "000000", address)) === "invalid" &&
+          !(await isSsoSecondFactorDone(owner.id, nonce)),
+      );
+      expect(
+        "a current code releases it",
+        (await completeSsoSecondFactor(owner.id, nonce, generateCode(secret, currentCounter()), address)) === "ok",
+      );
+      expect("the marker is bound to the account", !(await isSsoSecondFactorDone(member.id, nonce)));
+      const released = (await jwt({ token: { ...held } }))!;
+      expect("the next request is no longer pending", released !== null && !("mfa" in released));
+      const fullSession = session(released);
+      expect("and the session carries the user id again", fullSession.user.id === owner.id && !fullSession.mfaPending);
+      const other = (await jwt({ user: { id: owner.id }, account: oidc }))!;
+      expect("a new SSO sign-in is held again (a new nonce)", typeof other.mfa === "string" && other.mfa !== nonce);
+      await redis().del(`zenstier:mfa:sso:${nonce}`, `zenstier:rl:login:acct:${owner.email}`);
+    }
+
     // ── Sessions ────────────────────────────────────────────────────────
     console.log("\nSessions");
     const before = await currentSessionVersion(member.id);
@@ -515,10 +801,12 @@ async function main() {
   } finally {
     env.TRUSTED_PROXIES = originalProxies;
     env.BLOCKED_IPS = originalBlocked;
-    const emails = [member.email, owner.email, `access-nobody-${suffix}@test.local`];
+    const emails = [member.email, owner.email, `access-nobody-${suffix}@test.local`, ...cleanupEmails];
     await redis().del(
       ...emails.flatMap((e) => [`zenstier:lock:login:${e}`, `zenstier:rl:login:acct:${e}`]),
+      ...cleanupKeys,
     );
+    await prisma.user.deleteMany({ where: { email: { in: cleanupEmails } } });
     await prisma.team.delete({ where: { id: team.id } });
     await prisma.user.deleteMany({ where: { id: { in: [owner.id, member.id] } } });
   }

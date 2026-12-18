@@ -58,9 +58,12 @@ function BackupCodes({ codes }: { codes: string[] }) {
 export function TotpSettings({
   enabled,
   backupCodesRemaining,
+  hasPassword,
 }: {
   enabled: boolean;
   backupCodesRemaining: number;
+  /** SSO-only accounts have no password to ask for. */
+  hasPassword: boolean;
 }) {
   const [setup, setSetup] = React.useState<SecurityState | null>(null);
   const [pending, startTransition] = React.useTransition();
@@ -112,16 +115,31 @@ export function TotpSettings({
             )}
           </p>
 
+          <p className="text-sm font-medium">Turn it off</p>
           <form action={disableAction} className="flex flex-wrap items-end gap-2">
+            {hasPassword && (
+              <div className="space-y-1">
+                <label htmlFor="disable-password" className="block text-sm">
+                  Password
+                </label>
+                <Input
+                  id="disable-password"
+                  name="password"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  className="w-48"
+                />
+              </div>
+            )}
             <div className="space-y-1">
-              <label htmlFor="disable-code" className="block text-sm font-medium">
-                Turn it off
+              <label htmlFor="disable-code" className="block text-sm">
+                Code or recovery code
               </label>
               <Input
                 id="disable-code"
                 name="code"
-                placeholder="Current code"
-                inputMode="numeric"
+                placeholder="123456"
                 autoComplete="one-time-code"
                 required
                 className="w-40"
@@ -133,8 +151,9 @@ export function TotpSettings({
             </Button>
           </form>
           <p className="text-xs text-muted-foreground">
-            A current code is required, so someone who has taken over an open
-            session still cannot strip the second factor.
+            {hasPassword ? "Your password and a current code are" : "A current code is"}{" "}
+            required, so someone who has taken over an open session still
+            cannot strip the second factor. Five attempts per 15 minutes.
           </p>
           {disableState.error && (
             <p className="text-sm text-destructive">{disableState.error}</p>
