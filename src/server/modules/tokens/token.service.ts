@@ -49,6 +49,11 @@ export interface CreatedToken {
  * DISABLED MQTT credential at the broker. The credential is only enabled when
  * an agent actually claims the token, so a leaked token that is never used
  * yields a credential that cannot connect.
+ *
+ * The password the broker gets here is thrown away at once: the real one is
+ * generated at enrollment and set just before the credential is enabled, so
+ * no usable MQTT password is ever stored anywhere (Redis, the database, logs)
+ * while the token waits to be claimed.
  */
 export async function createEnrollmentToken(
   userId: string,
@@ -65,7 +70,7 @@ export async function createEnrollmentToken(
   const allowedCidrs = parseAddressRestriction(options.allowedCidrs, MAX_ENROLLMENT_CIDRS);
   const deviceId = generateDeviceId();
   const plaintextToken = `${TOKEN_PREFIX}${b64url(randomBytes(32))}`;
-  const mqttPassword = b64url(randomBytes(32));
+  const placeholderPassword = b64url(randomBytes(32));
 
   const device = await prisma.device.create({
     data: {
@@ -86,7 +91,9 @@ export async function createEnrollmentToken(
       tokenPrefix: plaintextToken.slice(0, TOKEN_PREFIX.length + 8),
       tokenHash: hashToken(plaintextToken),
       mqttUsername: deviceId,
-      mqttPasswordHash: await bcrypt.hash(mqttPassword, 10),
+      // Set to the real password's hash at enrollment. Not a bcrypt hash, so
+      // it matches nothing until then.
+      mqttPasswordHash: UNENROLLED_PASSWORD_HASH,
       status: TokenStatus.ACTIVE,
       label: label ?? null,
       expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24),
@@ -94,10 +101,7 @@ export async function createEnrollmentToken(
     },
   });
 
-  // Stash the plaintext MQTT password only until enrollment consumes it.
-  await stashPendingSecret(token.id, mqttPassword);
-
-  await provisionBrokerCredential(deviceId, mqttPassword, groupId ?? null);
+  await provisionBrokerCredential(deviceId, placeholderPassword, groupId ?? null);
 
   await prisma.auditLog.create({
     data: {
@@ -118,31 +122,17 @@ export async function createEnrollmentToken(
   return { tokenId: token.id, deviceId, plaintextToken };
 }
 
-/**
- * The MQTT password must reach the agent exactly once, at enrollment. Keeping
- * it in Redis under a short TTL avoids ever writing it to durable storage in
- * recoverable form.
- */
-async function stashPendingSecret(tokenId: string, secret: string) {
-  const { redis } = await import("@/server/infrastructure/events/bus");
-  await redis().set(`zenstier:pending:${tokenId}`, secret, "EX", 60 * 60 * 24);
-}
-
-/** Takes the secret atomically (GETDEL), so two callers can never both get it. */
-async function takePendingSecret(tokenId: string): Promise<string | null> {
-  const { redis } = await import("@/server/infrastructure/events/bus");
-  return redis().getdel(`zenstier:pending:${tokenId}`);
-}
+/** `mqttPasswordHash` of a token that was never enrolled. */
+const UNENROLLED_PASSWORD_HASH = "!unenrolled";
 
 /**
- * Puts a taken secret back after enrollment failed past the claim, so the
- * token can be retried. NX: never overwrite a secret that is somehow there.
+ * Earlier versions kept the plaintext MQTT password in Redis under this key
+ * until enrollment. Nothing writes it any more; enrollment and revocation
+ * delete a leftover so it does not sit there until its TTL.
  */
-async function restorePendingSecret(tokenId: string, secret: string, expiresAt: Date | null) {
+async function dropLegacyPendingSecret(tokenId: string): Promise<void> {
   const { redis } = await import("@/server/infrastructure/events/bus");
-  const ttlMs = expiresAt ? expiresAt.getTime() - Date.now() : 60 * 60 * 24 * 1000;
-  if (ttlMs <= 0) return;
-  await redis().set(`zenstier:pending:${tokenId}`, secret, "PX", ttlMs, "NX");
+  await redis().del(`zenstier:pending:${tokenId}`);
 }
 
 async function provisionBrokerCredential(
@@ -261,7 +251,7 @@ export async function consumeEnrollmentToken(
 
   // A team default address list must be in force at the broker before the
   // credential is enabled, or the device would be unrestricted until the
-  // next sync. Checked before the secret is taken, so a retry can succeed.
+  // next sync. Checked before the claim, so a retry can succeed.
   const { applyDevicePolicies, effectiveCidrs } = await import(
     "@/server/modules/devices/ip-policy"
   );
@@ -281,7 +271,7 @@ export async function consumeEnrollmentToken(
   }
 
   // The claim. Exactly one concurrent enrollment can move the token out of
-  // ACTIVE; everyone else stops here, before the secret or the broker is
+  // ACTIVE; everyone else stops here, before a password is made or the broker is
   // touched. Everything after this point rolls the claim back on failure.
   const claimedAt = new Date();
   const claim = await prisma.authToken.updateMany({
@@ -304,18 +294,18 @@ export async function consumeEnrollmentToken(
       })
       .catch((err) => log.error("enrollment claim not rolled back", { tokenId: token.id, error: String(err) }));
 
-  const mqttPassword = await takePendingSecret(token.id);
-  if (!mqttPassword) {
-    await unclaim();
-    throw new EnrollmentError(
-      "Enrollment secret is no longer available; revoke and re-issue the token",
-      "secret_unavailable",
-      409,
-    );
-  }
+  // Generated only now, by the one caller holding the claim, and handed
+  // straight to the broker and the agent. Each attempt makes a new one, so a
+  // failed attempt leaves nothing that works.
+  const mqttPassword = b64url(randomBytes(32));
 
-  // Enable the pre-provisioned broker credential.
+  // Set the password, then enable the pre-provisioned credential.
   try {
+    assertDynsecOk(
+      await dynsec.send([
+        { command: "setClientPassword", username: token.mqttUsername, password: mqttPassword },
+      ]),
+    );
     assertDynsecOk(
       await dynsec.send([
         { command: "enableClient", username: token.mqttUsername },
@@ -323,6 +313,10 @@ export async function consumeEnrollmentToken(
     );
 
     await prisma.$transaction([
+      prisma.authToken.update({
+        where: { id: token.id },
+        data: { mqttPasswordHash: await bcrypt.hash(mqttPassword, 10) },
+      }),
       prisma.device.update({
         where: { id: token.device.id },
         data: {
@@ -347,17 +341,17 @@ export async function consumeEnrollmentToken(
     ]);
   } catch (err) {
     // Nobody received the password: disable the credential again (it may
-    // have been enabled before the failure), put the secret back and release
-    // the claim, so the same token can be retried.
+    // have been enabled before the failure) and release the claim, so the
+    // same token can be retried. The next attempt sets a new password.
     await dynsec
       .send([{ command: "disableClient", username: token.mqttUsername }])
       .catch(() => undefined);
-    await restorePendingSecret(token.id, mqttPassword, token.expiresAt).catch(() => undefined);
     await unclaim();
     log.warn("enrollment failed after claim; rolled back", { tokenId: token.id, error: String(err) });
     throw err;
   }
 
+  await dropLegacyPendingSecret(token.id).catch(() => undefined);
   log.info("device enrolled", { deviceId: token.device.deviceId });
 
   return {
@@ -426,6 +420,6 @@ export async function revokeToken(
     );
   }
 
-  await takePendingSecret(token.id);
+  await dropLegacyPendingSecret(token.id).catch(() => undefined);
   log.info("token revoked", { tokenId, deviceId: token.device?.deviceId });
 }
