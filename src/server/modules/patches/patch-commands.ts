@@ -35,10 +35,26 @@ const APT_OPTS =
   "-y -q --no-remove -o DPkg::Lock::Timeout=300 " +
   "-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold";
 
+// apt-get update takes the lists lock without waiting (DPkg::Lock::Timeout
+// only covers dpkg's lock), so a second run started while another apt is busy
+// failed at once. Retry while the lock is held; any other failure is final.
+const APT_UPDATE = `i=0
+until out=$(apt-get update -q 2>&1); do
+  case "$out" in
+    *"Could not get lock"*|*"Unable to lock"*) ;;
+    *) printf '%s\\n' "$out" >&2; exit 100 ;;
+  esac
+  i=$((i + 1))
+  if [ "$i" -ge 60 ]; then printf '%s\\n' "$out" >&2; exit 100; fi
+  echo "Waiting for another package manager run to finish..."
+  sleep 5
+done
+printf '%s\\n' "$out"`;
+
 const APT_SECURITY = `# Zenstier patch run: security updates (apt)
 set -eu
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
-apt-get update -q
+${APT_UPDATE}
 # Packages whose candidate comes from a -security pocket: the same rule the
 # inventory uses to count security updates.
 pkgs=$(apt list --upgradable 2>/dev/null | awk -F/ '$2 ~ /^[^ ]*-security/ { print $1 }')
@@ -52,7 +68,7 @@ apt-get install --only-upgrade ${APT_OPTS} $pkgs`;
 const APT_ALL = `# Zenstier patch run: all updates (apt)
 set -eu
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
-apt-get update -q
+${APT_UPDATE}
 apt-get upgrade --with-new-pkgs ${APT_OPTS}`;
 
 function zypper(args: string) {
@@ -149,7 +165,7 @@ export function packageUpgradeCommandFor(
         command: `# Zenstier patch run: upgrade packages with known vulnerabilities (apt)
 set -eu
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
-apt-get update -q
+${APT_UPDATE}
 apt-get install --only-upgrade ${APT_OPTS} ${list}`,
       };
     case "rpm":

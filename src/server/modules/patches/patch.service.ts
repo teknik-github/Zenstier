@@ -1,5 +1,5 @@
 import "server-only";
-import { DeviceStatus } from "@/generated/prisma/enums";
+import { CommandStatus, DeviceStatus } from "@/generated/prisma/enums";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
 import {
@@ -48,6 +48,24 @@ export interface PatchOutcome {
  * is marked with the scope, which is how the worker knows to refresh the
  * inventory when each command finishes.
  */
+/**
+ * Devices that already have a patch run queued or running. A second run would
+ * only contend for the package manager's lock, so both entry points skip them.
+ */
+async function devicesWithActivePatch(teamId: string, deviceIds: readonly string[]): Promise<Set<string>> {
+  if (deviceIds.length === 0) return new Set();
+  const rows = await prisma.command.findMany({
+    where: {
+      teamId,
+      status: { in: [CommandStatus.PENDING, CommandStatus.DISPATCHED, CommandStatus.RUNNING] },
+      batch: { patchScope: { not: null } },
+      device: { deviceId: { in: [...deviceIds] } },
+    },
+    select: { device: { select: { deviceId: true } } },
+  });
+  return new Set(rows.map((r) => r.device.deviceId));
+}
+
 export async function dispatchPatch(
   userId: string,
   teamId: string,
@@ -86,12 +104,17 @@ export async function dispatchPatch(
 
   const skipped: PatchOutcome["skipped"] = [];
   const byCommand = new Map<string, { packageManager: string; deviceIds: string[] }>();
+  const busy = await devicesWithActivePatch(teamId, devices.map((d) => d.deviceId));
   for (const d of devices) {
     // Offline devices are filtered here rather than by dispatchCommand, which
     // rejects a call whose targets are all offline and would take the whole
     // package-manager group down with one sleeping host.
     if (d.status !== DeviceStatus.ONLINE) {
       skipped.push({ deviceId: d.deviceId, reason: "offline" });
+      continue;
+    }
+    if (busy.has(d.deviceId)) {
+      skipped.push({ deviceId: d.deviceId, reason: "a patch run is already in progress" });
       continue;
     }
     const pm = d.facts?.packageManager ?? null;
@@ -161,7 +184,7 @@ export async function dispatchPatch(
 
 export interface PackageUpgradeOutcome extends PatchOutcome {
   /** Batches the team's approval policy held for review. */
-  held: { requestId: string; devices: number }[];
+  held: { requestId: string; devices: number; deviceIds: string[]; expiresAt: string; reasons: string[] }[];
 }
 
 /**
@@ -187,9 +210,14 @@ export async function dispatchPackageUpgrade(
 
   const skipped: PatchOutcome["skipped"] = [];
   const byCommand = new Map<string, { packageManager: string; deviceIds: string[] }>();
+  const busy = await devicesWithActivePatch(teamId, devices.map((d) => d.deviceId));
   for (const d of devices) {
     if (d.status !== DeviceStatus.ONLINE) {
       skipped.push({ deviceId: d.deviceId, reason: "offline" });
+      continue;
+    }
+    if (busy.has(d.deviceId)) {
+      skipped.push({ deviceId: d.deviceId, reason: "a patch run is already in progress" });
       continue;
     }
     const pm = d.facts?.packageManager ?? null;
@@ -218,7 +246,13 @@ export async function dispatchPackageUpgrade(
         { ...origin, patch: "packages" },
       );
       if (result.approval) {
-        outcome.held.push({ requestId: result.approval.requestId, devices: group.deviceIds.length });
+        outcome.held.push({
+          requestId: result.approval.requestId,
+          devices: group.deviceIds.length,
+          deviceIds: group.deviceIds,
+          expiresAt: result.approval.expiresAt,
+          reasons: result.approval.reasons,
+        });
         continue;
       }
       outcome.batches.push({ batchId: result.batchId, packageManager: group.packageManager, devices: result.dispatched.length });
