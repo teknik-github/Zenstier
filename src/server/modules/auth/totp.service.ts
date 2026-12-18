@@ -7,8 +7,8 @@ import { logger } from "@/server/infrastructure/logger/logger";
 import {
   generateBackupCodes,
   generateSecret,
+  matchStep,
   otpauthUri,
-  verifyCode,
 } from "./totp";
 
 const log = logger.child({ module: "totp" });
@@ -70,16 +70,18 @@ export async function confirmTotpSetup(
   if (!user.totpSecret) {
     throw new TotpError("Start the setup again — no pending secret was found");
   }
-  if (!verifyCode(user.totpSecret, code)) {
+  const step = matchStep(user.totpSecret, code);
+  if (step === null) {
     throw new TotpError("That code is not valid. Check your device's clock.");
   }
 
   const codes = generateBackupCodes();
   const hashed = await Promise.all(codes.map((c) => bcrypt.hash(c, 10)));
 
+  // The confirming code is spent: it cannot then also sign someone in.
   await prisma.user.update({
     where: { id: userId },
-    data: { totpEnabled: true, totpBackupCodes: hashed },
+    data: { totpEnabled: true, totpBackupCodes: hashed, totpLastStep: step },
   });
   await prisma.auditLog.create({
     data: {
@@ -106,7 +108,7 @@ export async function disableTotp(userId: string, code: string) {
 
   await prisma.user.update({
     where: { id: userId },
-    data: { totpEnabled: false, totpSecret: null, totpBackupCodes: [] },
+    data: { totpEnabled: false, totpSecret: null, totpBackupCodes: [], totpLastStep: null },
   });
   await prisma.auditLog.create({
     data: {
@@ -120,10 +122,34 @@ export async function disableTotp(userId: string, code: string) {
 }
 
 /**
+ * Accepts an authenticator code once: only a time step strictly newer than
+ * the last one accepted for this account, claimed with a conditional update
+ * so two parallel requests carrying the same code cannot both pass.
+ */
+async function acceptTotp(userId: string, secret: string, submitted: string): Promise<boolean> {
+  const step = matchStep(secret, submitted);
+  if (step === null) return false;
+  const { count } = await prisma.user.updateMany({
+    where: {
+      id: userId,
+      totpEnabled: true,
+      totpSecret: secret,
+      OR: [{ totpLastStep: null }, { totpLastStep: { lt: step } }],
+    },
+    data: { totpLastStep: step },
+  });
+  if (count !== 1) log.warn("2fa code replayed or superseded", { userId });
+  return count === 1;
+}
+
+/**
  * Verifies a TOTP code or a recovery code.
  *
- * A recovery code is consumed on use: leaving it valid would turn a written-
- * down list into a set of permanent passwords.
+ * A TOTP code works once (see acceptTotp). A recovery code is consumed on
+ * use: leaving it valid would turn a written-down list into a set of
+ * permanent passwords. The removal is a single conditional statement, so the
+ * same code used twice at once succeeds once, and two different codes used at
+ * once cannot write back each other's.
  */
 export async function verifySecondFactor(
   userId: string,
@@ -136,32 +162,61 @@ export async function verifySecondFactor(
   if (!user?.totpEnabled || !user.totpSecret) return true; // not enrolled
 
   const cleaned = submitted.trim();
-  if (verifyCode(user.totpSecret, cleaned)) return true;
+  if (/^\d{3}\s?\d{3}$/.test(cleaned)) return acceptTotp(userId, user.totpSecret, cleaned);
 
   const normalised = cleaned.toUpperCase();
   for (const hash of user.totpBackupCodes) {
     if (await bcrypt.compare(normalised, hash)) {
-      await prisma.user.update({
-        where: { id: userId },
-        data: { totpBackupCodes: user.totpBackupCodes.filter((h) => h !== hash) },
-      });
+      const removed = await prisma.$executeRaw`
+        UPDATE "users"
+           SET "totp_backup_codes" = array_remove("totp_backup_codes", ${hash}),
+               "updated_at" = now()
+         WHERE "id" = ${userId} AND ${hash} = ANY("totp_backup_codes")`;
+      if (removed !== 1) {
+        log.warn("2fa recovery code already used", { userId });
+        return false;
+      }
+      const remaining = user.totpBackupCodes.length - 1;
       await prisma.auditLog.create({
         data: {
           userId,
           action: AuditAction.USER_2FA_RECOVERY_USED,
           targetType: "user",
           targetId: userId,
-          metadata: { remaining: user.totpBackupCodes.length - 1 },
+          metadata: { remaining },
         },
       });
-      log.warn("2fa recovery code used", {
-        userId,
-        remaining: user.totpBackupCodes.length - 1,
-      });
+      log.warn("2fa recovery code used", { userId, remaining });
       return true;
     }
   }
   return false;
+}
+
+export type FreshTotpResult = "ok" | "invalid" | "not_enrolled";
+
+/**
+ * Step-up check for an action taken outside the dashboard session (Telegram
+ * approvals and runs): an authenticator code only, never a recovery code,
+ * and, unlike verifySecondFactor, an account without 2FA does not pass.
+ * Spends the code exactly like a login does.
+ */
+export async function verifyFreshTotp(userId: string, submitted: string): Promise<FreshTotpResult> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { totpSecret: true, totpEnabled: true },
+  });
+  if (!user?.totpEnabled || !user.totpSecret) return "not_enrolled";
+  return (await acceptTotp(userId, user.totpSecret, submitted)) ? "ok" : "invalid";
+}
+
+/** Whether the account has a confirmed second factor. */
+export async function hasTotp(userId: string): Promise<boolean> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { totpSecret: true, totpEnabled: true },
+  });
+  return Boolean(user?.totpEnabled && user.totpSecret);
 }
 
 export async function totpStatus(userId: string) {

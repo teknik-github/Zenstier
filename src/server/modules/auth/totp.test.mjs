@@ -2,7 +2,7 @@
 //
 // Run with: node --experimental-strip-types src/server/modules/auth/totp.test.mjs
 import assert from "node:assert";
-import { base32Encode, generateCode, verifyCode, currentCounter } from "./totp.ts";
+import { base32Encode, generateCode, verifyCode, currentCounter, matchStep, isFreshStep } from "./totp.ts";
 
 const SEED_SHA1 = Buffer.from("12345678901234567890", "ascii");
 const secret = base32Encode(SEED_SHA1);
@@ -46,5 +46,31 @@ console.log("  ✓ ±1 step drift tolerated");
 assert.equal(verifyCode(secret, "abc123", 1, now), false);
 assert.equal(verifyCode(secret, "12345", 1, now), false);
 console.log("  ✓ malformed input rejected");
+
+// matchStep names the step a code belongs to, so it can be accepted once.
+{
+  const step = currentCounter(now);
+  assert.equal(matchStep(secret, generateCode(secret, step), 1, now), step);
+  assert.equal(matchStep(secret, generateCode(secret, step - 1), 1, now), step - 1);
+  assert.equal(matchStep(secret, generateCode(secret, step + 1), 1, now), step + 1);
+  assert.equal(matchStep(secret, generateCode(secret, step + 2), 1, now), null);
+  assert.equal(matchStep(secret, "12 34 5", 1, now), null);
+  console.log("  ✓ matchStep returns the matched step, or null");
+
+  // Spaces in the middle are allowed, as authenticator apps display them.
+  const code = generateCode(secret, step);
+  assert.equal(matchStep(secret, `${code.slice(0, 3)} ${code.slice(3)}`, 1, now), step);
+  console.log("  ✓ a code typed with a space still matches");
+}
+
+// Replay: a step is fresh only if strictly newer than the last accepted one.
+{
+  const step = currentCounter(now);
+  assert.equal(isFreshStep(step, null), true, "first code is fresh");
+  assert.equal(isFreshStep(step, step), false, "same code twice is a replay");
+  assert.equal(isFreshStep(step - 1, step), false, "an older neighbour after a newer one is refused");
+  assert.equal(isFreshStep(step + 1, step), true, "the next step is fresh");
+  console.log("  ✓ isFreshStep refuses the same or an older step");
+}
 
 process.exit(failures === 0 ? 0 : 1);
