@@ -100,6 +100,10 @@ func (d *Dispatcher) SetAuthentication(keys *cmdsig.Keyring, replay *cmdsig.Repl
 // SetAllow sets the local allow list. The default (from New) allows all.
 func (d *Dispatcher) SetAllow(a config.Allow) { d.allow = a }
 
+// CommandKeyIDPrefix starts the id of every update_command_key the server
+// sends (src/lib/command-signing.ts COMMAND_KEY_ID_PREFIX).
+const CommandKeyIDPrefix = "ckey-"
+
 // MaxConcurrentLogQueries bounds log_query work beside the exec pool.
 const MaxConcurrentLogQueries = 2
 
@@ -453,6 +457,12 @@ func (d *Dispatcher) tryKeyDelivery(raw []byte, target string) bool {
 	}
 	var cmd protocol.Command
 	if json.Unmarshal(cmdsig.UnverifiedPayload(raw), &cmd) != nil || cmd.Type != protocol.TypeUpdateCommandKey {
+		return false
+	}
+	// The id is unverified too: keep it to the prefix the server gives key
+	// deliveries, so a replayed certificate cannot be used to post a
+	// "completed" for some real command's id.
+	if !strings.HasPrefix(cmd.ID, CommandKeyIDPrefix) {
 		return false
 	}
 	if cmd.Validate() != nil {

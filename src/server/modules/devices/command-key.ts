@@ -22,7 +22,7 @@ import {
 
 const log = logger.child({ module: "command-key" });
 
-/** Heartbeats re-check this often per device at most. */
+/** Heartbeats resend the same certificate to a device this often at most. */
 const RESEND_MS = 60_000;
 const lastSent = new Map<string, number>();
 
@@ -49,8 +49,11 @@ export async function pushCommandKeyIfNeeded(
   const desired = commandKeyCertificate();
   if (!desired || !needsCommandKey(report, capabilities, desired.keyId)) return false;
   const now = Date.now();
-  if (!onConnect && now - (lastSent.get(deviceId) ?? 0) < RESEND_MS) return false;
-  lastSent.set(deviceId, now);
+  // Keyed by the certificate too, so a rotated key goes out on the next
+  // heartbeat instead of waiting out the throttle of the previous one.
+  const slot = `${deviceId}\n${desired.keyId}`;
+  if (!onConnect && now - (lastSent.get(slot) ?? 0) < RESEND_MS) return false;
+  lastSent.set(slot, now);
   if (lastSent.size > 50_000) lastSent.clear();
   try {
     const { publishCommand } = await import("@/server/infrastructure/mqtt/publisher");

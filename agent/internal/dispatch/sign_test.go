@@ -208,8 +208,19 @@ func TestKeyDeliveryIsTheOnlyUnsignedMessage(t *testing.T) {
 		t.Fatalf("got %+v", r)
 	}
 
-	// The real one, unsigned: accepted, and the agent re-announces.
+	// The real certificate replayed under some command's id: not a delivery.
 	good := testCert(1)
+	d.HandleMessage(nil, fakeMsg{unsigned: true, payload: cmdBytes(t, protocol.Command{ID: "real-command-id", Type: protocol.TypeUpdateCommandKey,
+		CommandKey: &protocol.CommandKeyCert{Cert: good.Cert, Signature: good.Signature}})})
+	if r := pub.results[2]; r.ErrorCode != protocol.ErrSignatureInvalid {
+		t.Fatalf("got %+v", r)
+	}
+	pub.results = pub.results[:2]
+	if kid, _ := k.Current(); kid != "" {
+		t.Fatal("certificate installed from a delivery without the ckey- prefix")
+	}
+
+	// The real one, unsigned: accepted, and the agent re-announces.
 	d.HandleMessage(nil, fakeMsg{unsigned: true, payload: cmdBytes(t, protocol.Command{ID: "ckey-2", Type: protocol.TypeUpdateCommandKey,
 		CommandKey: &protocol.CommandKeyCert{Cert: good.Cert, Signature: good.Signature}})})
 	if r := pub.results[2]; r.Status != protocol.StatusCompleted {
