@@ -18,10 +18,13 @@ import {
   MIN_TTL_MINUTES,
   parsePatternList,
 } from "@/server/modules/approvals/policy";
+import { isStepUpRequired, requireStepUp } from "@/server/modules/auth/step-up";
 
 export interface ApprovalActionState {
   ok?: boolean;
   error?: string;
+  /** A fresh authenticator code is needed first; the browser asks and retries. */
+  stepUp?: boolean;
   /** Set when an approval dispatched. */
   dispatched?: number;
   /** What an approval did, for the approver. */
@@ -35,6 +38,7 @@ export interface ApprovalActionState {
 
 function fail(err: unknown): ApprovalActionState {
   if (err instanceof ApprovalError) return { error: err.message };
+  if (isStepUpRequired(err)) return { error: err.message, stepUp: true };
   if (err instanceof Error && err.name === "ForbiddenError") {
     return { error: "You do not have permission to do that" };
   }
@@ -54,6 +58,7 @@ export async function approveRequestAction(
   const parsed = decisionSchema.safeParse({ requestId, note });
   if (!parsed.success) return { error: "Invalid request" };
   try {
+    await requireStepUp(ctx.user.id);
     const outcome = await approveRequest(
       ctx.user.id,
       ctx.team.id,
@@ -76,6 +81,7 @@ export async function rejectRequestAction(
   const parsed = decisionSchema.safeParse({ requestId, note });
   if (!parsed.success) return { error: "Invalid request" };
   try {
+    await requireStepUp(ctx.user.id);
     await rejectRequest(ctx.user.id, ctx.team.id, parsed.data.requestId, parsed.data.note);
     return { ok: true };
   } catch (err) {
@@ -145,6 +151,7 @@ export async function updateApprovalPolicyAction(
     return { error: parsed.error.issues[0]?.message ?? "Invalid input" };
   }
   try {
+    await requireStepUp(ctx.user.id);
     const policy = await updateApprovalPolicy(ctx.user.id, ctx.team.id, parsed.data);
     revalidatePath("/dashboard/team/settings");
     revalidatePath("/dashboard/schedules");

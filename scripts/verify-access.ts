@@ -41,6 +41,14 @@ import {
   verifySecondFactor,
 } from "../src/server/modules/auth/totp.service";
 import { currentCounter, generateCode } from "../src/server/modules/auth/totp";
+import { openTotpSecret } from "../src/server/modules/auth/totp.service";
+import {
+  checkStepUpGrant,
+  encodeStepUpGrant,
+  isStepUpGrantValid,
+  issueStepUpGrant,
+  STEP_UP_TTL_MS,
+} from "../src/server/modules/auth/step-up";
 import { createApiToken } from "../src/server/modules/api/api-token.service";
 import { ApiError, authenticateApi } from "../src/server/modules/api/api-auth";
 import {
@@ -635,6 +643,82 @@ async function main() {
       const off = await prisma.user.findUniqueOrThrow({ where: { id: member.id } });
       expect("and the secret is gone", !off.totpEnabled && off.totpSecret === null);
       await redis().del(`zenstier:rl:totp-disable:${member.id}`);
+    }
+
+    // ── Step-up for sensitive actions ──────────────────────────────────
+    console.log("\nStep-up");
+    {
+      await prisma.user.update({ where: { id: owner.id }, data: { totpLastStep: null } });
+      await redis().del(`zenstier:rl:step-up:${owner.id}`);
+      const secret = openTotpSecret((await prisma.user.findUniqueOrThrow({ where: { id: owner.id } })).totpSecret!)!;
+      const fresh = await issueStepUpGrant(owner.id, generateCode(secret, currentCounter()));
+      expect("a current authenticator code issues a grant", fresh.result === "ok" && Boolean(fresh.grant));
+      expect("the grant is valid for that account", await isStepUpGrantValid(owner.id, fresh.grant));
+      expect("but not for anyone else", !(await isStepUpGrantValid(member.id, fresh.grant)));
+      const [payload, sig] = fresh.grant!.split(".");
+      const forged = Buffer.from(JSON.stringify({ u: owner.id, v: 0, e: Date.now() + 3_600_000 })).toString("base64url");
+      expect("a forged payload with the old signature is refused", !(await isStepUpGrantValid(owner.id, `${forged}.${sig}`)));
+      expect("a truncated signature is refused", !(await isStepUpGrantValid(owner.id, `${payload}.${sig!.slice(0, 10)}`)));
+      const version = (await currentSessionVersion(owner.id))!;
+      expect(
+        "a grant expires after 10 minutes",
+        checkStepUpGrant(fresh.grant, owner.id, version, Date.now() + STEP_UP_TTL_MS - 1000) &&
+          !checkStepUpGrant(fresh.grant, owner.id, version, Date.now() + STEP_UP_TTL_MS + 1000),
+      );
+      expect(
+        "a grant claiming a longer life is refused",
+        !checkStepUpGrant(encodeStepUpGrant(owner.id, version, Date.now() + 3_600_000), owner.id, version),
+      );
+      expect(
+        "the same code cannot be used for a second grant",
+        (await issueStepUpGrant(owner.id, generateCode(secret, currentCounter()))).result === "invalid",
+      );
+      expect(
+        "an account without 2FA cannot step up",
+        (await issueStepUpGrant(member.id, "123456")).result === "not_enrolled",
+      );
+      // Two attempts so far; four wrong ones use up the six.
+      for (let i = 0; i < 4; i++) await issueStepUpGrant(owner.id, "000000");
+      expect(
+        "wrong codes are rate-limited (6 per 15 minutes)",
+        (await issueStepUpGrant(owner.id, generateCode(secret, currentCounter() + 1))).result === "rate_limited",
+      );
+      await revokeAllSessions(owner.id, "10.1.2.3");
+      expect("sign out everywhere voids the grant", !(await isStepUpGrantValid(owner.id, fresh.grant)));
+      expect(
+        "a step-up is audited",
+        (await prisma.auditLog.count({ where: { userId: owner.id, action: "USER_STEP_UP" } })) === 1,
+      );
+      await redis().del(`zenstier:rl:step-up:${owner.id}`, `zenstier:rl:step-up:${member.id}`);
+
+      // The gate itself runs in Server Actions, which need a request; check
+      // that every sensitive action still calls it, so a refactor cannot drop
+      // one silently.
+      const { readFileSync } = await import("node:fs");
+      const gated: Record<string, string[]> = {
+        "src/app/_actions/approvals.ts": ["approveRequestAction", "rejectRequestAction", "updateApprovalPolicyAction"],
+        "src/app/_actions/api-tokens.ts": ["createApiTokenAction"],
+        "src/app/_actions/access.ts": ["updateTeamIpPolicyAction"],
+        "src/app/_actions/teams.ts": [
+          "inviteMemberAction",
+          "changeMemberRoleAction",
+          "createRoleAction",
+          "updateRolePermissionsAction",
+          "updateRoleAllowlistAction",
+          "deleteRoleAction",
+        ],
+      };
+      const missing: string[] = [];
+      for (const [file, fns] of Object.entries(gated)) {
+        const src = readFileSync(file, "utf8");
+        for (const fn of fns) {
+          const start = src.indexOf(`export async function ${fn}(`);
+          const next = src.indexOf("export async function ", start + 1);
+          const body = src.slice(start, next === -1 ? undefined : next);
+          if (start === -1 || !body.includes("await requireStepUp(ctx.user.id)")) missing.push(fn);
+        }
+      }
+      expect("every sensitive Server Action calls requireStepUp", missing.length === 0, missing.join(", "));
     }
 
     // ── Sessions ────────────────────────────────────────────────────────

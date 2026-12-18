@@ -1,5 +1,6 @@
 "use client";
 
+import { useStepUp } from "@/components/security/step-up";
 import { useActionState, useState, useTransition } from "react";
 import { useFormStatus } from "react-dom";
 import { Badge } from "@/components/ui/badge";
@@ -103,8 +104,9 @@ export function ApiTokens({
   /** False while the server cannot verify client addresses (no TRUSTED_PROXIES). */
   canRestrictByIp: boolean;
 }) {
+  const withStepUp = useStepUp();
   const [state, formAction] = useActionState<CreateApiTokenState, FormData>(
-    createApiTokenAction,
+    (prev, formData) => withStepUp(() => createApiTokenAction(prev, formData)),
     {},
   );
   const [expiry, setExpiry] = useState<keyof typeof EXPIRY>("90");

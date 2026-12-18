@@ -1,5 +1,6 @@
 "use client";
 
+import { useStepUp } from "@/components/security/step-up";
 import { useActionState, useState } from "react";
 import { useFormStatus } from "react-dom";
 import Link from "next/link";
@@ -115,8 +116,9 @@ export function ApprovalPolicySettings({
   approverCount: number;
   canManage: boolean;
 }) {
+  const withStepUp = useStepUp();
   const [state, formAction] = useActionState<ApprovalActionState, FormData>(
-    updateApprovalPolicyAction,
+    (prev, formData) => withStepUp(() => updateApprovalPolicyAction(prev, formData)),
     {},
   );
   const [mode, setMode] = useState<ApprovalPolicyView["mode"]>(policy.mode);

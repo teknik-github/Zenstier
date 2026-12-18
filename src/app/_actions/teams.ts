@@ -23,6 +23,7 @@ import {
 } from "@/server/modules/teams/team.service";
 import { PERMISSIONS } from "@/server/modules/teams/permissions";
 import { parsePatternList } from "@/server/modules/approvals/policy";
+import { isStepUpRequired, requireStepUp } from "@/server/modules/auth/step-up";
 
 export interface ActionState {
   ok?: boolean;
@@ -30,10 +31,13 @@ export interface ActionState {
   /** Shown once, never stored in plaintext. */
   inviteToken?: string;
   inviteEmail?: string;
+  /** A fresh authenticator code is needed first. */
+  stepUp?: boolean;
 }
 
 function fail(err: unknown): ActionState {
   if (err instanceof TeamError) return { error: err.message };
+  if (isStepUpRequired(err)) return { error: err.message, stepUp: true };
   if (err instanceof Error && err.name === "ForbiddenError") {
     return { error: "You do not have permission to do that" };
   }
@@ -59,6 +63,7 @@ export async function inviteMemberAction(
   }
 
   try {
+    await requireStepUp(ctx.user.id);
     const { token } = await inviteMember(
       ctx.user.id,
       ctx.role.rank,
@@ -90,6 +95,7 @@ export async function changeMemberRoleAction(
 ): Promise<ActionState> {
   const ctx = await requirePermission("team:manage_members");
   try {
+    await requireStepUp(ctx.user.id);
     await changeMemberRole(
       ctx.user.id,
       ctx.role.rank,
@@ -143,6 +149,7 @@ export async function createRoleAction(
   }
 
   try {
+    await requireStepUp(ctx.user.id);
     await createRole(ctx.user.id, ctx.team.id, parsed.data);
     revalidatePath("/dashboard/team/roles");
     return { ok: true };
@@ -157,6 +164,7 @@ export async function updateRolePermissionsAction(
 ): Promise<ActionState> {
   const ctx = await requirePermission("team:manage_roles");
   try {
+    await requireStepUp(ctx.user.id);
     await updateRole(ctx.user.id, ctx.role.rank, ctx.team.id, roleId, {
       permissions,
     });
@@ -177,6 +185,7 @@ export async function updateRoleAllowlistAction(
     return { error: "Invalid input" };
   }
   try {
+    await requireStepUp(ctx.user.id);
     await updateRole(ctx.user.id, ctx.role.rank, ctx.team.id, roleId, {
       commandAllowlist: parsePatternList(raw),
     });
@@ -190,6 +199,7 @@ export async function updateRoleAllowlistAction(
 export async function deleteRoleAction(roleId: string): Promise<ActionState> {
   const ctx = await requirePermission("team:manage_roles");
   try {
+    await requireStepUp(ctx.user.id);
     await deleteRole(ctx.user.id, ctx.role.rank, ctx.team.id, roleId);
     revalidatePath("/dashboard/team/roles");
     return { ok: true };

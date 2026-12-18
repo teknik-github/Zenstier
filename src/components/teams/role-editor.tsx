@@ -1,5 +1,6 @@
 "use client";
 
+import { useStepUp } from "@/components/security/step-up";
 import { useActionState, useState, useTransition } from "react";
 import { useFormStatus } from "react-dom";
 import { Badge } from "@/components/ui/badge";
@@ -60,6 +61,7 @@ function RoleCard({
 }) {
   const [selected, setSelected] = useState<string[]>(role.permissions);
   const [pending, startTransition] = useTransition();
+  const withStepUp = useStepUp();
   const [saved, setSaved] = useState(false);
 
   const dirty =
@@ -73,7 +75,7 @@ function RoleCard({
 
   const save = () =>
     startTransition(async () => {
-      const result = await updateRolePermissionsAction(role.id, selected);
+      const result = await withStepUp(() => updateRolePermissionsAction(role.id, selected));
       onError(result.error ?? null);
       if (result.ok) {
         setSaved(true);
@@ -116,7 +118,7 @@ function RoleCard({
               disabled={pending}
               onClick={() =>
                 startTransition(async () => {
-                  const result = await deleteRoleAction(role.id);
+                  const result = await withStepUp(() => deleteRoleAction(role.id));
                   onError(result.error ?? null);
                 })
               }
@@ -183,11 +185,12 @@ function AllowlistEditor({
   const initial = role.commandAllowlist.join("\n");
   const [text, setText] = useState(initial);
   const [pending, startTransition] = useTransition();
+  const withStepUp = useStepUp();
   const [saved, setSaved] = useState(false);
 
   const save = () =>
     startTransition(async () => {
-      const result = await updateRoleAllowlistAction(role.id, text);
+      const result = await withStepUp(() => updateRoleAllowlistAction(role.id, text));
       onError(result.error ?? null);
       if (result.ok) {
         setSaved(true);
@@ -257,8 +260,9 @@ export function RoleEditor({
   currentRank: number;
   canManage: boolean;
 }) {
+  const withStepUp = useStepUp();
   const [createState, createFormAction] = useActionState<ActionState, FormData>(
-    createRoleAction,
+    (prev, formData) => withStepUp(() => createRoleAction(prev, formData)),
     {},
   );
   const [error, setError] = useState<string | null>(null);

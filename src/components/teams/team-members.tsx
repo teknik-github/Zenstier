@@ -1,5 +1,6 @@
 "use client";
 
+import { useStepUp } from "@/components/security/step-up";
 import { useActionState, useState, useTransition } from "react";
 import { useFormStatus } from "react-dom";
 import { Badge } from "@/components/ui/badge";
@@ -105,8 +106,9 @@ export function TeamMembers({
   currentRank: number;
   canManage: boolean;
 }) {
+  const withStepUp = useStepUp();
   const [inviteState, inviteFormAction] = useActionState<ActionState, FormData>(
-    inviteMemberAction,
+    (prev, formData) => withStepUp(() => inviteMemberAction(prev, formData)),
     {},
   );
   const [acceptState, acceptFormAction] = useActionState<ActionState, FormData>(
@@ -125,7 +127,7 @@ export function TeamMembers({
 
   const run = (fn: () => Promise<ActionState>) =>
     startTransition(async () => {
-      const result = await fn();
+      const result = await withStepUp(fn);
       setError(result.error ?? null);
     });
 

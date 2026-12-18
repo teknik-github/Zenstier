@@ -1134,6 +1134,20 @@ proxy for that window; configure `TRUSTED_PROXIES` and it never applies.
 **Sign out everywhere** (Security page) ends every session of the account,
 the current one included, at its next request.
 
+### Confirming sensitive changes (step-up)
+
+For accounts with two-factor authentication, these need a current code from
+the authenticator app even in a signed-in session: approving or rejecting a
+held request, changing the approval policy, creating an API token, inviting a
+member or changing a member's role, creating, editing or deleting a role (its
+permissions or command allowlist), and changing the team's IP allow or block
+list. The dashboard asks for the code in a dialog; once confirmed, that
+browser is not asked again for 10 minutes. Recovery codes are not accepted
+there, wrong codes are limited to six per 15 minutes, and "sign out
+everywhere" ends the 10-minute window too. Each confirmation is audited as
+"Confirmed with a code". Accounts without 2FA are not asked, which is one
+more reason to turn it on for everyone who can approve or manage the team.
+
 ## Upgrading
 
 After pulling a new version:
