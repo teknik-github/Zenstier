@@ -80,10 +80,20 @@ function EnrollmentInstructions({
   serverPins: string[];
 }) {
   const [copied, setCopied] = useState(false);
-  const pinFlags = serverUrl.startsWith("https://")
-    ? serverPins.map((p) => ` --server-pin ${p}`).join("")
-    : "";
-  const command = `sudo zenstier enroll --token ${token} --server ${serverUrl}${pinFlags}`;
+  // The agent refuses plain http and unpinned https unless told otherwise,
+  // so the command says which risk it takes, and the notice below explains.
+  const https = serverUrl.startsWith("https://");
+  const transportFlags = https
+    ? serverPins.length > 0
+      ? serverPins.map((p) => ` --server-pin ${p}`).join("")
+      : " --insecure-no-pin"
+    : " --insecure-http";
+  const command = `sudo zenstier enroll --token ${token} --server ${serverUrl}${transportFlags}`;
+  const transportWarning = !https
+    ? "This dashboard is on plain http, so the enrollment answer (broker, CA and command-signing key) is not authenticated: anyone on the network path could take over the host. Serve the dashboard over https and set AGENT_TLS_SERVER_CERT_FILE before enrolling production hosts."
+    : serverPins.length === 0
+      ? "No dashboard pin is configured (AGENT_TLS_SERVER_PINS or AGENT_TLS_SERVER_CERT_FILE), so any certificate a public CA issues for this name would be accepted."
+      : null;
 
   return (
     <div className="space-y-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-4">
@@ -96,6 +106,13 @@ function EnrollmentInstructions({
       <pre className="overflow-x-auto rounded bg-muted p-3 text-xs">
         <code>{command}</code>
       </pre>
+      {transportWarning && (
+        <p className="text-xs text-amber-700 dark:text-amber-400">{transportWarning}</p>
+      )}
+      <p className="text-xs text-muted-foreground">
+        Add <code>--restricted</code> for a monitoring-only host: the agent then refuses shell
+        commands, terminals and file transfers whatever the dashboard asks.
+      </p>
       <Button
         size="sm"
         variant="outline"

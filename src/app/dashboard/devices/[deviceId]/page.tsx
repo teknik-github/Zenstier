@@ -116,7 +116,10 @@ export default async function DeviceDetailPage({
       })()
     : null;
 
-  const canTerminal = ctx.can("terminal:open");
+  // The host's own allow list (agent config) can switch these off; the agent
+  // would refuse them anyway, so the tabs are not offered.
+  const hostAllow = integrityView?.allow ?? null;
+  const canTerminal = ctx.can("terminal:open") && hostAllow?.pty !== false;
   const terminals = canTerminal
     ? await (async () => {
         const { listTerminals } = await import(
@@ -166,13 +169,13 @@ export default async function DeviceDetailPage({
       })()
     : undefined;
 
-  const canReadLogs = ctx.can("device:read_logs");
+  const canReadLogs = ctx.can("device:read_logs") && hostAllow?.logs !== false;
   const logUnits = (inventory?.services ?? [])
     .map((s) => s.name)
     .filter((n): n is string => typeof n === "string")
     .slice(0, 2000);
 
-  const canTransfer = ctx.can("file:transfer");
+  const canTransfer = ctx.can("file:transfer") && hostAllow?.file_transfer !== false;
   const transfers = canTransfer
     ? await (async () => {
         const { listTransfers } = await import(
