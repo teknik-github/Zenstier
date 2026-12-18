@@ -548,11 +548,18 @@ func Uninstall(args []string) error {
 		}
 	}
 
-	dir := filepath.Dir(*cfgPath)
-	if err := os.RemoveAll(dir); err != nil {
-		return fmt.Errorf("remove %s: %w", dir, err)
+	res, err := configRemover{passwdPath: "/etc/passwd"}.remove(*cfgPath)
+	for _, p := range res.Removed {
+		fmt.Printf("✓ Removed %s\n", p)
 	}
-	fmt.Printf("✓ Removed %s\n", dir)
+	if err != nil {
+		return err
+	}
+	if len(res.Removed) == 0 {
+		fmt.Printf("Nothing to remove: no agent config at %s\n", *cfgPath)
+	} else if res.Kept != "" {
+		fmt.Printf("  Left the directory in place: %s\n", res.Kept)
+	}
 	fmt.Println("Now run: systemctl disable --now zenstier && rm /etc/systemd/system/zenstier.service")
 	return nil
 }
