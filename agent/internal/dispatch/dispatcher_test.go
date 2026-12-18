@@ -35,6 +35,7 @@ func newTestDispatcher() (*Dispatcher, *recordingPublisher, *recordingSpooler) {
 	sp := &recordingSpooler{}
 	cfg := config.Defaults().Exec
 	d := New("dev-1", cfg, pub, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	withAuth(d)
 	d.SetSpooler(sp)
 	return d, pub, sp
 }

@@ -12,6 +12,7 @@ import (
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 
+	"github.com/zenstier/agent/internal/cmdsig"
 	"github.com/zenstier/agent/internal/config"
 	"github.com/zenstier/agent/internal/protocol"
 )
@@ -28,13 +29,37 @@ func (c *capture) PublishResult(r *protocol.Result) error {
 	return nil
 }
 
+// fakeMsg is an inbound message. Payload() seals payload with the test
+// signing key for the topic's target, as the dashboard would, unless
+// unsigned is set; see sign_test.go.
 type fakeMsg struct {
 	mqtt.Message
-	payload []byte
+	payload  []byte
+	topic    string
+	target   string
+	retained bool
+	unsigned bool
 }
 
-func (m fakeMsg) Payload() []byte { return m.payload }
-func (m fakeMsg) Topic() string   { return "zenstier/dev-1/command" }
+func (m fakeMsg) Payload() []byte {
+	if m.unsigned {
+		return m.payload
+	}
+	target := m.target
+	if target == "" {
+		target = "dev-1"
+	}
+	return cmdsig.Wrap(cmdsig.Seal(testSigner, cmdsig.DomainCommand, target, m.payload))
+}
+
+func (m fakeMsg) Topic() string {
+	if m.topic == "" {
+		return "zenstier/dev-1/command"
+	}
+	return m.topic
+}
+
+func (m fakeMsg) Retained() bool { return m.retained }
 
 const secret = "s3cret-password-that-is-long-enough-xyz"
 
@@ -52,7 +77,9 @@ func rotateMsg(t *testing.T) mqtt.Message {
 }
 
 func newDispatcher(pub Publisher) *Dispatcher {
-	return New("dev-1", config.Defaults().Exec, pub, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d := New("dev-1", config.Defaults().Exec, pub, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	withAuth(d)
+	return d
 }
 
 func only(t *testing.T, c *capture) protocol.Result {

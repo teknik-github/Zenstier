@@ -36,6 +36,9 @@ type Response struct {
 	Groups   []string  `json:"groups"`
 	// TLSPins is the server's pin set, when it has one configured.
 	TLSPins *protocol.PinUpdate `json:"tls_pins,omitempty"`
+	// CommandKey is the certificate of the key the dashboard signs commands
+	// with, when it has one configured.
+	CommandKey *protocol.CommandKeyCert `json:"command_key,omitempty"`
 
 	// TLS is the enrollment connection's state; nil over plain http.
 	TLS *tls.ConnectionState `json:"-"`
@@ -71,6 +74,11 @@ func Enroll(serverURL, token string, client *http.Client) (*Response, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
+	// A redirect could move the token (and the answer) to another origin or
+	// down to plain http: follow none.
+	redirects := *client
+	redirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client = &redirects
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("contact server: %w", err)

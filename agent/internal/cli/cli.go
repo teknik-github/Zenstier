@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/zenstier/agent/internal/buildinfo"
+	"github.com/zenstier/agent/internal/cmdsig"
 	"github.com/zenstier/agent/internal/config"
 	"github.com/zenstier/agent/internal/creds"
 	"github.com/zenstier/agent/internal/dispatch"
@@ -69,6 +71,9 @@ func Enroll(args []string) error {
 	server := fs.String("server", "", "dashboard base URL, e.g. https://zenstier.example.com")
 	cfgPath := fs.String("config", config.DefaultPath, "config file path")
 	force := fs.Bool("force", false, "overwrite an existing configuration")
+	restricted := fs.Bool("restricted", false, "monitoring-only: switch off shell commands, terminals and file transfers in the local allow list")
+	insecureHTTP := fs.Bool("insecure-http", false, "allow a plain http:// --server (anyone on the path can take over this host)")
+	insecureNoPin := fs.Bool("insecure-no-pin", false, "allow an https:// --server without --server-pin (trusts every CA in the system store)")
 	var serverPins listFlag
 	fs.Var(&serverPins, "server-pin", "SPKI pin (base64 SHA-256) the dashboard must present; repeatable")
 	if err := fs.Parse(args); err != nil {
@@ -83,8 +88,8 @@ func Enroll(args []string) error {
 	if err != nil {
 		return fmt.Errorf("--server-pin: %w", err)
 	}
-	if len(flagPins) > 0 && !pins.IsHTTPS(*server) {
-		return fmt.Errorf("--server-pin needs an https:// --server: plain http cannot be pinned")
+	if err := checkEnrollTransport(*server, len(flagPins), *insecureHTTP, *insecureNoPin); err != nil {
+		return err
 	}
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("enroll must run as root (writes %s)", *cfgPath)
@@ -112,6 +117,10 @@ func Enroll(args []string) error {
 	if err != nil {
 		return err
 	}
+	commandKey, keyID, err := enrollmentCommandKey(resp)
+	if err != nil {
+		return err
+	}
 
 	cfg := config.Defaults()
 	cfg.DeviceID = resp.DeviceID
@@ -124,6 +133,10 @@ func Enroll(args []string) error {
 		Password: resp.MQTT.Password,
 	}
 	cfg.TLSPins = tlsPins
+	cfg.CommandKey = commandKey
+	if *restricted {
+		cfg.Allow = config.RestrictedAllow()
+	}
 
 	// A private CA is delivered inside the authenticated enrollment response,
 	// never fetched over an unauthenticated channel.
@@ -145,9 +158,77 @@ func Enroll(args []string) error {
 	fmt.Printf("✓ Enrolled as %s\n", resp.DeviceID)
 	fmt.Printf("  config: %s (0600)\n", *cfgPath)
 	fmt.Printf("  broker: %s:%d\n", resp.MQTT.Host, resp.MQTT.Port)
-	fmt.Printf("  pins:   broker %s, server %s\n\n", describePins(tlsPins.Broker), describePins(tlsPins.Server))
+	fmt.Printf("  pins:   broker %s, server %s\n", describePins(tlsPins.Broker), describePins(tlsPins.Server))
+	if keyID != "" {
+		fmt.Printf("  commands: signed by %s\n", keyID)
+	} else {
+		fmt.Println("  commands: NO SIGNING KEY — every command will be refused until the dashboard sets COMMAND_SIGNING_KEY_FILE/CERT_FILE")
+	}
+	if *restricted {
+		fmt.Println("  allow:  restricted (no shell commands, terminals or file transfers)")
+	}
+	fmt.Println()
 	fmt.Println("Next: systemctl enable --now zenstier")
 	return nil
+}
+
+// checkEnrollTransport refuses an enrollment channel an attacker on the path
+// could take over. The response names the broker, its CA and the key that
+// signs commands, so whoever answers it controls this host: plain http needs
+// --insecure-http, and https without a pin needs --insecure-no-pin.
+func checkEnrollTransport(server string, nPins int, insecureHTTP, insecureNoPin bool) error {
+	switch {
+	case strings.HasPrefix(server, "http://"):
+		if nPins > 0 {
+			return fmt.Errorf("--server-pin needs an https:// --server: plain http cannot be pinned")
+		}
+		if !insecureHTTP {
+			return fmt.Errorf("refusing plain http://: anyone between this host and %s could answer with their own broker and signing key and get root here. "+
+				"Use https:// with --server-pin, or pass --insecure-http for a lab", server)
+		}
+		fmt.Fprintln(os.Stderr, "WARNING: enrolling over plain http (--insecure-http). The enrollment answer is not authenticated: "+
+			"anyone on the path can take over this host. Never do this outside a lab.")
+	case strings.HasPrefix(server, "https://"):
+		if nPins == 0 {
+			if !insecureNoPin {
+				return fmt.Errorf("refusing https:// without --server-pin: print the pin on the server with `pnpm tls:pin <cert>` " +
+					"(or copy the install command from the dashboard), or pass --insecure-no-pin to trust every CA in the system store")
+			}
+			fmt.Fprintln(os.Stderr, "WARNING: enrolling without --server-pin (--insecure-no-pin): any certificate a system CA issued for this name is accepted.")
+		}
+	default:
+		return fmt.Errorf("--server must start with https:// (or http:// with --insecure-http)")
+	}
+	return nil
+}
+
+// enrollmentCommandKey checks the command-signing certificate the server sent.
+// A build with a release key requires it to verify, so a wrong server
+// configuration fails here instead of leaving a deaf agent. A development
+// build cannot verify it and keeps it as delivered over this channel.
+func enrollmentCommandKey(resp *enroll.Response) (*config.CommandKeyCert, string, error) {
+	if resp.CommandKey == nil || resp.CommandKey.Cert == "" {
+		fmt.Fprintln(os.Stderr, "  warning: the server sent no command-signing certificate; this agent will refuse every command until it does")
+		return nil, "", nil
+	}
+	sc := cmdsig.SignedCert{Cert: resp.CommandKey.Cert, Signature: resp.CommandKey.Signature}
+	release, err := cmdsig.ReleaseKey(buildinfo.UpdatePublicKey)
+	if err != nil {
+		return nil, "", err
+	}
+	var cert *cmdsig.Cert
+	if release != nil {
+		if cert, err = cmdsig.VerifyCert(sc, release, time.Now()); err != nil {
+			return nil, "", fmt.Errorf("the server's command-signing certificate is not valid for this build (%w); "+
+				"issue it with `pnpm agent:release cert` using the release key this agent was built with", err)
+		}
+	} else {
+		if cert, err = cmdsig.ParseCert(sc.Cert); err != nil {
+			return nil, "", fmt.Errorf("the server sent a malformed command-signing certificate: %w", err)
+		}
+		fmt.Fprintln(os.Stderr, "  warning: this build has no release key, so the command-signing certificate is trusted as delivered by this enrollment")
+	}
+	return &config.CommandKeyCert{Cert: sc.Cert, Signature: sc.Signature}, cert.KeyID, nil
 }
 
 // enrollmentPins decides the pins a new config starts with. Pins given with
@@ -308,7 +389,30 @@ func Run(args []string) error {
 		return nil
 	})
 
-	reporter := &integrity.Reporter{ConfigPath: *cfgPath, Pins: pinStore.Snapshot}
+	// Every command must be signed by the dashboard's command-signing key,
+	// which the agent learns from a certificate signed by the release key.
+	keys, err := newKeyring(cfg, store, log)
+	if err != nil {
+		return err
+	}
+	replayPath := filepath.Join(filepath.Dir(cfg.Spool.Dir), "replay.json")
+	replay, err := cmdsig.NewReplayCache(replayPath, 0, time.Now())
+	if err != nil {
+		log.Warn("replay cache unavailable on disk; a restart reopens the replay window", "path", replayPath, "err", err)
+		replay, _ = cmdsig.NewReplayCache("", 0, time.Now())
+	}
+	allow := cfg.Allow.Effective()
+	d.SetAllow(allow)
+	if !allow.IsDefault() {
+		log.Info("local allow list in force", "exec", allow.Exec, "pty", allow.Pty,
+			"file_transfer", allow.FileTransfer, "update", allow.Update, "logs", allow.Logs)
+	}
+	keyReport := func() *protocol.CommandKeyReport {
+		kid, serial := keys.Current()
+		return &protocol.CommandKeyReport{KeyID: kid, Serial: serial}
+	}
+
+	reporter := &integrity.Reporter{ConfigPath: *cfgPath, Pins: pinStore.Snapshot, CommandKey: keyReport, Allow: &allow}
 	d.SetIntegrityReporter(reporter.Collect)
 
 	client, err = mqttc.New(cfg, store, pinStore, d.HandleMessage, log)
@@ -316,6 +420,9 @@ func Run(args []string) error {
 		return err
 	}
 	client.SetIntegrityReporter(reporter.Collect)
+	client.SetCommandKey(keyReport, []string{protocol.CapabilitySignedCommands, protocol.CapabilityAllowList})
+	d.SetAuthentication(keys, replay, client.Groups, client.Reannounce)
+	frames := &cmdsig.FrameOpener{Keys: keys, Guard: cmdsig.NewFrameGuard(), DeviceID: cfg.DeviceID}
 	go probeServer()
 
 	// After an automatic rollback, tell the server why this older version
@@ -388,7 +495,14 @@ func Run(args []string) error {
 		return client.PublishPty(sessionID, f)
 	}, log)
 	d.SetPtyManager(terminals)
-	client.SetPtyHandler(terminals.HandleInput)
+	client.SetPtyHandler(func(sessionID string, raw []byte) {
+		payload, err := frames.Open(cmdsig.FramePty, sessionID, raw, time.Now())
+		if err != nil {
+			log.Warn("refused terminal input frame", "session", sessionID, "err", err)
+			return
+		}
+		terminals.HandleInput(sessionID, payload)
+	})
 
 	// Read-only journal and /var/log access. Live follows end with the
 	// broker connection: nobody can be watching them any more.
@@ -397,7 +511,14 @@ func Run(args []string) error {
 		return client.PublishLogs(sessionID, f)
 	}, log)
 	d.SetLogs(logRunner, logFollows)
-	client.SetLogsHandler(logFollows.HandleInput)
+	client.SetLogsHandler(func(sessionID string, raw []byte) {
+		payload, err := frames.Open(cmdsig.FrameLogs, sessionID, raw, time.Now())
+		if err != nil {
+			log.Warn("refused log session frame", "session", sessionID, "err", err)
+			return
+		}
+		logFollows.HandleInput(sessionID, payload)
+	})
 	client.OnConnectionLost(func() { logFollows.CloseAll("agent lost its broker connection") })
 
 	// Closes the construction cycle: the client needed the dispatcher's
@@ -472,6 +593,37 @@ func Run(args []string) error {
 	}
 }
 
+// newKeyring loads the command-signing key from the config. A certificate
+// that does not verify leaves the agent with no key: it then accepts only a
+// certificate delivery it can verify, and refuses every command.
+func newKeyring(cfg *config.Config, store *creds.Store, log *slog.Logger) (*cmdsig.Keyring, error) {
+	release, err := cmdsig.ReleaseKey(buildinfo.UpdatePublicKey)
+	if err != nil {
+		return nil, err
+	}
+	var stored *cmdsig.SignedCert
+	if cfg.CommandKey != nil {
+		stored = &cmdsig.SignedCert{Cert: cfg.CommandKey.Cert, Signature: cfg.CommandKey.Signature}
+	}
+	keys, err := cmdsig.NewKeyring(release, stored, func(sc *cmdsig.SignedCert) error {
+		return store.Update(func(c *config.Config) {
+			c.CommandKey = &config.CommandKeyCert{Cert: sc.Cert, Signature: sc.Signature}
+		})
+	}, time.Now())
+	if err != nil {
+		log.Error("command-signing certificate refused; every command will be refused until a valid one arrives", "err", err)
+	}
+	if kid, _ := keys.Current(); kid == "" {
+		if release == nil {
+			log.Error("no command-signing key and this build has no release key to verify a delivered one: " +
+				"every command will be refused; re-enroll, or add command_key to the config")
+		} else {
+			log.Warn("no command-signing key yet; refusing every command until the dashboard delivers one")
+		}
+	}
+	return keys, nil
+}
+
 // UpdateGuard watches an agent update on probation and rolls it back if it
 // does not confirm itself. It is started by the agent, from the previous
 // binary, never by hand.
@@ -524,6 +676,17 @@ func Status(args []string) error {
 	}
 	fmt.Printf("credential: %s\n", cred)
 	fmt.Printf("pins:    broker %s, server %s\n", describePins(cfg.TLSPins.Broker), describePins(cfg.TLSPins.Server))
+	keyState := "none (every command is refused)"
+	if cfg.CommandKey != nil {
+		if c, err := cmdsig.ParseCert(cfg.CommandKey.Cert); err == nil {
+			keyState = fmt.Sprintf("%s (serial %d)", c.KeyID, c.Serial)
+		} else {
+			keyState = "unreadable: " + err.Error()
+		}
+	}
+	fmt.Printf("commands: signed, key %s\n", keyState)
+	a := cfg.Allow.Effective()
+	fmt.Printf("allow:   exec=%t pty=%t file_transfer=%t update=%t logs=%t\n", a.Exec, a.Pty, a.FileTransfer, a.Update, a.Logs)
 	return nil
 }
 

@@ -173,3 +173,25 @@ func TestReportBinaryUnitsAndMode(t *testing.T) {
 		t.Error("drop-in edit not reflected")
 	}
 }
+
+func TestConfigHashIgnoresCommandKeyAndDefaultAllow(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.DeviceID, cfg.MQTT.Host, cfg.MQTT.Port = "dev-1", "broker", 8883
+	base, err := ConfigSHA256(&cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The agent rewrites its command key itself.
+	cfg.CommandKey = &config.CommandKeyCert{Cert: "x", Signature: "y"}
+	// An explicit "allowed" is the default.
+	on := true
+	cfg.Allow.Exec = &on
+	if got, _ := ConfigSHA256(&cfg); got != base {
+		t.Fatal("command key or a default allow entry changed the config hash")
+	}
+	// A restriction is security-relevant.
+	cfg.Allow = config.RestrictedAllow()
+	if got, _ := ConfigSHA256(&cfg); got == base {
+		t.Fatal("restricting the allow list did not change the config hash")
+	}
+}

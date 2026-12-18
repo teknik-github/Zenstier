@@ -4,9 +4,11 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,6 +16,7 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 
 	"github.com/zenstier/agent/internal/buildinfo"
+	"github.com/zenstier/agent/internal/cmdsig"
 	"github.com/zenstier/agent/internal/config"
 	"github.com/zenstier/agent/internal/dedupe"
 	"github.com/zenstier/agent/internal/executor"
@@ -76,7 +79,26 @@ type Dispatcher struct {
 	logRunner      *logs.Runner
 	logFollows     *logs.Manager
 	logSlots       chan struct{}
+
+	// Command authentication: nil keys refuses everything.
+	keys         *cmdsig.Keyring
+	replay       *cmdsig.ReplayCache
+	groups       func() []string
+	onKeyChanged func()
+	allow        config.Allow
+	now          func() time.Time
 }
+
+// SetAuthentication wires command verification. keys holds the signing key,
+// replay remembers verified ids until they expire, groups lists the
+// broadcast groups this device belongs to right now, and onKeyChanged runs
+// after a delivered certificate replaced the key (to re-announce it).
+func (d *Dispatcher) SetAuthentication(keys *cmdsig.Keyring, replay *cmdsig.ReplayCache, groups func() []string, onKeyChanged func()) {
+	d.keys, d.replay, d.groups, d.onKeyChanged = keys, replay, groups, onKeyChanged
+}
+
+// SetAllow sets the local allow list. The default (from New) allows all.
+func (d *Dispatcher) SetAllow(a config.Allow) { d.allow = a }
 
 // MaxConcurrentLogQueries bounds log_query work beside the exec pool.
 const MaxConcurrentLogQueries = 2
@@ -129,6 +151,8 @@ func New(
 		pub:      pub,
 		seen:     dedupe.New(1024, time.Hour),
 		log:      log,
+		allow:    config.AllowConfig{}.Effective(),
+		now:      time.Now,
 	}
 }
 
@@ -165,11 +189,36 @@ func (d *Dispatcher) Probe() { d.seen.Len() }
 
 // HandleMessage is the paho callback. It MUST NOT BLOCK: blocking here lets
 // inbound pressure translate directly into goroutine count.
+//
+// Nothing in a message is acted on before its signature verified (see
+// internal/cmdsig), with one exception: a command-key certificate, which is
+// signed by the release key instead.
 func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {
+	now := d.now()
+	target, ok := d.targetFor(msg.Topic())
+	if !ok {
+		d.log.Warn("command on a topic this device does not listen to", "topic", msg.Topic())
+		return
+	}
+	// The server never retains a command. A retained one was planted to be
+	// replayed on every reconnect.
+	if msg.Retained() {
+		d.log.Warn("refused retained command message", "topic", msg.Topic())
+		return
+	}
+	payload, err := d.open(msg.Payload(), target, now)
+	if err != nil {
+		if d.tryKeyDelivery(msg.Payload(), target) {
+			return
+		}
+		d.refuse(msg.Payload(), target, err)
+		return
+	}
+
 	var cmd protocol.Command
-	if err := json.Unmarshal(msg.Payload(), &cmd); err != nil {
-		d.log.Error("malformed command", "topic", msg.Topic(), "err", err)
-		return // no id, so nowhere to send a result
+	if err := json.Unmarshal(payload, &cmd); err != nil {
+		d.log.Error("malformed signed command", "topic", msg.Topic(), "err", err)
+		return
 	}
 	if cmd.Type == "" {
 		cmd.Type = protocol.TypeExec
@@ -177,7 +226,15 @@ func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {
 
 	// A broadcast carries only the batch id. Derive our own command id so the
 	// result maps to the row the server already inserted for this device.
-	if cmd.ID == "" && cmd.BatchID != "" {
+	// The signature names the group, so it may not also name a device's id,
+	// and only plain commands go to groups.
+	if strings.HasPrefix(target, "group:") {
+		if cmd.ID != "" || cmd.BatchID == "" || (cmd.Type != protocol.TypeExec && cmd.Type != protocol.TypePing) {
+			d.log.Warn("refused group command that is not a plain broadcast", "topic", msg.Topic(), "type", cmd.Type)
+			return
+		}
+		cmd.ID = protocol.DeriveCommandID(cmd.BatchID, d.deviceID)
+	} else if cmd.ID == "" && cmd.BatchID != "" {
 		cmd.ID = protocol.DeriveCommandID(cmd.BatchID, d.deviceID)
 	}
 
@@ -186,10 +243,45 @@ func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {
 		return
 	}
 
-	// Defence in depth: never run a command whose operational context has
-	// expired, even if the broker delivers it late.
-	if !cmd.ExpiresAt.IsZero() && time.Now().After(cmd.ExpiresAt) {
-		d.reject(cmd.Type, cmd.ID, protocol.ErrExpired, "command expired before delivery")
+	// A signed command is valid only for a short window; outside it, the
+	// signature proves nothing about intent now.
+	if err := cmdsig.CheckExpiry(cmd.ExpiresAt, now); err != nil {
+		code := protocol.ErrInvalidCommand
+		if errors.Is(err, cmdsig.ErrExpired) {
+			code = protocol.ErrExpired
+		}
+		d.reject(cmd.Type, cmd.ID, code, err.Error())
+		return
+	}
+
+	if cmd.Type == protocol.TypeUpdateCommandKey {
+		d.updateCommandKey(cmd)
+		return
+	}
+
+	if !d.allowed(cmd.Type) {
+		d.log.Warn("command refused by the local allow list", "command_id", cmd.ID, "type", cmd.Type)
+		d.reject(cmd.Type, cmd.ID, protocol.ErrNotAllowed,
+			fmt.Sprintf("%s is switched off on this host (allow list in the agent config)", cmd.Type))
+		return
+	}
+
+	// Each signed command runs at most once within its lifetime. A repeat is
+	// a broker re-delivery or a replay; either way it is not run again.
+	if d.replay == nil {
+		d.reject(cmd.Type, cmd.ID, protocol.ErrInternal, "no replay protection configured")
+		return
+	}
+	first, err := d.replay.Add(cmd.ID, cmd.ExpiresAt, now)
+	if err != nil {
+		if !first {
+			d.reject(cmd.Type, cmd.ID, protocol.ErrAgentBusy, err.Error())
+			return
+		}
+		d.log.Warn("replay cache not persisted; a restart reopens the window", "err", err)
+	}
+	if !first {
+		d.duplicate(cmd)
 		return
 	}
 
@@ -262,22 +354,7 @@ func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {
 	}
 
 	if first := d.seen.Add(cmd.ID); !first {
-		// A duplicate usually means the original result was lost, so replaying
-		// it is the actively helpful response.
-		if result, running, ok := d.seen.CachedResult(cmd.ID); ok {
-			if running {
-				d.publish(&protocol.Result{
-					V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
-					Kind: protocol.KindAccepted, Status: protocol.StatusRunning,
-				})
-			} else if result != nil {
-				var cached protocol.Result
-				if json.Unmarshal(result, &cached) == nil {
-					d.publish(&cached)
-				}
-			}
-		}
-		d.log.Info("duplicate command suppressed", "command_id", cmd.ID)
+		d.duplicate(cmd)
 		return
 	}
 
@@ -295,6 +372,143 @@ func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {
 			fmt.Sprintf("queue full (%d queued, %d workers)",
 				cap(d.queue), d.cfg.MaxConcurrent))
 	}
+}
+
+// duplicate answers a command id seen before. It usually means the original
+// result was lost, so replaying it is the actively helpful response. Nothing
+// is run, and nothing is sent for an id with no cached result: a refusal
+// arriving first would otherwise overwrite the real outcome.
+func (d *Dispatcher) duplicate(cmd protocol.Command) {
+	if result, running, ok := d.seen.CachedResult(cmd.ID); ok {
+		if running {
+			d.publish(&protocol.Result{
+				V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
+				Kind: protocol.KindAccepted, Status: protocol.StatusRunning,
+			})
+		} else if result != nil {
+			var cached protocol.Result
+			if json.Unmarshal(result, &cached) == nil {
+				d.publish(&cached)
+			}
+		}
+	}
+	d.log.Info("duplicate command suppressed", "command_id", cmd.ID)
+}
+
+// targetFor maps a topic to the signature target it must carry: the device
+// id on its own command topic, "group:<id>" on the broadcast topic of a group
+// this device belongs to now.
+func (d *Dispatcher) targetFor(topic string) (string, bool) {
+	if topic == protocol.CommandTopic(d.deviceID) {
+		return d.deviceID, true
+	}
+	parts := strings.Split(topic, "/")
+	if len(parts) == 4 && parts[0] == "zenstier" && parts[1] == "broadcast" && parts[3] == "command" && parts[2] != "" && d.groups != nil {
+		for _, g := range d.groups() {
+			if g == parts[2] {
+				return "group:" + g, true
+			}
+		}
+	}
+	return "", false
+}
+
+func (d *Dispatcher) open(raw []byte, target string, now time.Time) ([]byte, error) {
+	if d.keys == nil {
+		return nil, cmdsig.ErrNoKey
+	}
+	return d.keys.OpenCommand(raw, target, now)
+}
+
+// refuse reports a message that failed verification. The id it answers to
+// is unverified, so the refusal carries nothing but the reason; a message
+// with no id gets only a log line.
+func (d *Dispatcher) refuse(raw []byte, target string, err error) {
+	var peek struct {
+		ID      string `json:"id"`
+		BatchID string `json:"batch_id"`
+		Type    string `json:"type"`
+	}
+	_ = json.Unmarshal(cmdsig.UnverifiedPayload(raw), &peek)
+	id := peek.ID
+	if strings.HasPrefix(target, "group:") {
+		id = ""
+		if peek.BatchID != "" {
+			id = protocol.DeriveCommandID(peek.BatchID, d.deviceID)
+		}
+	}
+	d.log.Warn("refused unverified command", "target", target, "command_id", id, "type", peek.Type, "err", err)
+	if id == "" || len(id) > 128 {
+		return
+	}
+	d.reject(peek.Type, id, protocol.ErrSignatureInvalid, "command refused: "+err.Error())
+}
+
+// tryKeyDelivery handles update_command_key when the message did not verify
+// (no key yet, or the key is being replaced). The certificate authenticates
+// itself against the release key, so nothing else in the message is trusted.
+func (d *Dispatcher) tryKeyDelivery(raw []byte, target string) bool {
+	if target != d.deviceID {
+		return false
+	}
+	var cmd protocol.Command
+	if json.Unmarshal(cmdsig.UnverifiedPayload(raw), &cmd) != nil || cmd.Type != protocol.TypeUpdateCommandKey {
+		return false
+	}
+	if cmd.Validate() != nil {
+		return false
+	}
+	d.updateCommandKey(cmd)
+	return true
+}
+
+// updateCommandKey installs a delivered certificate.
+func (d *Dispatcher) updateCommandKey(cmd protocol.Command) {
+	if d.keys == nil {
+		d.reject(cmd.Type, cmd.ID, protocol.ErrUnsupportedType, "command signing not configured")
+		return
+	}
+	changed, err := d.keys.Install(cmdsig.SignedCert{Cert: cmd.CommandKey.Cert, Signature: cmd.CommandKey.Signature}, d.now())
+	if err != nil {
+		d.log.Warn("command-signing certificate refused", "id", cmd.ID, "err", err)
+		d.publish(&protocol.Result{
+			V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
+			Kind: protocol.KindResult, Status: protocol.StatusFailed,
+			ErrorCode: protocol.ErrCommandKeyInvalid, Error: err.Error(),
+			AgentVersion: buildinfo.Version,
+		})
+		return
+	}
+	kid, serial := d.keys.Current()
+	if changed {
+		d.log.Info("command-signing key installed", "key_id", kid, "serial", serial)
+	}
+	d.publish(&protocol.Result{
+		V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
+		Kind: protocol.KindResult, Status: protocol.StatusCompleted,
+		AgentVersion: buildinfo.Version,
+	})
+	if changed && d.onKeyChanged != nil {
+		go d.onKeyChanged()
+	}
+}
+
+// allowed applies the local allow list. Read-only and control-plane types
+// are always allowed: they run nothing on the host.
+func (d *Dispatcher) allowed(cmdType string) bool {
+	switch cmdType {
+	case protocol.TypeExec:
+		return d.allow.Exec
+	case protocol.TypePtyOpen:
+		return d.allow.Pty
+	case protocol.TypeFileGet, protocol.TypeFilePut:
+		return d.allow.FileTransfer
+	case protocol.TypeUpdateAgent:
+		return d.allow.Update
+	case protocol.TypeLogQuery, protocol.TypeLogFollow:
+		return d.allow.Logs
+	}
+	return true
 }
 
 func (d *Dispatcher) run(parent context.Context, j job) {
@@ -430,6 +644,8 @@ func (d *Dispatcher) finish(cmdType string, r *protocol.Result) {
 func durable(cmdType string) bool {
 	switch cmdType {
 	case protocol.TypeCollectFacts, protocol.TypePtyOpen, protocol.TypeUpdateGroups,
+		// Re-sent on every connect until the agent reports the key.
+		protocol.TypeUpdateCommandKey,
 		// The server stops waiting for a rotation acknowledgement after a
 		// minute, so a replayed one would only arrive for a closed rotation.
 		protocol.TypeRotateCredential,

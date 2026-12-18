@@ -91,6 +91,55 @@ type Config struct {
 	// TLSPins restricts which keys the broker and the dashboard may present.
 	// Written by enrollment and update_pins; see internal/pins.
 	TLSPins TLSPins `yaml:"tls_pins,omitempty"`
+	// CommandKey is the certificate of the key the dashboard signs commands
+	// with. Written by enrollment and update_command_key; see internal/cmdsig.
+	CommandKey *CommandKeyCert `yaml:"command_key,omitempty"`
+	// Allow is the local allow list: what this host lets the dashboard do at
+	// all. Only a local edit changes it; nothing the server sends can.
+	Allow AllowConfig `yaml:"allow,omitempty"`
+}
+
+// CommandKeyCert is a command-signing key certificate: the exact text the
+// release key signed and the base64 signature.
+type CommandKeyCert struct {
+	Cert      string `yaml:"cert"`
+	Signature string `yaml:"signature"`
+}
+
+// AllowConfig switches whole classes of command off on this host. An unset
+// entry means allowed. Firewall, host-access and patch changes are shell
+// scripts, so they fall under exec.
+type AllowConfig struct {
+	Exec         *bool `yaml:"exec,omitempty"`
+	Pty          *bool `yaml:"pty,omitempty"`
+	FileTransfer *bool `yaml:"file_transfer,omitempty"`
+	Update       *bool `yaml:"update,omitempty"`
+	Logs         *bool `yaml:"logs,omitempty"`
+}
+
+// Allow is the effective allow list.
+type Allow struct {
+	Exec, Pty, FileTransfer, Update, Logs bool
+}
+
+func on(b *bool) bool { return b == nil || *b }
+
+// Effective resolves unset entries to allowed.
+func (a AllowConfig) Effective() Allow {
+	return Allow{Exec: on(a.Exec), Pty: on(a.Pty), FileTransfer: on(a.FileTransfer), Update: on(a.Update), Logs: on(a.Logs)}
+}
+
+// IsDefault reports whether everything is allowed.
+func (a Allow) IsDefault() bool {
+	return a.Exec && a.Pty && a.FileTransfer && a.Update && a.Logs
+}
+
+// RestrictedAllow is the monitoring-only profile (`enroll --restricted`):
+// no shell commands, terminals or file transfers. Facts, logs and signed
+// self-updates stay on.
+func RestrictedAllow() AllowConfig {
+	off := false
+	return AllowConfig{Exec: &off, Pty: &off, FileTransfer: &off}
 }
 
 // TLSPins holds the SPKI pin sets per endpoint. A pin is the base64

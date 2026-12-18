@@ -81,6 +81,17 @@ type ConfigView struct {
 	ServerURL string   `json:"server_url"`
 	MQTT      mqttView `json:"mqtt"`
 	Exec      execView `json:"exec"`
+	// Allow is set only when the local allow list restricts anything, so
+	// the default serialises (and hashes) exactly as before it existed.
+	Allow *allowView `json:"allow,omitempty"`
+}
+
+type allowView struct {
+	Exec         bool `json:"exec"`
+	Pty          bool `json:"pty"`
+	FileTransfer bool `json:"file_transfer"`
+	Update       bool `json:"update"`
+	Logs         bool `json:"logs"`
 }
 
 type mqttView struct {
@@ -109,7 +120,8 @@ const ConfigFormat = 1
 // View builds the normalised view. Deliberately left out: the broker
 // password, its rotation id and pending passwords, broadcast groups (all
 // rewritten by the agent at the server's request), log level, heartbeat and
-// spool settings (operational), and pins (reported in clear).
+// spool settings (operational), pins and the command-signing certificate
+// (both rewritten by the agent, reported in clear).
 func View(cfg *config.Config) (ConfigView, error) {
 	v := ConfigView{
 		Format:    ConfigFormat,
@@ -130,6 +142,9 @@ func View(cfg *config.Config) (ConfigView, error) {
 			MaxOutputBytes: cfg.Exec.MaxOutputBytes,
 			WorkDir:        cfg.Exec.WorkDir,
 		},
+	}
+	if a := cfg.Allow.Effective(); !a.IsDefault() {
+		v.Allow = &allowView{Exec: a.Exec, Pty: a.Pty, FileTransfer: a.FileTransfer, Update: a.Update, Logs: a.Logs}
 	}
 	if cfg.MQTT.CAFile != "" {
 		sum, err := fileSHA256(cfg.MQTT.CAFile)
@@ -160,6 +175,10 @@ type Reporter struct {
 	ConfigPath string
 	// Pins returns the pin sets in force; nil reports none.
 	Pins func() config.TLSPins
+	// CommandKey returns the command-signing key in force; nil reports none.
+	CommandKey func() *protocol.CommandKeyReport
+	// Allow is the allow list the running agent enforces (read at start).
+	Allow *config.Allow
 	// UnitPaths overrides the default list (tests).
 	UnitPaths []string
 }
@@ -222,10 +241,21 @@ func (r *Reporter) Collect() *protocol.Integrity {
 	if r.Pins != nil {
 		out.TLSPins = PinsReport(r.Pins())
 	}
+	if r.CommandKey != nil {
+		out.CommandKey = r.CommandKey()
+	}
+	if r.Allow != nil {
+		out.Allow = AllowReport(*r.Allow)
+	}
 	if len(errs) > 0 {
 		out.Errors = errs
 	}
 	return out
+}
+
+// AllowReport converts the effective allow list to the wire form.
+func AllowReport(a config.Allow) *protocol.AllowReport {
+	return &protocol.AllowReport{Exec: a.Exec, Pty: a.Pty, FileTransfer: a.FileTransfer, Update: a.Update, Logs: a.Logs}
 }
 
 // PinsReport converts config pins to the wire form.
