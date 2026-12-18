@@ -11,7 +11,7 @@ Zenstier is a remote command execution platform: a Next.js 16 dashboard, a separ
 Package manager is **pnpm**. Infra (Postgres :5480, Redis :6385, Mosquitto :8883) runs in Docker.
 
 ```bash
-./scripts/bootstrap.sh       # idempotent: .env with secrets, certs, containers, migrations, broker roles
+./scripts/bootstrap.sh       # idempotent: .env + .env.broker with secrets, certs, containers, migrations, broker roles
 pnpm infra:up / infra:down   # docker compose
 pnpm dev                     # next dev on :3020 + worker (tsx watch), via concurrently
 pnpm dev:web                 # dashboard only (no live updates without the worker)
@@ -164,4 +164,7 @@ The AI agent (`modules/ai/`) talks to any OpenAI-compatible endpoint with functi
 - Cron schedules are evaluated in UTC, and missed windows are not replayed.
 - `/api/v1/*` is outside the proxy (bearer clients, no 10 MB body buffering). Every route there authenticates itself: API tokens via `modules/api/api-auth.ts`, agent transfer tokens, or a session cookie plus `assertSameOrigin` for browser uploads.
 - If pnpm fails with `ERR_PNPM_UNEXPECTED_STORE` (the repo sits on a different filesystem from the store), pass `--store-dir` with the `storeDir` from `node_modules/.modules.yaml`, minus its `/v11` suffix, instead of letting pnpm purge `node_modules`.
-- Shell scripts share LAN IP detection through `scripts/lib/lan-ip.sh`, so that the broker cert SAN, `AGENT_MQTT_HOST` and test devices all agree on one address.
+- Shell scripts share LAN IP detection through `scripts/lib/lan-ip.sh`, so that the broker cert SAN, `AGENT_MQTT_HOST` and test devices all agree on one address. On a public server the detected address is the public one; bootstrap warns (`is_private_ip`) and `ZENSTIER_LAN_IP` overrides.
+- The broker port is published on `127.0.0.1` and `BROKER_BIND_IP` only, never `0.0.0.0` by default: Docker-published ports bypass UFW (INSTALL.md, Ports).
+- The Mosquitto dynsec admin lives in `.env.broker` (0600), not `.env`: Next.js and the worker must never load it, and `env.ts` does not declare it. Scripts that administer the broker get it from `brokerAdmin()` in `scripts/lib/broker-admin.ts` (falls back to a legacy `.env` with a warning). The compose healthcheck uses no credential.
+- Certificates: only `server.{crt,key}` live in `infra/mosquitto/certs/` (the broker's mount). The CA cert is `infra/certs/ca.crt` (`MQTT_CA_FILE`), the CA key `infra/certs/private/ca.key`. `gen-dev-ca.sh` migrates the old layout by moving files; never regenerate the CA implicitly, that breaks every enrolled agent.

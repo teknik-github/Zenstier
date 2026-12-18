@@ -69,3 +69,7 @@ agent/build/
 
 # Agent release signing keys: only the public half belongs in the repo.
 *.key
+
+# Development CA private key and serial (infra/certs/gen-dev-ca.sh). Never
+# commit, never mount into the broker; keep offline in production.
+infra/certs/private/

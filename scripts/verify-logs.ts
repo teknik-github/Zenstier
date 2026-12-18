@@ -122,8 +122,7 @@ async function main() {
   // ── broker fixtures ──
   const admin = await mqtt.connectAsync(url, {
     clientId: `zs-logs-verify-admin-${process.pid}`,
-    username: process.env.MQTT_ADMIN_USERNAME,
-    password: process.env.MQTT_ADMIN_PASSWORD,
+    ...(await import("./lib/broker-admin")).brokerAdmin(),
     protocolVersion: 4,
     clean: true,
     ...tls,

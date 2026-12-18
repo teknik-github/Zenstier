@@ -3,12 +3,14 @@
  * the two backend service accounts.
  *
  * Runs as the dynsec `admin` account, because the service accounts it creates
- * do not exist yet. Safe to re-run.
+ * do not exist yet; its credential comes from .env.broker (lib/broker-admin).
+ * Safe to re-run.
  */
 import "dotenv/config";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import mqtt from "mqtt";
+import { brokerAdmin } from "./lib/broker-admin";
 import {
   defaultAclAccess,
   deviceRole,
@@ -34,8 +36,7 @@ async function main() {
 
   const client = await mqtt.connectAsync(url, {
     clientId: "zenstier-seed",
-    username: required("MQTT_ADMIN_USERNAME"),
-    password: required("MQTT_ADMIN_PASSWORD"),
+    ...brokerAdmin(),
     protocolVersion: 4,
     clean: true,
     ...(ca ? { ca, rejectUnauthorized: true } : {}),

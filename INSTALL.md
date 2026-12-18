@@ -29,7 +29,8 @@ cd zenstier
 That script is idempotent and does the whole setup:
 
 1. checks prerequisites
-2. writes `.env` with freshly generated secrets (mode `0600`)
+2. writes `.env` with freshly generated secrets, and `.env.broker` with the
+   broker admin credential (both mode `0600`)
 3. installs dependencies
 4. generates a development CA and broker certificate
 5. starts Postgres, Redis and Mosquitto, waiting for health
@@ -57,19 +58,73 @@ Open `http://<host>:3020` and register.
 ### Reachability matters
 
 `AGENT_MQTT_HOST` in `.env` is the address agents dial, and it must match a SAN
-on the broker certificate. `bootstrap.sh` detects your LAN IP and uses it. If
-your machines reach the server by DNS name instead, set it before running:
+on the broker certificate. `BROKER_BIND_IP` is the host address the broker's
+port is published on (besides `127.0.0.1`). Without `ZENSTIER_LAN_IP`,
+`bootstrap.sh` uses the source address of the default route and prints it.
+
+**On a server with a public interface that address is the public IP**, and
+the broker would be on the internet; bootstrap warns when the address is not
+private (RFC 1918, CGNAT `100.64.0.0/10`, loopback). Choose a LAN or VPN
+address instead:
 
 ```bash
-ZENSTIER_LAN_IP=zenstier.example.com ./scripts/bootstrap.sh
+ZENSTIER_LAN_IP=10.8.0.1 ./scripts/bootstrap.sh            # VPN address
+ZENSTIER_LAN_IP=zenstier.example.com ./scripts/bootstrap.sh   # DNS name agents use
 ```
 
-Changing it later means regenerating certificates:
+`ZENSTIER_LAN_IP` takes a comma-separated list: every entry goes into the
+certificate, agents dial the first, and the broker binds to the first IPv4
+entry (or the detected address when the list holds only names; set
+`BROKER_BIND_IP=...` to choose it yourself).
+
+Binding to a VPN address such as `10.8.0.1` needs that interface to exist
+when Docker publishes the port, or the container fails to start after a
+reboot. Either order Docker after the VPN:
+
+```ini
+# /etc/systemd/system/docker.service.d/after-vpn.conf
+[Unit]
+After=openvpn-server@server.service
+Wants=openvpn-server@server.service
+```
+
+or let the kernel bind addresses that are not up yet:
+`sysctl -w net.ipv4.ip_nonlocal_bind=1` (persist it in `/etc/sysctl.d/`).
+
+Changing the address later: put the new one in `AGENT_MQTT_HOST` and
+`BROKER_BIND_IP`, re-sign the broker certificate against the existing CA, and
+recreate the broker:
 
 ```bash
-FORCE=1 ZENSTIER_LAN_IP=zenstier.example.com ./infra/certs/gen-dev-ca.sh
-docker compose restart mosquitto
+RENEW_SERVER=1 ZENSTIER_LAN_IP=10.8.0.1 ./infra/certs/gen-dev-ca.sh
+docker compose up -d mosquitto
 ```
+
+`RENEW_SERVER=1` keeps the CA, so enrolled agents keep connecting. A CA made
+by this release carries name constraints: it only vouches for private
+addresses, `localhost`, `mosquitto`, `mqtt.zenstier.local` and the names and
+addresses it was created with. A renewal that needs anything else (a new DNS
+name, a public address) fails and leaves the working certificate in place.
+List such names up front with `CA_EXTRA_NAMES=a.example.com,203.0.113.7` when
+the CA is created; otherwise `FORCE=1` makes a new CA, which means
+re-enrolling every agent. `CA_NAME_CONSTRAINTS=0` creates a CA without
+constraints, `CA_DAYS` sets its lifetime (default 1825 days).
+
+### Certificates and the CA key
+
+| File | What | Who reads it |
+|---|---|---|
+| `infra/mosquitto/certs/server.{crt,key}` | broker certificate | the broker (the only directory mounted into it) |
+| `infra/certs/ca.crt` | CA certificate | `MQTT_CA_FILE`: dashboard, worker, scripts; sent to agents at enrollment |
+| `infra/certs/private/ca.key` | CA private key (0600, dir 0700) | only `gen-dev-ca.sh` |
+
+Whoever holds `ca.key` can mint a broker certificate that every enrolled agent
+trusts. In production, move `infra/certs/private/` to offline or encrypted
+storage once the broker certificate is signed, and point `ZENSTIER_CA_DIR` at
+it when you renew. A checkout from an older release, with `ca.key` and
+`ca.crt` in `infra/mosquitto/certs/`, is migrated (moved, never regenerated)
+by `gen-dev-ca.sh` or `bootstrap.sh`; bootstrap also points `MQTT_CA_FILE` at
+the new path.
 
 ### Verify the install
 
@@ -86,12 +141,36 @@ Both should report `0 failed`. They are worth running after any change to
 | Service | Port | Exposure |
 |---|---|---|
 | Dashboard | 3020 | `0.0.0.0` |
-| Mosquitto MQTTS | 8883 | `0.0.0.0` — agents connect here |
+| Mosquitto MQTTS | 8883 | `127.0.0.1` and `BROKER_BIND_IP` — agents connect here |
 | PostgreSQL | 5480 | loopback only |
 | Redis | 6385 | loopback only |
 
 Mosquitto's plaintext 1883 listener is bound to the container's loopback and is
-never published: it exists only for the healthcheck.
+never published: it exists only for the healthcheck, which needs no
+credential (an anonymous connection must be refused).
+
+**UFW does not filter Docker-published ports.** Docker inserts its own
+iptables rules ahead of UFW's and the INPUT chain, so `ufw deny 8883` has no
+effect on the broker. That is why the port is never published on `0.0.0.0` by
+default. To narrow it further (one interface, a few source addresses), use the
+`DOCKER-USER` chain, which Docker evaluates before its own rules. For a broker
+on the VPN address, reachable only from the tunnel and from chosen hosts:
+
+```bash
+# Packets here are already DNATed: match the original port through conntrack.
+# --ctdir ORIGINAL drops only client-to-broker packets, never the replies.
+iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 8883 --ctdir ORIGINAL -j DROP
+iptables -I DOCKER-USER -i tun0 -s 10.8.0.10 -p tcp -m conntrack --ctorigdstport 8883 -j RETURN
+iptables -I DOCKER-USER -i tun0 -s 10.8.0.2 -p tcp -m conntrack --ctorigdstport 8883 -j RETURN
+```
+
+`-I` inserts at the top, so the last line runs first: the allowed sources are
+listed after the `DROP` in the command order and end up above it. Persist the
+rules (`iptables-persistent`, or a systemd unit ordered after `docker.service`)
+and repeat with `ip6tables` if Docker has IPv6 enabled. Prefer specific
+addresses to a whole VPN subnet when the VPN is also used for other access.
+Per-device source restrictions inside the broker are separate; see "Where
+devices may connect from".
 
 ---
 
@@ -192,6 +271,13 @@ sudo zenstier uninstall
 sudo systemctl disable --now zenstier
 sudo rm /etc/systemd/system/zenstier.service
 ```
+
+`uninstall` removes the config directory as a whole only when it is the
+agent's own (`/etc/zenstier`: named `zenstier`, holding only regular files,
+not a home directory). With `--config` somewhere else it removes just that
+file (after checking it is an agent config), its `.tmp` and the CA file the
+config names next to it. State in `/var/lib/zenstier` (result spool, update
+and firewall rollback data) is left in place; remove it by hand if you want.
 
 ---
 
@@ -913,7 +999,8 @@ This needs the broker image from `infra/mosquitto/Dockerfile`, which adds the
 `docker compose up -d --build` build it. `mosquitto.conf` must load it
 **before** the dynamic-security plugin, and its `plugin_opt_exempt_usernames`
 must list your `MQTT_BACKEND_USERNAME`, `MQTT_PROVISIONER_USERNAME` and
-`MQTT_ADMIN_USERNAME` if you changed them from the defaults. `pnpm
+`MQTT_ADMIN_USERNAME` (in `.env.broker`) if you changed them from the
+defaults. `pnpm
 deviceip:verify` checks the whole path.
 
 The broker must see real client addresses. Docker's published ports keep them
@@ -955,7 +1042,22 @@ If the release changes `infra/mosquitto/` (the broker image or
 `docker compose up -d --build mosquitto`.
 
 `dynsec:seed` is safe to re-run. It adds any ACL the running broker lacks and
-leaves the rest alone. The interactive terminal, for example, needs the
+leaves the rest alone.
+
+**Upgrading from a release before `.env.broker`.** Rerun
+`./scripts/bootstrap.sh`; it keeps your secrets and migrates in place:
+
+- moves `MQTT_ADMIN_USERNAME`/`MQTT_ADMIN_PASSWORD` from `.env` into
+  `.env.broker` (0600);
+- moves `ca.key`/`ca.srl` to `infra/certs/private/` and `ca.crt` to
+  `infra/certs/` (the same files, so agents are unaffected) and updates
+  `MQTT_CA_FILE`;
+- adds `BROKER_BIND_IP` (from `AGENT_MQTT_HOST`) so the broker stops listening
+  on `0.0.0.0`.
+
+Then recreate the broker so the new port binding and healthcheck apply
+(`docker compose up -d mosquitto`) and restart the dashboard and worker. Until
+you do, scripts still find the admin credential in `.env`, with a warning. The interactive terminal, for example, needs the
 `pty` topic ACLs and does not work until the seed has run; live log views
 likewise need the `logs` topic ACLs.
 
@@ -978,6 +1080,17 @@ The default setup is a **development** one. Before exposing it:
   The app already sends `X-Accel-Buffering: no` and disables Next's compression.
 - **Rotate the secrets** `bootstrap.sh` generated if the host was ever shared,
   with `./scripts/bootstrap.sh --reset-env` followed by `pnpm dynsec:seed`.
+  `--reset-env` leaves `.env.broker` alone: an initialised broker keeps the
+  admin password it first booted with (change it with dynsec
+  `setClientPassword`, then edit `.env.broker`).
+- **Keep the broker admin out of the app.** `.env.broker` holds the
+  dynamic-security admin, which is full control of the broker. Only
+  `dynsec:seed`, `dynsec:verify`, `logs:verify` and the broker container read
+  it; the dashboard and worker never need it. Keep it root-owned and `0600`,
+  and run the dashboard and worker as an unprivileged user that cannot read
+  it.
+- **Keep the CA key offline** (see "Certificates and the CA key") and bind the
+  broker to a LAN or VPN address with `DOCKER-USER` rules (see "Ports").
 - **Back up Postgres.** It holds the audit trail, which is the point of the
   product.
 - **Leave `ALLOW_PUBLIC_REGISTRATION=false`.** Create the first account with

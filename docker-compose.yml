@@ -41,25 +41,41 @@ services:
     image: zenstier-mosquitto:2.1.2-ippolicy1
     container_name: zenstier-mosquitto
     restart: unless-stopped
-    environment:
-      # Consumed only on first boot, when dynamic-security.json does not exist.
-      # Setting it also suppresses creation of the `democlient` account, which
-      # would otherwise be granted read/write on '#'.
-      MOSQUITTO_DYNSEC_PASSWORD: ${MQTT_ADMIN_PASSWORD:?set MQTT_ADMIN_PASSWORD in .env}
+    # The dynamic-security admin lives in .env.broker (0600, written by
+    # scripts/bootstrap.sh), not in .env: Next.js and the worker load .env and
+    # have no use for it. The broker reads MOSQUITTO_DYNSEC_PASSWORD on its
+    # FIRST boot only, when dynamic-security.json does not exist yet; setting
+    # it also suppresses the `democlient` account, which would otherwise be
+    # granted read/write on '#'. Needs Compose 2.24+ for `required`.
+    env_file:
+      - path: .env.broker
+        required: false
     volumes:
       - ./infra/mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      # server.crt + server.key only. The CA key lives in infra/certs/private/
+      # and must never be mounted here (infra/certs/gen-dev-ca.sh).
       - ./infra/mosquitto/certs:/mosquitto/certs:ro
       - mosquitto-data:/mosquitto/data
     ports:
-      - "8883:8883"
+      # Never 0.0.0.0 by default: ports Docker publishes bypass UFW and the
+      # INPUT chain, so an all-interfaces bind on a public server puts the
+      # broker on the internet. Loopback, plus the one address agents dial
+      # (BROKER_BIND_IP in .env, written by bootstrap: a LAN or VPN address).
+      # When it is 127.0.0.1 too, Compose merges the two entries. Filtering
+      # by interface or source needs DOCKER-USER rules (INSTALL.md, Ports).
+      - "127.0.0.1:8883:8883"
+      - "${BROKER_BIND_IP:-127.0.0.1}:8883:8883"
       # 1883 is deliberately NOT published: it is container-local admin only.
     healthcheck:
+      # No credential: an anonymous CONNECT on the container-local listener
+      # must come back "not authorised", which proves the broker is up and
+      # its auth plugins answer. (A password here would sit in the container
+      # config and in `ps` for anyone with `docker inspect`.)
       test:
         - CMD-SHELL
         - >-
-          mosquitto_sub -h 127.0.0.1 -p 1883 -i healthcheck -u admin
-          -P "$$MOSQUITTO_DYNSEC_PASSWORD"
-          -t '$$SYS/broker/uptime' -C 1 -W 3 -q 0 >/dev/null 2>&1
+          mosquitto_sub -h 127.0.0.1 -p 1883 -i healthcheck -t healthcheck
+          -C 1 -W 3 2>&1 | grep -qi 'not authori'
       interval: 15s
       timeout: 6s
       retries: 5

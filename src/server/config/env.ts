@@ -24,9 +24,6 @@ const envSchema = z.object({
   MQTT_BACKEND_PASSWORD: z.string().min(1),
   MQTT_CA_FILE: z.string().optional(),
 
-  MQTT_ADMIN_USERNAME: z.string().min(1),
-  MQTT_ADMIN_PASSWORD: z.string().min(1),
-
   MQTT_PROVISIONER_USERNAME: z.string().min(1),
   MQTT_PROVISIONER_PASSWORD: z.string().min(1),
 

@@ -9,6 +9,7 @@ import "dotenv/config";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import mqtt, { type MqttClient } from "mqtt";
+import { brokerAdmin } from "./lib/broker-admin";
 import {
   CONNECTION_EVENTS_TOPIC,
   DEVICE_ROLE,
@@ -44,8 +45,7 @@ function check(name: string, ok: boolean, detail = "") {
 async function admin(): Promise<MqttClient> {
   const c = await mqtt.connectAsync(url, {
     clientId: "zenstier-acltest-admin",
-    username: process.env.MQTT_ADMIN_USERNAME,
-    password: process.env.MQTT_ADMIN_PASSWORD,
+    ...brokerAdmin(),
     protocolVersion: 4,
     clean: true,
     ...(ca ? { ca, rejectUnauthorized: true } : {}),

@@ -560,7 +560,7 @@ The wire format is defined twice — `src/lib/protocol.ts` and
 | Dashboard | 3020 |
 | PostgreSQL | 5480 (loopback) |
 | Redis | 6385 (loopback) |
-| Mosquitto MQTTS | 8883 |
+| Mosquitto MQTTS | 8883 (loopback + `BROKER_BIND_IP`) |
 
 ## Resource monitoring
 
