@@ -120,6 +120,7 @@ else
     ok "agent address: ${AGENT_HOST} (detected: source of the default route; set ZENSTIER_LAN_IP to choose)"
   fi
   PG_PASS="$(gen 24 32)"
+  REDIS_PASS="$(gen 24 32)"
   (umask 077; cat > .env <<ENVEOF
 POSTGRES_USER=zenstier
 POSTGRES_PASSWORD=${PG_PASS}
@@ -140,7 +141,9 @@ MQTT_PROVISIONER_PASSWORD=$(gen 24 32)
 # Host address the broker port is published on, besides 127.0.0.1.
 BROKER_BIND_IP=${BIND_IP}
 
-REDIS_URL=redis://localhost:6385
+# The Redis container's requirepass; REDIS_URL carries the same password.
+REDIS_PASSWORD=${REDIS_PASS}
+REDIS_URL=redis://:${REDIS_PASS}@localhost:6385
 
 AGENT_MQTT_HOST=${AGENT_HOST}
 AGENT_MQTT_PORT=8883
@@ -151,6 +154,30 @@ ENVEOF
   chmod 600 .env
   ok "generated .env with fresh secrets (0600), agents will dial ${AGENT_HOST}:8883"
 fi
+# Redis has a password since this release. Older .env files get one here and
+# REDIS_URL is rewritten to carry it; the container must then be recreated
+# and the dashboard and worker restarted, in that order or close together.
+if ! grep -q '^REDIS_PASSWORD=.' .env; then
+  CURRENT_REDIS_URL="$(env_get REDIS_URL)"
+  CURRENT_REDIS_URL="${CURRENT_REDIS_URL:-redis://localhost:6385}"
+  case "$CURRENT_REDIS_URL" in
+    redis://*@*|rediss://*@*)
+      # Credentials already in the URL: the server must use that password.
+      REDIS_PASS="$(printf '%s' "$CURRENT_REDIS_URL" | sed -E 's#^rediss?://[^:@/]*:([^@]*)@.*#\1#')"
+      ;;
+    *)
+      REDIS_PASS="$(gen 24 32)"
+      NEW_REDIS_URL="$(printf '%s' "$CURRENT_REDIS_URL" | sed -E "s#^(rediss?://)#\1:${REDIS_PASS}@#")"
+      env_drop REDIS_URL=
+      printf 'REDIS_URL=%s\n' "$NEW_REDIS_URL" >> .env
+      ;;
+  esac
+  env_drop REDIS_PASSWORD=
+  printf "# The Redis container's requirepass; REDIS_URL carries the same password.\nREDIS_PASSWORD=%s\n" "$REDIS_PASS" >> .env
+  ok "added REDIS_PASSWORD to .env and the password to REDIS_URL"
+  warn "  recreate Redis (docker compose up -d redis), then restart the dashboard and worker"
+fi
+
 if [ "$BIND_IP" = "127.0.0.1" ]; then
   warn "broker published on 127.0.0.1:8883 only: remote agents cannot reach it (set BROKER_BIND_IP in .env)"
 else

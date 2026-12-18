@@ -14,6 +14,14 @@ export const terminalChannel = (sessionId: string) => `zenstier:pty:${sessionId}
 /** Team-wide events that belong to no single device (approval requests). */
 export const teamChannel = (teamId: string) => `zenstier:team:${teamId}`;
 
+function redisUrlHasPassword(raw: string): boolean {
+  try {
+    return new URL(raw).password !== "";
+  } catch {
+    return false;
+  }
+}
+
 interface BusCore {
   sub: Redis;
   pub: Redis;
@@ -26,6 +34,9 @@ const globalForBus = globalThis as unknown as { __zenstierBus?: BusCore };
 function core(): BusCore {
   if (globalForBus.__zenstierBus) return globalForBus.__zenstierBus;
 
+  if (env.NODE_ENV === "production" && !redisUrlHasPassword(env.REDIS_URL)) {
+    log.warn("REDIS_URL has no password; set REDIS_PASSWORD and put it in REDIS_URL (INSTALL.md)");
+  }
   const sub = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
   const pub = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
   const local = new EventEmitter();
