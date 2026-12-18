@@ -44,7 +44,8 @@ pnpm ai:verify         # AI agent vs a local stub provider: tool scoping/permiss
 pnpm ai-automation:verify  # alert investigations, scheduled AI tasks, runbook review/versioning vs the stub provider
 pnpm maintenance:verify    # (stop the worker first) maintenance windows: alert suppression + post-window firing, schedule/rollout gating, scoping, isolation
 node --experimental-strip-types src/lib/maintenance.test.mjs   # window timing: recurring across midnight, overlaps, until, UTC
-pnpm dynsec:reconcile  # broker/DB drift (--fix removes orphaned credentials)
+pnpm enroll:verify     # enrollment token claim: parallel enrollments (exactly one wins), rollback after the claim
+pnpm dynsec:reconcile  # broker/DB drift and dynsec:verify leftovers (--fix removes orphaned and test- credentials)
 node --experimental-strip-types src/server/modules/auth/totp.test.mjs   # RFC 6238 vectors
 node --experimental-strip-types src/lib/scripts.test.mjs                # saved-script quoting/wrapper, runs real sh/bash
 node --experimental-strip-types src/server/modules/ai/stream.test.mjs   # also loop/messages/tool-schemas.test.mjs: AI stream parser, loop limits, prompt order, tool args

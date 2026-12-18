@@ -128,12 +128,21 @@ async function stashPendingSecret(tokenId: string, secret: string) {
   await redis().set(`zenstier:pending:${tokenId}`, secret, "EX", 60 * 60 * 24);
 }
 
+/** Takes the secret atomically (GETDEL), so two callers can never both get it. */
 async function takePendingSecret(tokenId: string): Promise<string | null> {
   const { redis } = await import("@/server/infrastructure/events/bus");
-  const key = `zenstier:pending:${tokenId}`;
-  const value = await redis().get(key);
-  if (value) await redis().del(key);
-  return value;
+  return redis().getdel(`zenstier:pending:${tokenId}`);
+}
+
+/**
+ * Puts a taken secret back after enrollment failed past the claim, so the
+ * token can be retried. NX: never overwrite a secret that is somehow there.
+ */
+async function restorePendingSecret(tokenId: string, secret: string, expiresAt: Date | null) {
+  const { redis } = await import("@/server/infrastructure/events/bus");
+  const ttlMs = expiresAt ? expiresAt.getTime() - Date.now() : 60 * 60 * 24 * 1000;
+  if (ttlMs <= 0) return;
+  await redis().set(`zenstier:pending:${tokenId}`, secret, "PX", ttlMs, "NX");
 }
 
 async function provisionBrokerCredential(
@@ -271,8 +280,33 @@ export async function consumeEnrollmentToken(
     }
   }
 
+  // The claim. Exactly one concurrent enrollment can move the token out of
+  // ACTIVE; everyone else stops here, before the secret or the broker is
+  // touched. Everything after this point rolls the claim back on failure.
+  const claimedAt = new Date();
+  const claim = await prisma.authToken.updateMany({
+    where: {
+      id: token.id,
+      status: TokenStatus.ACTIVE,
+      OR: [{ expiresAt: null }, { expiresAt: { gt: claimedAt } }],
+    },
+    data: { status: TokenStatus.CONSUMED, consumedAt: claimedAt, lastUsedAt: claimedAt },
+  });
+  if (claim.count !== 1) {
+    throw new EnrollmentError("Token has already been used", "already_used", 409);
+  }
+  // Only our own claim is undone: a revoke in the meantime stays a revoke.
+  const unclaim = () =>
+    prisma.authToken
+      .updateMany({
+        where: { id: token.id, status: TokenStatus.CONSUMED, consumedAt: claimedAt },
+        data: { status: TokenStatus.ACTIVE, consumedAt: null },
+      })
+      .catch((err) => log.error("enrollment claim not rolled back", { tokenId: token.id, error: String(err) }));
+
   const mqttPassword = await takePendingSecret(token.id);
   if (!mqttPassword) {
+    await unclaim();
     throw new EnrollmentError(
       "Enrollment secret is no longer available; revoke and re-issue the token",
       "secret_unavailable",
@@ -281,43 +315,48 @@ export async function consumeEnrollmentToken(
   }
 
   // Enable the pre-provisioned broker credential.
-  assertDynsecOk(
-    await dynsec.send([
-      { command: "enableClient", username: token.mqttUsername },
-    ]),
-  );
+  try {
+    assertDynsecOk(
+      await dynsec.send([
+        { command: "enableClient", username: token.mqttUsername },
+      ]),
+    );
 
-  await prisma.$transaction([
-    prisma.authToken.update({
-      where: { id: token.id },
-      data: {
-        status: TokenStatus.CONSUMED,
-        consumedAt: new Date(),
-        lastUsedAt: new Date(),
-      },
-    }),
-    prisma.device.update({
-      where: { id: token.device.id },
-      data: {
-        hostname: facts.hostname ?? null,
-        osName: facts.osName ?? null,
-        osVersion: facts.osVersion ?? null,
-        kernel: facts.kernel ?? null,
-        arch: facts.arch ?? null,
-        agentVersion: facts.agentVersion ?? null,
-      },
-    }),
-    prisma.auditLog.create({
-      data: {
-        userId: token.userId,
-        teamId: token.teamId,
-        action: AuditAction.DEVICE_ENROLLED,
-        targetType: "device",
-        targetId: token.device.id,
-        metadata: { deviceId: token.device.deviceId, ...facts },
-      },
-    }),
-  ]);
+    await prisma.$transaction([
+      prisma.device.update({
+        where: { id: token.device.id },
+        data: {
+          hostname: facts.hostname ?? null,
+          osName: facts.osName ?? null,
+          osVersion: facts.osVersion ?? null,
+          kernel: facts.kernel ?? null,
+          arch: facts.arch ?? null,
+          agentVersion: facts.agentVersion ?? null,
+        },
+      }),
+      prisma.auditLog.create({
+        data: {
+          userId: token.userId,
+          teamId: token.teamId,
+          action: AuditAction.DEVICE_ENROLLED,
+          targetType: "device",
+          targetId: token.device.id,
+          metadata: { deviceId: token.device.deviceId, ...facts },
+        },
+      }),
+    ]);
+  } catch (err) {
+    // Nobody received the password: disable the credential again (it may
+    // have been enabled before the failure), put the secret back and release
+    // the claim, so the same token can be retried.
+    await dynsec
+      .send([{ command: "disableClient", username: token.mqttUsername }])
+      .catch(() => undefined);
+    await restorePendingSecret(token.id, mqttPassword, token.expiresAt).catch(() => undefined);
+    await unclaim();
+    log.warn("enrollment failed after claim; rolled back", { tokenId: token.id, error: String(err) });
+    throw err;
+  }
 
   log.info("device enrolled", { deviceId: token.device.deviceId });
 
