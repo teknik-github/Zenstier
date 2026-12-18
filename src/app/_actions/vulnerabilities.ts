@@ -103,6 +103,12 @@ export interface UpgradeResult extends VulnActionState {
   dispatched?: number;
   held?: number;
   skipped?: { deviceId: string; reason: string }[];
+  /** One command per device that went out, followed live in the browser. */
+  runs?: { deviceId: string; commandId: string }[];
+  /** Batches waiting for a second member, followed live until decided. */
+  heldRequests?: { requestId: string; expiresAt: string; reasons: string[]; deviceIds: string[] }[];
+  /** Display names for every device id above. */
+  names?: Record<string, string>;
 }
 
 const upgradeSchema = z.object({
@@ -126,11 +132,22 @@ export async function upgradeVulnerablePackagesAction(input: {
   try {
     const r = await upgradeVulnerablePackages(ctx.user.id, ctx.team.id, parsed.data);
     revalidatePath("/dashboard/patches");
+    const ids = [
+      ...new Set([...r.dispatched.map((d) => d.deviceId), ...r.held.flatMap((h) => h.deviceIds), ...r.skipped.map((s) => s.deviceId)]),
+    ];
+    const { prisma } = await import("@/server/infrastructure/db/prisma");
+    const devices = await prisma.device.findMany({
+      where: { teamId: ctx.team.id, deviceId: { in: ids } },
+      select: { deviceId: true, name: true },
+    });
     return {
       ok: true,
       dispatched: r.dispatched.length,
       held: r.held.reduce((n, h) => n + h.devices, 0),
       skipped: r.skipped,
+      runs: r.dispatched,
+      heldRequests: r.held.map(({ requestId, expiresAt, reasons, deviceIds }) => ({ requestId, expiresAt, reasons, deviceIds })),
+      names: Object.fromEntries(devices.map((d) => [d.deviceId, d.name])),
     };
   } catch (err) {
     log.warn("package upgrade rejected", { error: String(err) });

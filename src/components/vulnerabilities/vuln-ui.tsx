@@ -1,6 +1,8 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -39,6 +41,8 @@ import {
   type UpgradeResult,
 } from "@/app/_actions/vulnerabilities";
 import { osvUrl, utc } from "@/lib/vuln/format";
+import { useEventStream, type CommandRun } from "@/components/realtime/event-stream";
+import { ApprovalHeldNotice } from "@/components/approvals/approval-held-notice";
 
 export type VulnSeverityName = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "UNKNOWN";
 
@@ -300,6 +304,8 @@ export function UpgradeButton({
 }) {
   const [pending, start] = useTransition();
   const [result, setResult] = useState<UpgradeResult | null>(null);
+  const [progressOpen, setProgressOpen] = useState(false);
+  const tracked = !!result && !result.error && ((result.runs?.length ?? 0) > 0 || (result.heldRequests?.length ?? 0) > 0);
   return (
     <span className="inline-flex flex-col items-end gap-1">
       <AlertDialog>
@@ -326,7 +332,11 @@ export function UpgradeButton({
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={() =>
-                start(async () => setResult(await upgradeVulnerablePackagesAction({ deviceIds, advisoryId })))
+                start(async () => {
+                  const r = await upgradeVulnerablePackagesAction({ deviceIds, advisoryId });
+                  setResult(r);
+                  if (!r.error && ((r.runs?.length ?? 0) > 0 || (r.heldRequests?.length ?? 0) > 0)) setProgressOpen(true);
+                })
               }
             >
               Upgrade
@@ -334,21 +344,206 @@ export function UpgradeButton({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      {result && (
-        <span role="status" className={`text-xs ${result.error ? "text-destructive" : "text-muted-foreground"}`}>
-          {result.error ??
-            [
-              result.dispatched ? `Sent to ${result.dispatched} device(s)` : null,
-              result.held ? `${result.held} device(s) waiting for approval` : null,
-              result.skipped?.length
-                ? `skipped ${result.skipped.length}: ${[...new Set(result.skipped.map((s) => s.reason))].join("; ")}`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
+      {result?.error && (
+        <span role="alert" className="text-xs text-destructive">
+          {result.error}
         </span>
       )}
+      {tracked && (
+        <>
+          <UpgradeStatusLine result={result} onOpen={() => setProgressOpen(true)} />
+          <Dialog open={progressOpen} onOpenChange={setProgressOpen}>
+            <DialogContent className="sm:max-w-2xl">
+              <DialogHeader>
+                <DialogTitle>Upgrading packages on {targetLabel}</DialogTitle>
+                <DialogDescription>
+                  Follows each device live. You can close this window: the
+                  runs keep going and stay listed under{" "}
+                  <Link href="/dashboard/patches" className="underline underline-offset-2">
+                    Patches → Recent patch runs
+                  </Link>
+                  .
+                </DialogDescription>
+              </DialogHeader>
+              <UpgradeProgress result={result} />
+            </DialogContent>
+          </Dialog>
+        </>
+      )}
     </span>
+  );
+}
+
+type RunState = "queued" | "running" | "succeeded" | "failed";
+
+function runState(run: CommandRun | undefined): RunState {
+  if (!run) return "queued";
+  if (!run.finished) return run.status.toLowerCase() === "accepted" ? "queued" : "running";
+  return run.status.toUpperCase() === "SUCCEEDED" && (run.exitCode ?? 0) === 0 ? "succeeded" : "failed";
+}
+
+/** Every command this upgrade sent, including those released by approvals since. */
+function useUpgradeRuns(result: UpgradeResult) {
+  const { runs, approvals } = useEventStream();
+  const all = [
+    ...(result.runs ?? []),
+    ...(result.heldRequests ?? []).flatMap((h) => (approvals[h.requestId]?.status === "APPROVED" ? approvals[h.requestId]!.dispatched : [])),
+  ];
+  const waiting = (result.heldRequests ?? []).filter((h) => (approvals[h.requestId]?.status ?? "PENDING") === "PENDING");
+  const states = all.map((r) => ({ ...r, run: runs[r.commandId], state: runState(runs[r.commandId]) }));
+  return { states, waiting };
+}
+
+/** One line under the button: where the upgrade stands, and a way back to the details. */
+function UpgradeStatusLine({ result, onOpen }: { result: UpgradeResult; onOpen: () => void }) {
+  const { states, waiting } = useUpgradeRuns(result);
+  const count = (s: RunState) => states.filter((r) => r.state === s).length;
+  const active = count("queued") + count("running");
+  const parts = [
+    active ? `${active} running` : null,
+    count("succeeded") ? `${count("succeeded")} done` : null,
+    count("failed") ? `${count("failed")} failed` : null,
+    waiting.length ? `${waiting.reduce((n, h) => n + h.deviceIds.length, 0)} awaiting approval` : null,
+    result.skipped?.length ? `${result.skipped.length} skipped` : null,
+  ].filter(Boolean);
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className={`text-xs underline-offset-2 hover:underline ${count("failed") ? "text-destructive" : "text-muted-foreground"}`}
+    >
+      {parts.join(" · ") || "Sent"} · details
+    </button>
+  );
+}
+
+const STATE_BADGE: Record<RunState, { label: string; variant: "outline" | "secondary" | "default" | "destructive" }> = {
+  queued: { label: "queued", variant: "outline" },
+  running: { label: "running", variant: "secondary" },
+  succeeded: { label: "done", variant: "default" },
+  failed: { label: "failed", variant: "destructive" },
+};
+
+const OUTPUT_TAIL = 6000;
+
+/** Live command output that stays pinned to the newest line unless the reader scrolls up. */
+function LogPane({ text, live }: { text: string; live: boolean }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const pinned = useRef(true);
+  useEffect(() => {
+    const el = ref.current;
+    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [text]);
+  return (
+    <pre
+      ref={ref}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+      }}
+      aria-live={live ? "polite" : undefined}
+      className="mt-2 h-48 overflow-auto rounded bg-zinc-950 p-2 font-mono text-xs whitespace-pre-wrap text-zinc-100"
+    >
+      {text}
+    </pre>
+  );
+}
+
+function UpgradeProgress({ result }: { result: UpgradeResult }) {
+  const router = useRouter();
+  const { states, waiting } = useUpgradeRuns(result);
+  const names = result.names ?? {};
+  const allDone = states.length > 0 && waiting.length === 0 && states.every((r) => r.state === "succeeded" || r.state === "failed");
+  const refreshed = useRef(false);
+  useEffect(() => {
+    // The worker re-collects the inventory after each run and the next scan
+    // resolves the findings; refresh once so the counts start to follow.
+    if (allDone && !refreshed.current) {
+      refreshed.current = true;
+      router.refresh();
+    }
+  }, [allDone, router]);
+
+  const finished = states.filter((r) => r.state === "succeeded" || r.state === "failed").length;
+  const total = states.length + waiting.reduce((n, h) => n + h.deviceIds.length, 0);
+  const pct = total ? Math.round((finished / total) * 100) : 0;
+
+  return (
+    <div className="max-h-[70vh] space-y-3 overflow-y-auto">
+      {total > 0 && (
+        <div className="space-y-1">
+          <div className="flex justify-between text-xs text-muted-foreground">
+            <span>
+              {finished} of {total} device{total === 1 ? "" : "s"} finished
+            </span>
+            <span>{pct}%</span>
+          </div>
+          <div
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={total}
+            aria-valuenow={finished}
+            aria-label="Upgrade progress"
+            className="h-1.5 overflow-hidden rounded-full bg-muted"
+          >
+            <div
+              className={`h-full rounded-full transition-[width] duration-500 ${states.some((r) => r.state === "failed") ? "bg-destructive" : "bg-primary"}`}
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+        </div>
+      )}
+      {states.map(({ deviceId, commandId, run, state }) => {
+        const output = run?.lines.map((l) => l.data).join("") ?? "";
+        const tail = output.length > OUTPUT_TAIL ? `…${output.slice(-OUTPUT_TAIL)}` : output;
+        const badge = STATE_BADGE[state];
+        return (
+          <div key={commandId} className="rounded-lg border p-3">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="font-medium">{names[deviceId] ?? deviceId}</span>
+              <Badge variant={badge.variant}>
+                {state === "running" && <span className="mr-1 inline-block size-1.5 animate-pulse rounded-full bg-current" />}
+                {badge.label}
+              </Badge>
+              {run?.finished && run.exitCode !== null && <span className="text-xs text-muted-foreground">exit {run.exitCode}</span>}
+              {run?.finished && run.durationMs !== null && (
+                <span className="text-xs text-muted-foreground">{Math.round(run.durationMs / 1000)}s</span>
+              )}
+              {state === "queued" && <span className="ml-auto text-xs text-muted-foreground">waiting for the agent</span>}
+            </div>
+            {run?.error && <p className="mt-2 text-xs text-destructive">{run.error}</p>}
+            <LogPane text={tail || (state === "queued" ? "Not started yet." : "No output yet.")} live={state === "running"} />
+          </div>
+        );
+      })}
+      {(result.heldRequests ?? []).map((h) => (
+        <div key={h.requestId} className="rounded-lg border p-3">
+          <p className="mb-1 text-sm font-medium">{h.deviceIds.map((d) => names[d] ?? d).join(", ")}</p>
+          <ApprovalHeldNotice
+            held={h}
+            what="This upgrade"
+            approved={<p className="text-emerald-600">Approved: the runs are listed above.</p>}
+          />
+        </div>
+      ))}
+      {(result.skipped?.length ?? 0) > 0 && (
+        <div className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
+          <p className="mb-1 font-medium">Skipped</p>
+          <ul className="list-inside list-disc">
+            {result.skipped!.map((s) => (
+              <li key={s.deviceId}>
+                {names[s.deviceId] ?? s.deviceId}: {s.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {allDone && (
+        <p role="status" className="text-xs text-muted-foreground">
+          Finished. The inventory is refreshed after each run; findings close on the next scan, usually within a few minutes.
+        </p>
+      )}
+    </div>
   );
 }
 
