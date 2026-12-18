@@ -15,12 +15,13 @@ const querySchema = z.object({
  * A closed session's recorded output with per-frame timing, for replay.
  * `?format=cast` returns the same recording as an asciicast v2 download.
  *
- * Same authorization as the transcript: `audit:read`, scoped to the team.
+ * Same authorization as the transcript: `terminal:read_transcripts` (not
+ * `audit:read`, which the read-only Viewer role has), scoped to the team.
  * Every fetch is audited as TERMINAL_REPLAYED before any output is returned.
  */
 export async function GET(request: NextRequest, { params }: { params: Promise<{ sessionId: string }> }) {
   try {
-    const ctx = await terminalContext("audit:read");
+    const ctx = await terminalContext("terminal:read_transcripts");
     assertNotCrossSite(request);
     const query = querySchema.safeParse({ format: request.nextUrl.searchParams.get("format") ?? undefined });
     if (!query.success) throw new TerminalError("Unknown format", 400);

@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(request: Request, { params }: { params: Promise<{ sessionId: string }> }) {
   try {
-    const ctx = await terminalContext("audit:read");
+    const ctx = await terminalContext("terminal:read_transcripts");
     assertNotCrossSite(request);
     const { sessionId } = await params;
     const t = await transcript(ctx.team.id, sessionId);

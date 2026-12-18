@@ -86,6 +86,7 @@ export default async function HistoryPage({
   searchParams,
 }: PageProps<"/dashboard/history">) {
   const ctx = await requirePermissionPage("audit:read");
+  const canReplay = ctx.can("terminal:read_transcripts");
   // searchParams is a Promise in Next 16.
   const params = await searchParams;
   const cmdPage = parsePage(params.cmd);
@@ -204,7 +205,7 @@ export default async function HistoryPage({
             <div className="space-y-1">
               {audit.map((a) => {
                 const detail = auditDetail(a);
-                const terminalSession = terminalSessionId(a);
+                const terminalSession = canReplay ? terminalSessionId(a) : null;
                 return (
                   <div
                     key={a.id}

@@ -174,7 +174,8 @@ export function isToolName(name: string): name is ToolName {
 /**
  * The permission the human driving the session needs for each tool, on top
  * of `ai:use`. Mirrors the pages: device data needs device:read, command
- * history command:read, the audit log and terminal recordings audit:read.
+ * history command:read, the audit log and the list of terminal sessions
+ * audit:read, a terminal recording's content terminal:read_transcripts.
  * Strings rather than the Permission type to keep this file import-free; the
  * registry in tools.ts checks they are real permissions.
  */
@@ -190,7 +191,7 @@ export const TOOL_PERMISSIONS: Record<ToolName, string | null> = {
   get_compliance: "device:read",
   search_audit: "audit:read",
   list_terminal_sessions: "audit:read",
-  get_terminal_transcript: "audit:read",
+  get_terminal_transcript: "terminal:read_transcripts",
   search_past_sessions: null,
   propose_command: null,
   remember: null,

@@ -104,7 +104,8 @@ you approve one by clicking `▷ run 2` or simply typing `run 2`.
 
 It is an agent: with function calling it investigates through read-only tools
 (devices, metrics, inventory, firewall facts, alerts, compliance, command
-history, and for audit readers the audit log and terminal recordings), each run
+history, the audit log for audit readers, and terminal recordings for members
+allowed to read them), each run
 with the asking member's permissions and scoped to their team. Conversations are
 kept per user and searchable, team and personal memory notes carry across them,
 and a usage page reports tokens, cache hits and estimated cost.
@@ -262,7 +263,10 @@ A **role** is just a named set of permission slugs, which is what makes the
 model composable: an admin can build exactly the access a person needs instead
 of picking from fixed tiers. Four system roles are seeded per team — Owner
 (100), Admin (80), Operator (50), Viewer (10) — and any number of custom roles
-can be added.
+can be added. Terminal recordings (everything a root shell printed) need their
+own permission, `terminal:read_transcripts`, which only Owner and Admin hold
+by default: the audit log alone (`audit:read`, held by Viewer) does not open
+them.
 
 **Rank is the authority rule.** A member can only create, assign, edit or
 delete roles ranked *below* their own, and can never act on an equal or senior
@@ -317,7 +321,8 @@ you approve one by clicking `▷ run 2` or simply typing `run 2`.
 
 It is an agent: with function calling it investigates through read-only tools
 (devices, metrics, inventory, firewall facts, alerts, compliance, command
-history, and for audit readers the audit log and terminal recordings), each run
+history, the audit log for audit readers, and terminal recordings for members
+allowed to read them), each run
 with the asking member's permissions and scoped to their team. Conversations are
 kept per user and searchable, team and personal memory notes carry across them,
 and a usage page reports tokens, cache hits and estimated cost.

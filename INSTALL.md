@@ -371,7 +371,8 @@ AI_PRICE_OUTPUT_PER_MTOK=0
 
 The assistant is an agent: it investigates with **read-only** tools (devices,
 metrics, inventory, firewall facts, alerts, compliance, command history, and
-for members with `audit:read` the audit log and terminal recordings), keeps
+for members with `audit:read` the audit log, and for members with
+`terminal:read_transcripts` terminal recordings), keeps
 conversations, remembers notes, and proposes commands. **It cannot run
 anything.** A proposal is only a record. A human reviews it, picks the
 targets and clicks Run; the command then goes through `dispatchCommand` as
@@ -1252,7 +1253,10 @@ The default setup is a **development** one. Before exposing it:
   (nginx `client_max_body_size`) for `/api/v1/transfers` and
   `/api/v1/agent/transfers/`.
 - **Terminal transcripts** (screen output only, never keystrokes) are kept up
-  to `TERMINAL_TRANSCRIPT_MAX_KB` per session. Exclude `/api/terminal/*/stream`
+  to `TERMINAL_TRANSCRIPT_MAX_KB` per session. Reading them needs
+  `terminal:read_transcripts` (Owner and Admin by default; upgrading moves it
+  off `audit:read`, so Operator, Viewer and custom roles lose it until it is
+  granted). Exclude `/api/terminal/*/stream`
   from buffering as for `/api/events`.
 - **Tune retention** with `METRICS_RAW_RETENTION_HOURS` (default 48) and
   `METRICS_HOURLY_RETENTION_DAYS` (default 90) to taste.
