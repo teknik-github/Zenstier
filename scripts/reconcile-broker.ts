@@ -35,6 +35,17 @@ interface ListResponse {
 }
 
 async function main() {
+  // Broker first, database second: rows are written before their broker
+  // objects, so anything listed here already has its row when the database
+  // is read, and a token or group created in between is never called an
+  // orphan (the worker's sweep relies on the same order).
+  const roleRes = (await dynsec.send([
+    { command: "listRoles", count: -1 },
+  ])) as ListResponse[];
+  const clientRes = (await dynsec.send([
+    { command: "listClients", count: -1 },
+  ])) as ListResponse[];
+
   const [groups, tokens] = await Promise.all([
     prisma.deviceGroup.findMany({ select: { id: true, name: true } }),
     prisma.authToken.findMany({
@@ -44,13 +55,6 @@ async function main() {
   ]);
   const knownGroups = new Set(groups.map((g) => g.id));
   const knownClients = new Set(tokens.map((t) => t.mqttUsername));
-
-  const roleRes = (await dynsec.send([
-    { command: "listRoles", count: -1 },
-  ])) as ListResponse[];
-  const clientRes = (await dynsec.send([
-    { command: "listClients", count: -1 },
-  ])) as ListResponse[];
 
   const broadcastRoles = (roleRes[0]?.data?.roles ?? []).filter((r) =>
     r.startsWith("zenstier-bcast-"),

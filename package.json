@@ -30,6 +30,7 @@
     "approvals:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-approvals.ts",
     "e2e:broadcast": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/e2e-broadcast.ts",
     "enroll:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-enrollment.ts",
+    "orphans:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-broker-orphans.ts",
     "dynsec:reconcile": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/reconcile-broker.ts",
     "ssrf:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-ssrf.ts",
     "access:verify": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/verify-access.ts",

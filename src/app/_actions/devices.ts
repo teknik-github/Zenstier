@@ -12,6 +12,11 @@ import { parseAddressRestriction } from "@/server/modules/access/ip-policy";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
 import type { HeldForApproval } from "@/server/modules/approvals/approval.gate";
+import {
+  BROKER_REVOKE_FAILED,
+  deleteDevice,
+  DeviceRemovalError,
+} from "@/server/modules/devices/device-removal.service";
 
 const log = logger.child({ module: "device-actions" });
 
@@ -73,7 +78,12 @@ export async function createDeviceAction(
   }
 }
 
-export async function revokeDeviceAction(deviceId: string): Promise<void> {
+export interface DeviceAccessResult {
+  ok: boolean;
+  error?: string;
+}
+
+export async function revokeDeviceAction(deviceId: string): Promise<DeviceAccessResult> {
   const ctx = await requirePermission("device:revoke");
 
   // Scoped by team, so a member cannot reach another team's device by id.
@@ -81,30 +91,35 @@ export async function revokeDeviceAction(deviceId: string): Promise<void> {
     where: { teamId: ctx.team.id, deviceId },
     include: { tokens: true },
   });
-  if (!device) throw new Error("Device not found");
+  if (!device) return { ok: false, error: "Device not found" };
 
-  for (const token of device.tokens) {
-    await revokeToken(ctx.user.id, ctx.team.id, token.id);
+  try {
+    for (const token of device.tokens) {
+      await revokeToken(ctx.user.id, ctx.team.id, token.id);
+    }
+  } catch (err) {
+    log.error("revoke failed", { deviceId, error: String(err) });
+    revalidatePath("/dashboard/devices");
+    return { ok: false, error: BROKER_REVOKE_FAILED };
   }
   revalidatePath("/dashboard/devices");
+  return { ok: true };
 }
 
-export async function deleteDeviceAction(deviceId: string): Promise<void> {
+/** Refused, with the reason, while the broker cannot revoke the credential. */
+export async function deleteDeviceAction(deviceId: string): Promise<DeviceAccessResult> {
   const ctx = await requirePermission("device:delete");
-
-  const device = await prisma.device.findFirst({
-    where: { teamId: ctx.team.id, deviceId },
-    include: { tokens: true },
-  });
-  if (!device) throw new Error("Device not found");
-
-  for (const token of device.tokens) {
-    await revokeToken(ctx.user.id, ctx.team.id, token.id).catch((err) =>
-      log.warn("revoke during delete failed", { error: String(err) }),
-    );
+  try {
+    await deleteDevice(ctx.user.id, ctx.team.id, deviceId);
+  } catch (err) {
+    if (err instanceof DeviceRemovalError) {
+      revalidatePath("/dashboard/devices");
+      return { ok: false, error: err.message };
+    }
+    throw err;
   }
-  await prisma.device.delete({ where: { id: device.id } });
   revalidatePath("/dashboard/devices");
+  return { ok: true };
 }
 
 /**

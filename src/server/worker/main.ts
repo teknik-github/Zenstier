@@ -63,6 +63,8 @@ const CREDENTIAL_ROTATION_INTERVAL_MS = 5_000;
  * with a lost state file needs it.
  */
 const IP_POLICY_SYNC_INTERVAL_MS = 5 * 60_000;
+/** Orphaned device credentials are removed after two consecutive sightings. */
+const BROKER_ORPHAN_INTERVAL_MS = 10 * 60_000;
 /** Deletes AI conversations past each team's retention setting. */
 const AI_RETENTION_INTERVAL_MS = 60 * 60_000;
 /** Telegram bots: start/stop poll loops, send approval cards. */
@@ -299,6 +301,18 @@ async function main() {
     );
   }, IP_POLICY_SYNC_INTERVAL_MS);
 
+  const runOrphanSweep = timed("broker_orphans", async () => {
+    const { sweepOrphanCredentials } = await import(
+      "@/server/modules/devices/broker-orphans"
+    );
+    await sweepOrphanCredentials();
+  });
+  const orphanSweep = setInterval(() => {
+    void runOrphanSweep().catch((err) =>
+      log.error("orphaned credential sweep failed", { error: String(err) }),
+    );
+  }, BROKER_ORPHAN_INTERVAL_MS);
+
   const runReap = timed("reaper", reap);
   const reaper = setInterval(() => void runReap().catch((err) =>
     log.error("reaper failed", { error: String(err) }),
@@ -439,6 +453,7 @@ async function main() {
     clearInterval(rollouts);
     clearInterval(credentialRotation);
     clearInterval(ipPolicySync);
+    clearInterval(orphanSweep);
     clearInterval(telegramTimer);
     clearInterval(vulnScan);
     try {

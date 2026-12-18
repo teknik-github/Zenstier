@@ -31,6 +31,7 @@ export const WORKER_TIMERS = [
   "rollouts",
   "credential_rotation",
   "ip_policy_sync",
+  "broker_orphans",
   "ai_retention",
   "telegram_gateway",
   "ai_automation",
