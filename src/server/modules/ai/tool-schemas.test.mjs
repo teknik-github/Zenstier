@@ -32,9 +32,9 @@ check("no tool can execute, transfer, open a shell or change settings", () => {
 check("every tool has a permission entry; data tools need a read permission", () => {
   for (const name of TOOL_NAMES) assert.ok(name in TOOL_PERMISSIONS, name);
   for (const [name, perm] of Object.entries(TOOL_PERMISSIONS)) {
-    if (perm) assert.match(perm, /:read(_logs)?$/, `${name} must need a read permission, got ${perm}`);
+    if (perm) assert.match(perm, /:read(_logs|_transcripts)?$/, `${name} must need a read permission, got ${perm}`);
   }
-  assert.equal(TOOL_PERMISSIONS.get_terminal_transcript, "audit:read");
+  assert.equal(TOOL_PERMISSIONS.get_terminal_transcript, "terminal:read_transcripts");
   assert.equal(TOOL_PERMISSIONS.search_audit, "audit:read");
   assert.equal(TOOL_PERMISSIONS.search_commands, "command:read");
 });
