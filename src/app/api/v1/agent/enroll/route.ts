@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { consumeRateLimit } from "@/server/infrastructure/ratelimit/ratelimit";
 import { desiredPins } from "@/server/modules/devices/tls-pins";
+import { commandKeyCertificate } from "@/server/infrastructure/mqtt/command-signing";
 import { clientAddress } from "@/server/infrastructure/net/client-ip";
 import {
   checkInstanceBlocklist,
@@ -97,6 +98,10 @@ export async function POST(request: NextRequest) {
     }, address);
 
     const tlsPins = desiredPins();
+    const commandKey = commandKeyCertificate();
+    if (!commandKey) {
+      log.warn("enrolling without a command-signing certificate; the agent will refuse every command until COMMAND_SIGNING_* is set");
+    }
     let caPem: string | null = null;
     if (env.MQTT_CA_FILE) {
       try {
@@ -122,6 +127,9 @@ export async function POST(request: NextRequest) {
       // Staged by the agent, enforced once a connection presents a key in
       // it; omitted when pinning is not configured.
       ...(tlsPins ? { tls_pins: tlsPins } : {}),
+      // The key the agent will require on every command. Signed by the
+      // release key, which a release build checks before saving it.
+      ...(commandKey ? { command_key: commandKey.cert } : {}),
     });
   } catch (err) {
     if (err instanceof EnrollmentError) {

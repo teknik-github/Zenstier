@@ -30,7 +30,28 @@ export interface IntegrityPanelData {
   /** Rows of expected vs reported values. */
   rows: { label: string; expected: string; reported: string }[];
   pins: { broker: PinState; server: PinState; configured: boolean };
+  commandKey: {
+    state: "current" | "other" | "none" | "unknown";
+    agentKeyId: string | null;
+    serverKeyId: string | null;
+  };
+  allow: { exec: boolean; pty: boolean; file_transfer: boolean; update: boolean; logs: boolean } | null;
 }
+
+const KEY_LABEL: Record<IntegrityPanelData["commandKey"]["state"], string> = {
+  current: "verifies signed commands",
+  other: "holds another signing key (the current one is being sent)",
+  none: "has no signing key yet and refuses every command",
+  unknown: "predates command signing",
+};
+
+const ALLOW_LABEL: Record<keyof NonNullable<IntegrityPanelData["allow"]>, string> = {
+  exec: "commands",
+  pty: "terminal",
+  file_transfer: "file transfer",
+  update: "self-update",
+  logs: "logs",
+};
 
 const VERDICT: Record<string, string> = {
   release: "signed release",
@@ -89,6 +110,33 @@ export function IntegrityPanel({
           binary: {VERDICT[data.binaryVerdict] ?? data.binaryVerdict} · reported {data.reportedAt}
         </span>
       </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs text-muted-foreground">Command signing</span>
+        <Badge variant={data.commandKey.state === "current" ? "outline" : "secondary"}>
+          {data.commandKey.agentKeyId ?? "no key"}
+        </Badge>
+        <span className="text-xs text-muted-foreground">
+          agent {KEY_LABEL[data.commandKey.state]}
+          {data.commandKey.serverKeyId ? "" : " · this server has no signing key configured"}
+        </span>
+      </div>
+
+      {data.allow && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-muted-foreground">Allowed on this host</span>
+          {(Object.keys(ALLOW_LABEL) as (keyof typeof ALLOW_LABEL)[]).map((k) => (
+            <Badge key={k} variant={data.allow![k] ? "outline" : "destructive"}>
+              {ALLOW_LABEL[k]} {data.allow![k] ? "on" : "off"}
+            </Badge>
+          ))}
+          {Object.values(data.allow).some((v) => !v) && (
+            <span className="text-xs text-muted-foreground">
+              set in the agent config on the host; the dashboard cannot change it
+            </span>
+          )}
+        </div>
+      )}
 
       {suspected && (
         <ul className="list-disc space-y-0.5 pl-5 text-destructive">

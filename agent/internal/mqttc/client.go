@@ -54,6 +54,9 @@ type Client struct {
 	onDown   func()
 	// Builds the integrity report sent with each on-connect status.
 	integrity func() *protocol.Integrity
+	// The command-signing key held, for the on-connect status and heartbeats.
+	commandKey   func() *protocol.CommandKeyReport
+	capabilities []string
 }
 
 // New builds the broker client. onCommand is invoked for every inbound command
@@ -198,30 +201,10 @@ func New(
 		}
 
 		rollback := c.pendingRollback()
-		var integrity *protocol.Integrity
-		if c.integrity != nil {
-			integrity = c.integrity()
-		}
-		online, _ := json.Marshal(protocol.Status{
-			V:            protocol.Version,
-			State:        "online",
-			DeviceID:     cfg.DeviceID,
-			SessionID:    c.sessionID,
-			BootID:       osinfo.BootID(),
-			AgentVersion: buildinfo.Version,
-			StartedAt:    c.startedAt.Format(time.RFC3339),
-			TS:           time.Now().UTC(),
-			OS:           osinfo.Cached(),
-			Metrics:      snapshotMetrics(),
-			Rollback:     rollback,
-			CredentialID: store.ActiveID(),
-			Integrity:    integrity,
-		})
-		t := client.Publish(statusTopic, 1, true, online)
-		if !t.WaitTimeout(15*time.Second) || t.Error() != nil {
+		if err := c.publishOnline(client, rollback); err != nil {
 			// Not confirmed as delivered: keep the rollback report for the
 			// next connect, and do not count this as being online.
-			log.Warn("online status not acknowledged", "err", t.Error())
+			log.Warn("online status not acknowledged", "err", err)
 			// Spooled results can still be replayed on this connection.
 			if c.onUp != nil {
 				c.onUp()
@@ -242,6 +225,61 @@ func New(
 
 	c.mqtt = mqtt.NewClient(opts)
 	return c, nil
+}
+
+// publishOnline sends the retained on-connect status and waits for the ack.
+func (c *Client) publishOnline(client mqtt.Client, rollback *protocol.UpdateRollback) error {
+	var integrity *protocol.Integrity
+	if c.integrity != nil {
+		integrity = c.integrity()
+	}
+	online, _ := json.Marshal(protocol.Status{
+		V:            protocol.Version,
+		State:        "online",
+		DeviceID:     c.cfg.DeviceID,
+		SessionID:    c.sessionID,
+		BootID:       osinfo.BootID(),
+		AgentVersion: buildinfo.Version,
+		StartedAt:    c.startedAt.Format(time.RFC3339),
+		TS:           time.Now().UTC(),
+		OS:           osinfo.Cached(),
+		Metrics:      snapshotMetrics(),
+		Rollback:     rollback,
+		CredentialID: c.creds.ActiveID(),
+		Integrity:    integrity,
+		Capabilities: c.capabilities,
+		CommandKey:   c.keyReport(),
+	})
+	t := client.Publish(protocol.StatusTopic(c.cfg.DeviceID), 1, true, online)
+	if !t.WaitTimeout(15 * time.Second) {
+		return errors.New("timed out")
+	}
+	return t.Error()
+}
+
+// Reannounce publishes the on-connect status again, for a change the server
+// acts on at connect: a newly installed command key, after which the server
+// re-sends what the agent refused without it (groups, pins).
+func (c *Client) Reannounce() {
+	if !c.mqtt.IsConnectionOpen() {
+		return
+	}
+	if err := c.publishOnline(c.mqtt, nil); err != nil {
+		c.log.Warn("could not re-announce status", "err", err)
+	}
+}
+
+// SetCommandKey reports the command-signing key and the capabilities in
+// every status. Must be called before Connect.
+func (c *Client) SetCommandKey(report func() *protocol.CommandKeyReport, capabilities []string) {
+	c.commandKey, c.capabilities = report, capabilities
+}
+
+func (c *Client) keyReport() *protocol.CommandKeyReport {
+	if c.commandKey == nil {
+		return nil
+	}
+	return c.commandKey()
 }
 
 // Connect retries with exponential backoff and jitter. paho's own
@@ -320,7 +358,8 @@ func (c *Client) Heartbeat() {
 	payload, _ := json.Marshal(protocol.Status{
 		V: protocol.Version, State: "online", DeviceID: c.cfg.DeviceID,
 		SessionID: c.sessionID, AgentVersion: buildinfo.Version,
-		TS: time.Now().UTC(),
+		TS:         time.Now().UTC(),
+		CommandKey: c.keyReport(),
 		Metrics: &protocol.Metrics{
 			CPUPercent: sample.CPUPercent,
 			MemTotalKB: sample.MemTotalKB, MemUsedKB: sample.MemUsedKB,
@@ -395,6 +434,10 @@ func (c *Client) rollbackDelivered(sent *protocol.UpdateRollback) {
 func (c *Client) SetPtyHandler(h func(sessionID string, payload []byte)) { c.onPty = h }
 
 func (c *Client) handlePty(_ mqtt.Client, m mqtt.Message) {
+	if m.Retained() {
+		c.log.Warn("refused retained terminal frame", "topic", m.Topic())
+		return
+	}
 	// zenstier/{device}/pty/{session}/in
 	parts := strings.Split(m.Topic(), "/")
 	if len(parts) != 5 || parts[1] != c.cfg.DeviceID || parts[2] != "pty" || parts[4] != "in" {
@@ -431,6 +474,10 @@ func (c *Client) SetLogsHandler(h func(sessionID string, payload []byte)) { c.on
 func (c *Client) OnConnectionLost(fn func()) { c.onLost = append(c.onLost, fn) }
 
 func (c *Client) handleLogs(_ mqtt.Client, m mqtt.Message) {
+	if m.Retained() {
+		c.log.Warn("refused retained log frame", "topic", m.Topic())
+		return
+	}
 	// zenstier/{device}/logs/{session}/in
 	parts := strings.Split(m.Topic(), "/")
 	if len(parts) != 5 || parts[1] != c.cfg.DeviceID || parts[2] != "logs" || parts[4] != "in" {
@@ -526,3 +573,6 @@ func randomHex(n int) string {
 	}
 	return string(b)
 }
+
+// Groups is the broadcast group membership right now.
+func (c *Client) Groups() []string { return c.currentGroups() }

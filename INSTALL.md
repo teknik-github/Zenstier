@@ -192,22 +192,36 @@ static binary with no runtime dependencies.
 2. Copy the binary to the target and run the installer:
 
 ```bash
-sudo ./install.sh --token zst_ent_... --server http://<dashboard>:3020 \
-     --source ./zenstier-linux-amd64
+sudo ./install.sh --token zst_ent_... --server https://<dashboard> \
+     --server-pin <pin> --source ./release-dir
 ```
 
-`agent/packaging/install.sh` verifies the checksum when the server publishes
-one, installs to `/usr/local/bin/zenstier`, enrolls, writes
+Use the `install.sh` that `pnpm agent:release sign` wrote into `agent/dist/`:
+it has your release public key embedded and refuses a binary unless
+`SHA256SUMS` is present and `SHA256SUMS.sig` verifies against that key
+(OpenSSL ≥ 3.0 on the target; `--insecure-skip-signature` for labs). The check
+is only as good as the copy of the script you run, so get it over a channel
+you trust. It installs to `/usr/local/bin/zenstier`, enrolls, writes
 `/etc/zenstier/config.yaml` (`0600`, root-owned) and enables the systemd unit.
 
 Enrollment happens **before** the service is enabled, so a failure leaves a
 binary behind rather than a crash-looping daemon.
 
+**The enrollment channel must be authenticated.** Its answer names the broker,
+its CA and the key that signs commands, so whoever can answer it owns the
+host. `zenstier enroll` therefore refuses a plain `http://` server unless you
+pass `--insecure-http`, and an `https://` server without `--server-pin` unless
+you pass `--insecure-no-pin` (any CA in the system store is then trusted). The
+dashboard's install command adds the pin when `AGENT_TLS_SERVER_PINS` or
+`AGENT_TLS_SERVER_CERT_FILE` is set, and otherwise shows which `--insecure-*`
+flag it needs and why. Keep `--insecure-http` for a lab or a VPN-only
+network you control.
+
 ### Manual install
 
 ```bash
 sudo install -m 0755 zenstier-linux-amd64 /usr/local/bin/zenstier
-sudo zenstier enroll --token zst_ent_... --server http://<dashboard>:3020
+sudo zenstier enroll --token zst_ent_... --server https://<dashboard> --server-pin <pin>
 sudo install -m 0644 zenstier.service /etc/systemd/system/
 sudo systemctl enable --now zenstier
 zenstier status
@@ -224,7 +238,31 @@ zenstier status
 - **`zenstier-restricted.service`** — hardened, for monitoring-only fleets.
   Administrative commands *will* fail under it. That is the trade. Its
   `/usr/local/bin` is read-only, so remote self-update is refused unless you
-  add it to `ReadWritePaths=`.
+  add it to `ReadWritePaths=`. The agent still runs as root, so the sandbox is
+  not what stops remote execution: install with `install.sh --restricted` (or
+  `zenstier enroll --restricted`), which also writes the restricted allow list
+  below.
+
+### Local allow list
+
+What the dashboard may do on a host at all is decided on the host, in
+`/etc/zenstier/config.yaml`. Nothing the server sends can change it:
+
+```yaml
+allow:
+  exec: false           # shell commands, including firewall, SSH key and patch changes
+  pty: false            # terminals
+  file_transfer: false  # file push and pull
+  update: true          # signed self-update
+  logs: true            # journal and /var/log reads
+```
+
+Unset entries are allowed. `--restricted` writes the first three as `false`.
+A refused command fails with `not_allowed` before anything runs; inventory,
+logs (unless switched off) and control messages keep working. The device page
+shows the list, hides the tabs it switches off, and a changed list counts as a
+config change for tamper detection. Edit the file and restart the agent to
+change it.
 
 Both units are `Type=notify` with `WatchdogSec=90s`: the agent reports ready
 once it has started (not once the broker answers, so an outage cannot fail the
@@ -291,6 +329,11 @@ installed, so commands behave as they would on a real host:
 ./scripts/spawn-test-device.sh db-01
 docker rm -f zenstier-dev-web-01     # tear one down
 ```
+
+They enroll over the dev dashboard's plain http (the container passes
+`--insecure-http`), get the command-signing certificate in the enrollment
+answer, and need the dashboard's `COMMAND_SIGNING_*` set (bootstrap does it).
+`ZENSTIER_ENROLL_FLAGS=--restricted` spawns a restricted one.
 
 ---
 
@@ -455,6 +498,53 @@ Who may sign in:
 Zenstier's TOTP is not asked for on SSO logins: enforce MFA at the provider.
 Provider tokens are not stored, only the account link.
 
+## Command signing
+
+Every command, and every terminal or live-log keystroke frame, carries an
+ed25519 signature from the dashboard's **command-signing key**, and the agent
+refuses anything else: unsigned, signed by another key, signed for another
+device or group, expired (commands are valid for 5 minutes), replayed, or
+retained on the broker. A leaked `.env`, broker password or CA key therefore
+no longer reaches a shell on any host; the attacker also needs the signing key.
+
+The agent learns the key from a **certificate** signed by your offline
+**release key** (the one in `agent/keys/agent-release.pub`, embedded at build
+time; see the next section). The certificate goes out in the enrollment answer
+and, whenever an agent reports a different key id (on connect or in a
+heartbeat), as an `update_command_key` message. The agent checks it against
+the release key itself and never accepts a lower serial than the one it holds.
+
+`./scripts/bootstrap.sh` sets all of this up on a fresh install. By hand:
+
+```bash
+pnpm agent:release keygen                      # once: release key (keep it offline)
+pnpm agent:release signing-keygen --out infra/keys/command-signing.key
+pnpm agent:release cert --key ~/.zenstier/agent-release.key \
+  --signing-key infra/keys/command-signing.key --serial 1 \
+  --out infra/keys/command-signing.cert.json   # optional: --days 365
+# .env
+COMMAND_SIGNING_KEY_FILE=infra/keys/command-signing.key        # 0600, read by Next and the worker
+COMMAND_SIGNING_CERT_FILE=infra/keys/command-signing.cert.json
+pnpm agent:build                               # agents embed the release key
+```
+
+**Rotating the signing key:** `signing-keygen` a new key, `cert` it with a
+higher `--serial`, point both variables at the new files and restart (or wait
+five minutes). Agents pick up the new certificate within a heartbeat and
+refuse the old key from then on.
+
+**Agents that predate signing** ignore the signature and keep working; they
+are no better protected until updated. **A build without a release key**
+(`agent/keys/agent-release.pub` absent) can only take the certificate at
+enrollment or from `command_key:` in its config file, never remotely.
+`zenstier status` shows the key in force. If the server has no key configured,
+commands go out unsigned and every current agent refuses them, so set
+`COMMAND_SIGNING_*` before you update agents.
+
+The signing key is online: Next and the worker read it. Anyone with that file
+and broker access can still sign commands. A separate signer process that
+only signs what passed approval would be stronger; it is not built yet.
+
 ## Optional: signed agent self-update
 
 Agents can be updated from the dashboard (**Devices → device → Update
@@ -472,6 +562,12 @@ pnpm agent:build                           # embeds agent/keys/agent-release.pub
 make -C agent build-all VERSION=0.2.0
 pnpm agent:release sign --key ~/.zenstier/agent-release.key
 ```
+
+`sign` writes `zenstier-linux-<arch>.release.json` for self-update, plus
+`SHA256SUMS`, its signature `SHA256SUMS.sig` and an `install.sh` with the
+release public key embedded. Publish all of them under
+`/downloads/<version>/`; `install.sh` refuses binaries without a valid
+signature. The same key certifies the command-signing key (see above).
 
 Keep the private key offline and backed up. Losing it means reinstalling
 agents by hand to roll over to a new key. The agent refuses downgrades and
@@ -559,8 +655,9 @@ To rotate a certificate:
 An enrollment can also pin the dashboard for the enrollment request itself:
 the install command shows `--server-pin <pin>` when the dashboard is served
 over https and `AGENT_TLS_SERVER_*` is set (`install.sh` passes it on and pins
-its downloads too). A plain `http://` dashboard cannot be pinned: the agent
-ignores server pins for it and logs a warning. Leaving the variables unset
+its downloads too). A plain `http://` dashboard cannot be pinned, and the
+agent refuses to enroll over it without `--insecure-http`; it ignores server
+pins for it and logs a warning. Leaving the variables unset
 delivers nothing; agents that were pinned keep their pins.
 
 ## Optional: agent tamper detection

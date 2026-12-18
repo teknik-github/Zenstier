@@ -3,6 +3,7 @@ import mqtt, { type MqttClient } from "mqtt";
 import { env } from "@/server/config/env";
 import { logger } from "@/server/infrastructure/logger/logger";
 import { readCaFile } from "./dynsec";
+import { signForPublish } from "./command-signing";
 
 const log = logger.child({ module: "mqtt-publisher" });
 
@@ -43,11 +44,23 @@ function client(): MqttClient {
   return created;
 }
 
+/**
+ * Publishes to an agent: a command topic (device or broadcast) or a terminal
+ * / log-follow input topic. Every message is signed here with the
+ * command-signing key, which agents require (command-signing.ts); there is
+ * no other way to publish to an agent, so no path can skip it.
+ */
 export function publishCommand(topic: string, payload: unknown): Promise<void> {
+  let body: string;
+  try {
+    body = JSON.stringify(signForPublish(topic, payload));
+  } catch (err) {
+    return Promise.reject(err);
+  }
   return new Promise((resolve, reject) => {
     client().publish(
       topic,
-      JSON.stringify(payload),
+      body,
       { qos: 1, retain: false },
       (err) => (err ? reject(err) : resolve()),
     );

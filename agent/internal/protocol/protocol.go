@@ -151,6 +151,8 @@ type Command struct {
 	TLSPins *PinUpdate `json:"tls_pins,omitempty"`
 	// For type=log_query and type=log_follow.
 	Logs *LogRequest `json:"logs,omitempty"`
+	// For type=update_command_key.
+	CommandKey *CommandKeyCert `json:"command_key,omitempty"`
 }
 
 // Validate applies the checks that must pass before a command is queued.
@@ -196,6 +198,10 @@ func (c *Command) Validate() error {
 		}
 		if c.Type == TypeLogFollow && c.Logs.SessionID == "" {
 			return fmt.Errorf("log_follow requires logs.session_id")
+		}
+	case TypeUpdateCommandKey:
+		if c.CommandKey == nil || c.CommandKey.Cert == "" || c.CommandKey.Signature == "" {
+			return fmt.Errorf("update_command_key requires command_key.cert and command_key.signature")
 		}
 	case TypeUpdateGroups, TypePing, TypeCollectFacts:
 	default:
@@ -497,6 +503,11 @@ type Status struct {
 	CredentialID string `json:"credential_id,omitempty"`
 	// Only on the on-connect "online". See Integrity.
 	Integrity *Integrity `json:"integrity,omitempty"`
+	// Only on the on-connect "online": Capability* values.
+	Capabilities []string `json:"capabilities,omitempty"`
+	// On the on-connect "online" and on heartbeats, so a rotated key is
+	// noticed within a heartbeat. See TypeUpdateCommandKey.
+	CommandKey *CommandKeyReport `json:"command_key,omitempty"`
 }
 
 // ── Credential rotation ─────────────────────────────────────────────────────
@@ -586,6 +597,12 @@ type Integrity struct {
 	ConfigGID    *int   `json:"config_gid,omitempty"`
 	// TLSPins in force and pending.
 	TLSPins *TLSPinsReport `json:"tls_pins,omitempty"`
+	// CommandKey is the command-signing key in force, reported in clear
+	// (the agent rewrites it itself, so it is not part of ConfigSHA256).
+	CommandKey *CommandKeyReport `json:"command_key,omitempty"`
+	// Allow is the effective local allow list. Non-default values are also
+	// part of ConfigSHA256.
+	Allow *AllowReport `json:"allow,omitempty"`
 	// Parts that could not be read, by name.
 	Errors map[string]string `json:"errors,omitempty"`
 }
@@ -719,4 +736,57 @@ type SSHDReport struct {
 	DenyUsers             []string `json:"deny_users,omitempty"`
 	DenyGroups            []string `json:"deny_groups,omitempty"`
 	Error                 string   `json:"error,omitempty"`
+}
+
+// ── Signed commands and the local allow list ────────────────────────────────
+
+// TypeUpdateCommandKey delivers a command-signing key certificate (see
+// internal/cmdsig). It is the one message an agent accepts without a valid
+// command signature, because the certificate itself is signed by the release
+// key embedded at build time. Ids carry the "ckey-" prefix and have no
+// history row; the server re-sends it until the agent reports the key id.
+const TypeUpdateCommandKey = "update_command_key"
+
+// CommandKeyCert is a certificate as it travels: the exact signed text and
+// the base64 release-key signature over it.
+type CommandKeyCert struct {
+	Cert      string `json:"cert"`
+	Signature string `json:"signature"`
+}
+
+// Error codes for refusals that happen before anything runs.
+const (
+	// The command was unsigned, signed by another key, for another target,
+	// retained, or otherwise failed verification.
+	ErrSignatureInvalid = "signature_invalid"
+	// The host's local allow list (config "allow:") refuses this kind of
+	// command. The server cannot change that list.
+	ErrNotAllowed = "not_allowed"
+	// update_command_key: the certificate did not verify, was older than
+	// the current one, or could not be saved.
+	ErrCommandKeyInvalid = "command_key_invalid"
+)
+
+// Capabilities announced in the on-connect status.
+const (
+	// The agent verifies signed envelopes and refuses unsigned commands.
+	CapabilitySignedCommands = "signed_commands"
+	// The agent enforces a local allow list (Integrity.Allow).
+	CapabilityAllowList = "allow_list"
+)
+
+// CommandKeyReport is the command-signing key the agent holds. Empty KeyID:
+// none yet, so the agent refuses everything but a key delivery.
+type CommandKeyReport struct {
+	KeyID  string `json:"key_id,omitempty"`
+	Serial uint64 `json:"serial,omitempty"`
+}
+
+// AllowReport is the effective local allow list.
+type AllowReport struct {
+	Exec         bool `json:"exec"`
+	Pty          bool `json:"pty"`
+	FileTransfer bool `json:"file_transfer"`
+	Update       bool `json:"update"`
+	Logs         bool `json:"logs"`
 }

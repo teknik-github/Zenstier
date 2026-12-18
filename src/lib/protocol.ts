@@ -73,6 +73,11 @@ export const commandTypeSchema = z.enum([
   /** Read-only log reads. See "Remote logs" below. */
   "log_query",
   "log_follow",
+  /**
+   * Deliver the command-signing key certificate. See "Signed commands"
+   * below and src/lib/command-signing.ts.
+   */
+  "update_command_key",
 ]);
 
 /**
@@ -160,6 +165,8 @@ export const commandPayloadSchema = z.object({
   tls_pins: z.lazy(() => pinUpdateSchema).optional(),
   /** Present only for type = "log_query" | "log_follow". */
   logs: z.lazy(() => logRequestSchema).optional(),
+  /** Present only for type = "update_command_key". */
+  command_key: z.object({ cert: z.string().max(4096), signature: z.string().max(128) }).optional(),
 });
 
 export type CommandPayload = z.infer<typeof commandPayloadSchema>;
@@ -195,6 +202,15 @@ export const resultErrorCodeSchema = z.enum([
   "pins_invalid",
   /** log_query / log_follow: no journald, or no such file, on this host. */
   "logs_unavailable",
+  /**
+   * The agent refused a command that was unsigned, signed by a key it does
+   * not hold, signed for another device or group, or retained.
+   */
+  "signature_invalid",
+  /** The host's local allow list (agent config `allow:`) refuses this type. */
+  "not_allowed",
+  /** update_command_key: the certificate did not verify or was older. */
+  "command_key_invalid",
 ]);
 
 /**
@@ -577,6 +593,10 @@ export const statusPayloadSchema = z.object({
   credential_id: z.string().max(64).optional(),
   /** On-connect only; see "TLS pins and integrity". */
   integrity: z.lazy(() => integritySchema).optional().catch(undefined),
+  /** On-connect only: e.g. "signed_commands", "allow_list". */
+  capabilities: z.array(z.string().max(64)).max(32).optional().catch(undefined),
+  /** On-connect and heartbeats; see "Signed commands". */
+  command_key: z.lazy(() => commandKeyReportSchema).optional().catch(undefined),
 });
 
 export type StatusPayload = z.infer<typeof statusPayloadSchema>;
@@ -652,6 +672,10 @@ export const integritySchema = z.object({
   config_uid: z.number().int().nonnegative().optional(),
   config_gid: z.number().int().nonnegative().optional(),
   tls_pins: z.object({ broker: endpointPinsSchema, server: endpointPinsSchema }).optional(),
+  /** The command-signing key in force (rewritten by the agent itself). */
+  command_key: z.lazy(() => commandKeyReportSchema).optional().catch(undefined),
+  /** The host's local allow list, which the server cannot change. */
+  allow: z.lazy(() => allowReportSchema).optional().catch(undefined),
   errors: z.record(z.string(), z.string().max(1024)).optional(),
 });
 export type IntegrityReport = z.infer<typeof integritySchema>;
@@ -909,3 +933,34 @@ export type SseEvent =
       error: string | null;
     }
   | { type: "ping"; ts: string };
+
+// ── Signed commands and the local allow list ────────────────────────────────
+//
+// Every message on a command topic, and every terminal or log-follow input
+// frame, is signed with the dashboard's command-signing key; an agent that
+// announces "signed_commands" refuses anything else (agent internal/cmdsig,
+// wire format in src/lib/command-signing.ts). The agent learns the key from
+// a certificate signed by the release key, sent at enrollment and as
+// update_command_key whenever its reported key id differs from the server's.
+//
+// The allow list is local configuration on the host: whole classes of
+// command (exec, pty, file_transfer, update, logs) switched off. Refusals
+// come back as `not_allowed`. The server only displays it.
+
+export const AGENT_CAPABILITY_SIGNED_COMMANDS = "signed_commands";
+export const AGENT_CAPABILITY_ALLOW_LIST = "allow_list";
+
+export const commandKeyReportSchema = z.object({
+  key_id: z.string().max(64).optional(),
+  serial: z.number().int().nonnegative().optional(),
+});
+export type CommandKeyReport = z.infer<typeof commandKeyReportSchema>;
+
+export const allowReportSchema = z.object({
+  exec: z.boolean(),
+  pty: z.boolean(),
+  file_transfer: z.boolean(),
+  update: z.boolean(),
+  logs: z.boolean(),
+});
+export type AllowReport = z.infer<typeof allowReportSchema>;

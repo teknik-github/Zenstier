@@ -35,6 +35,8 @@ import {
 } from "@/server/modules/devices/credential-rotation";
 import { recordIntegrity } from "@/server/modules/devices/integrity.service";
 import { pushPinsIfNeeded } from "@/server/modules/devices/tls-pins";
+import { pushCommandKeyIfNeeded } from "@/server/modules/devices/command-key";
+import { COMMAND_KEY_ID_PREFIX } from "@/lib/command-signing";
 import { isLogsRequestId, relayLogsResult } from "@/server/modules/logs/relay";
 
 const log = logger.child({ module: "worker" });
@@ -201,6 +203,13 @@ export async function handleStatus(deviceId: string, raw: Buffer) {
   // Only the agent's on-connect `online` carries OS facts; heartbeats do not.
   // session_id cannot tell them apart, since it is fixed for the process and
   // survives a reconnect, which is exactly when the push matters.
+  // First: an agent without the command-signing key refuses everything
+  // below. Heartbeats carry the key id too, so a rotated key reaches agents
+  // that stay connected.
+  await pushCommandKeyIfNeeded(deviceId, payload.command_key, payload.capabilities, {
+    onConnect: Boolean(payload.os),
+  });
+
   if (payload.os) {
     await pushGroups(deviceId, device.groupId ? [device.groupId] : []);
     // Agents that report integrity understand update_pins; older ones do not.
@@ -303,6 +312,15 @@ export async function handleResult(deviceId: string, raw: Buffer) {
         deviceId,
         error: payload.error,
       });
+    }
+    return;
+  }
+
+  // Key deliveries are re-sent until held; a refusal means the certificate
+  // does not fit the release key the agent was built with.
+  if (payload.id.startsWith(COMMAND_KEY_ID_PREFIX)) {
+    if (payload.kind === "result" && payload.status !== "completed") {
+      log.error("device refused the command-signing certificate", { deviceId, error: payload.error });
     }
     return;
   }

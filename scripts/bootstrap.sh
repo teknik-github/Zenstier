@@ -229,6 +229,48 @@ fi
 BROKER_PIN="$(sh scripts/tls-pin.sh infra/mosquitto/certs/server.crt 2>/dev/null || true)"
 [ -n "$BROKER_PIN" ] && ok "broker key pin: ${BROKER_PIN} (optional: AGENT_TLS_BROKER_PINS, see INSTALL.md)"
 
+# ── 4b. Command signing ─────────────────────────────────────────────────────
+# Agents run nothing this key did not sign. Its certificate is signed by the
+# release key the agents are built with (agent/keys/agent-release.pub). On a
+# fresh install both are generated here; in production keep the release key
+# OFFLINE afterwards (it can push code to every host) and issue later
+# certificates on the machine that holds it. See INSTALL.md.
+bold "==> Command signing"
+RELEASE_KEY="${ZENSTIER_RELEASE_KEY:-$HOME/.zenstier/agent-release.key}"
+SIGNING_KEY=infra/keys/command-signing.key
+SIGNING_CERT=infra/keys/command-signing.cert.json
+if [ ! -f agent/keys/agent-release.pub ]; then
+  if [ -f "$RELEASE_KEY" ]; then
+    mkdir -p agent/keys
+    node -e 'const c=require("crypto"),fs=require("fs");const d=c.createPublicKey(c.createPrivateKey(fs.readFileSync(process.argv[1]))).export({format:"der",type:"spki"});fs.writeFileSync(process.argv[2],d.subarray(d.length-32).toString("base64")+"\n")' "$RELEASE_KEY" agent/keys/agent-release.pub
+    ok "release public key derived from ${RELEASE_KEY}"
+  else
+    pnpm -s agent:release keygen --out "$RELEASE_KEY" >/dev/null
+    warn "generated a release key at ${RELEASE_KEY}: back it up and move it offline"
+  fi
+fi
+if [ ! -f "$SIGNING_KEY" ]; then
+  pnpm -s agent:release signing-keygen --out "$SIGNING_KEY" >/dev/null
+  ok "command-signing key generated (${SIGNING_KEY}, 0600)"
+fi
+if [ ! -f "$SIGNING_CERT" ]; then
+  if [ -f "$RELEASE_KEY" ]; then
+    pnpm -s agent:release cert --key "$RELEASE_KEY" --signing-key "$SIGNING_KEY" --serial 1 --out "$SIGNING_CERT" >/dev/null
+    ok "command-signing certificate issued (${SIGNING_CERT})"
+  else
+    warn "no release key at ${RELEASE_KEY}: issue ${SIGNING_CERT} where it is kept (pnpm agent:release cert, see INSTALL.md)"
+  fi
+fi
+set_env() {
+  if grep -q "^$1=." .env; then return; fi
+  if grep -q "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else printf '%s=%s\n' "$1" "$2" >> .env; fi
+}
+if [ -f "$SIGNING_CERT" ]; then
+  set_env COMMAND_SIGNING_KEY_FILE "$SIGNING_KEY"
+  set_env COMMAND_SIGNING_CERT_FILE "$SIGNING_CERT"
+  ok "COMMAND_SIGNING_KEY_FILE / COMMAND_SIGNING_CERT_FILE set in .env"
+fi
+
 # ── 5. Infrastructure ───────────────────────────────────────────────────────
 bold "==> Starting Postgres, Redis and Mosquitto"
 # --build: the broker image adds the zenstier-ip-policy plugin

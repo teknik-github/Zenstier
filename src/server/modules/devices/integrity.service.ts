@@ -3,7 +3,8 @@ import { Prisma } from "@/generated/prisma/client";
 import { AuditAction, IntegrityState } from "@/generated/prisma/enums";
 import { prisma } from "@/server/infrastructure/db/prisma";
 import { logger } from "@/server/infrastructure/logger/logger";
-import type { IntegrityReport } from "@/lib/protocol";
+import type { AllowReport, IntegrityReport } from "@/lib/protocol";
+import { commandKeyCertificate } from "@/server/infrastructure/mqtt/command-signing";
 import {
   evaluateIntegrity,
   snapshotFromReport,
@@ -321,6 +322,15 @@ export interface IntegrityView {
     server: "enforced" | "pending" | "missing" | "unpinned";
     configured: boolean;
   };
+  /**
+   * The command-signing key the agent holds against the server's: "current"
+   * (matches), "other" (a different key; it is being re-sent), "none" (the
+   * agent refuses every command until it gets one), "unknown" (an agent
+   * that predates signing).
+   */
+  commandKey: { state: "current" | "other" | "none" | "unknown"; agentKeyId: string | null; serverKeyId: string | null };
+  /** The host's local allow list; null from agents that predate it. */
+  allow: AllowReport | null;
 }
 
 /** Baseline against latest report, for the device page. */
@@ -362,5 +372,16 @@ export async function getIntegrityView(devicePk: string): Promise<IntegrityView 
     acknowledgedAt: row.acknowledgedAt,
     rows,
     pins: { ...pinStatus(report.tls_pins, desired), configured: desired !== null },
+    commandKey: commandKeyState(report.command_key, commandKeyCertificate()?.keyId ?? null),
+    allow: report.allow ?? null,
   };
+}
+
+function commandKeyState(
+  reported: IntegrityReport["command_key"],
+  serverKeyId: string | null,
+): IntegrityView["commandKey"] {
+  const agentKeyId = reported?.key_id || null;
+  const state = !reported ? "unknown" : !agentKeyId ? "none" : agentKeyId === serverKeyId ? "current" : "other";
+  return { state, agentKeyId, serverKeyId };
 }
