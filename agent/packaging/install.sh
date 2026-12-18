@@ -1,9 +1,16 @@
 #!/bin/sh
 # Zenstier agent installer.
 #
-#   curl -fsSL https://example.com/install.sh | sudo sh -s -- \
-#       --token zst_ent_xxx --server https://zenstier.example.com \
+#   sudo ./install.sh --token-file /root/zenstier.token \
+#       --server https://zenstier.example.com \
 #       --server-pin <base64 SPKI pin> [--restricted]
+#
+# The enrollment token is read from --token-file FILE, from stdin with
+# --token - (printf '%s\n' "$TOKEN" | sudo ./install.sh --token - ...), or from
+# $ZENSTIER_ENROLL_TOKEN (sudo drops it unless --preserve-env=ZENSTIER_ENROLL_TOKEN).
+# --token VALUE still works but puts the token where every local user can
+# read it (ps) and into shell history and sudo's log. The token reaches
+# `zenstier enroll` through its environment, never its argv.
 #
 # --server-pin (repeatable) pins the dashboard's TLS key for the download and
 # the enrollment request: print it with `pnpm tls:pin <cert>` on the server.
@@ -53,12 +60,13 @@ verify_signature() {
 }
 
 main() {
-  TOKEN=""; SERVER=""; SOURCE=""; VERSION="latest"; PINS=""
+  TOKEN=""; TOKEN_ARG=""; TOKEN_FILE=""; SERVER=""; SOURCE=""; VERSION="latest"; PINS=""
   RESTRICTED=0; SKIP_SIG=0; ENROLL_FLAGS=""
 
   while [ $# -gt 0 ]; do
     case "$1" in
-      --token)   TOKEN="$2"; shift 2 ;;
+      --token)   TOKEN_ARG="$2"; shift 2 ;;
+      --token-file) TOKEN_FILE="$2"; shift 2 ;;
       --server)  SERVER="$2"; shift 2 ;;
       --source)  SOURCE="$2"; shift 2 ;;
       --version) VERSION="$2"; shift 2 ;;
@@ -72,7 +80,22 @@ main() {
   done
 
   [ "$(id -u)" = "0" ] || die "must run as root"
-  [ -n "$TOKEN" ]  || die "--token is required"
+  if [ -n "$TOKEN_ARG" ] && [ -n "$TOKEN_FILE" ]; then
+    die "give the token once: --token or --token-file, not both"
+  elif [ -n "$TOKEN_FILE" ]; then
+    [ -f "$TOKEN_FILE" ] || die "--token-file: $TOKEN_FILE is not a file"
+    IFS= read -r TOKEN < "$TOKEN_FILE" || [ -n "$TOKEN" ] || die "--token-file: $TOKEN_FILE is empty"
+  elif [ "$TOKEN_ARG" = "-" ]; then
+    IFS= read -r TOKEN || [ -n "$TOKEN" ] || die "--token -: no token on stdin"
+  elif [ -n "$TOKEN_ARG" ]; then
+    echo "warning: --token on the command line is visible to other users (ps) and kept in shell history; prefer --token-file or --token -" >&2
+    TOKEN="$TOKEN_ARG"
+  else
+    TOKEN="${ZENSTIER_ENROLL_TOKEN:-}"
+  fi
+  # Trailing CR/whitespace from a pasted or Windows-edited file.
+  TOKEN="$(printf '%s' "$TOKEN" | tr -d '[:space:]')"
+  [ -n "$TOKEN" ]  || die "an enrollment token is required (--token-file FILE, --token - or \$ZENSTIER_ENROLL_TOKEN)"
   [ -n "$SERVER" ] || die "--server is required"
   [ -d /run/systemd/system ] || die "systemd is required"
 
@@ -143,9 +166,12 @@ main() {
   # Enroll BEFORE enabling the service: a failed enrollment then leaves no
   # crash-looping daemon behind, only a binary.
   echo "==> Enrolling"
+  # The token goes through the environment of this one command: an argument
+  # would show in ps for as long as enrollment runs.
   # shellcheck disable=SC2086 # ENROLL_PINS / ENROLL_FLAGS are flag lists or empty
-  "$BIN_DIR/zenstier" enroll --token "$TOKEN" --server "$SERVER" --force $ENROLL_PINS $ENROLL_FLAGS \
+  ZENSTIER_ENROLL_TOKEN="$TOKEN" "$BIN_DIR/zenstier" enroll --server "$SERVER" --force $ENROLL_PINS $ENROLL_FLAGS \
     || die "enrollment failed"
+  TOKEN=""; unset ZENSTIER_ENROLL_TOKEN 2>/dev/null || true
 
   echo "==> Installing systemd unit"
   if [ "$RESTRICTED" = "1" ]; then

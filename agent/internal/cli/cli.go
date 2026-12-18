@@ -67,7 +67,8 @@ func (l *listFlag) Set(v string) error {
 // Enroll registers this host and writes the agent config.
 func Enroll(args []string) error {
 	fs := flag.NewFlagSet("enroll", flag.ExitOnError)
-	token := fs.String("token", "", "enrollment token from the dashboard")
+	tokenFlag := fs.String("token", "", "enrollment token, or - to read it from stdin (a value here is visible in ps; prefer --token-file, - or $"+TokenEnv+")")
+	tokenFile := fs.String("token-file", "", "read the enrollment token from this file (first line)")
 	server := fs.String("server", "", "dashboard base URL, e.g. https://zenstier.example.com")
 	cfgPath := fs.String("config", config.DefaultPath, "config file path")
 	force := fs.Bool("force", false, "overwrite an existing configuration")
@@ -80,9 +81,22 @@ func Enroll(args []string) error {
 		return err
 	}
 
+	src := tokenSource{flag: *tokenFlag, file: *tokenFile, stdin: os.Stdin, getenv: os.Getenv, warn: os.Stderr}
+	restore := func() {}
+	if src.flag == "-" && src.file == "" {
+		src.isTTY, restore = stdinTerminal()
+	}
+	tokenValue, err := src.read()
+	restore()
+	if err != nil {
+		return err
+	}
+	// Nothing enroll starts needs it, and it should not outlive its use.
+	os.Unsetenv(TokenEnv)
+	token := &tokenValue
 	if *token == "" || *server == "" {
 		fs.Usage()
-		return fmt.Errorf("--token and --server are required")
+		return fmt.Errorf("a token (--token-file, --token - or $%s) and --server are required", TokenEnv)
 	}
 	flagPins, err := pins.ParseList(serverPins)
 	if err != nil {
