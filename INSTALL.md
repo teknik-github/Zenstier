@@ -350,11 +350,21 @@ answer, and need the dashboard's `COMMAND_SIGNING_*` set (bootstrap does it).
 Any OpenAI-compatible endpoint. Add to `.env` and restart:
 
 ```bash
-AI_BASE_URL=https://api.deepseek.com   # or OpenAI, Ollama, vLLM…
+AI_BASE_URL=http://localhost:11434     # required, no default: Ollama, vLLM, OpenAI, DeepSeek…
 AI_API_KEY=sk-...
-AI_MODEL=deepseek-chat
+AI_MODEL=llama3.1
 AI_RATE_LIMIT_PER_HOUR=60
 ```
+
+**Choose the endpoint deliberately.** Everything the assistant reads for a
+team goes to `AI_BASE_URL`: command output, inventory, audit entries, terminal
+recordings, and device logs where a team turns log access on. A model you run
+yourself keeps that on your network; a hosted provider receives it. There is
+no default endpoint: setting `AI_API_KEY` without `AI_BASE_URL` stops the
+dashboard at startup with a message saying so (upgrading from a release that
+defaulted to `https://api.deepseek.com`: add that line explicitly if it is
+what you were using). The endpoint's host is shown in the AI console's title
+bar and under **Team settings → AI assistant**.
 
 Optional agent settings (defaults shown):
 

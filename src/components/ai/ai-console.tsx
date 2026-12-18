@@ -143,6 +143,7 @@ export function AiConsole({
   groups,
   canExecute,
   configured,
+  endpointHost,
   model,
   initialSessionId,
 }: {
@@ -150,6 +151,8 @@ export function AiConsole({
   groups: ConsoleGroup[];
   canExecute: boolean;
   configured: boolean;
+  /** Where conversations, and the device data the tools read, are sent. */
+  endpointHost: string | null;
   model: string;
   /** Open this conversation on load (?session=, e.g. from an AI investigation). */
   initialSessionId?: string | null;
@@ -575,14 +578,17 @@ export function AiConsole({
         <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-relaxed text-zinc-300">
 {`No AI provider is configured.
 
-Add to .env and restart — any OpenAI-compatible endpoint works:
+Add to .env and restart. Any OpenAI-compatible endpoint works, and
+AI_BASE_URL has no default: what the assistant reads (device output,
+logs, terminal recordings) is sent there, so choose it deliberately.
 
-  AI_BASE_URL=https://api.deepseek.com
-  AI_API_KEY=sk-...
-  AI_MODEL=deepseek-chat
+  AI_BASE_URL=http://localhost:11434     # Ollama, stays on your network
+  AI_API_KEY=any-non-empty-value
+  AI_MODEL=llama3.1
 
-  # or OpenAI:  https://api.openai.com     gpt-4o-mini
-  # or Ollama:  http://localhost:11434     llama3.1`}
+  # or a hosted provider:
+  # AI_BASE_URL=https://api.openai.com     AI_MODEL=gpt-4o-mini
+  # AI_BASE_URL=https://api.deepseek.com   AI_MODEL=deepseek-chat`}
         </pre>
       </div>
     );
@@ -709,7 +715,10 @@ Add to .env and restart — any OpenAI-compatible endpoint works:
             <span className="size-3 rounded-full bg-yellow-500/80" />
             <span className="size-3 rounded-full bg-green-500/80" />
             <span className="ml-2 min-w-0 truncate font-mono text-xs text-zinc-400">
-              {model} ·{" "}
+              <span title="Conversations and the data the assistant reads are sent to this endpoint">
+                {model}@{endpointHost ?? "?"}
+              </span>{" "}
+              ·{" "}
               {broadcast
                 ? `broadcast: ${broadcast.name} (${selected.length} devices)`
                 : selected.length === 0

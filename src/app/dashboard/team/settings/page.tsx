@@ -14,7 +14,7 @@ import { brokerPolicyStatus } from "@/server/modules/devices/ip-policy";
 import { AiSettingsCard } from "@/components/ai/ai-settings";
 import { getAiSettings } from "@/server/modules/ai/settings.service";
 import { monthTokens } from "@/server/modules/ai/usage.service";
-import { env, isAiConfigured } from "@/server/config/env";
+import { aiEndpointHost, env, isAiConfigured } from "@/server/config/env";
 import { TelegramGatewaySettings } from "@/components/telegram/telegram-gateway-settings";
 import { getGatewayView } from "@/server/modules/telegram/gateway.service";
 import {
@@ -130,6 +130,7 @@ export default async function TeamSettingsPage() {
           <AiSettingsCard
             settings={aiSettings}
             defaultModel={env.AI_MODEL}
+            endpointHost={aiEndpointHost ?? ""}
             allowedModels={env.AI_ALLOWED_MODELS}
             usedThisMonth={aiUsed}
             canManage={canManageSettings}

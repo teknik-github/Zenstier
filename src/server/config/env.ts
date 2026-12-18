@@ -74,9 +74,15 @@ const envSchema = z.object({
   /**
    * AI console. Any OpenAI-compatible endpoint works — DeepSeek, OpenAI,
    * Ollama, vLLM — so the provider is a deployment choice, not a code change.
-   * Leaving AI_API_KEY unset simply disables the feature.
+   * Leaving AI_API_KEY unset simply disables the feature. There is no default
+   * endpoint: device output, logs and terminal recordings the assistant reads
+   * go to AI_BASE_URL, so setting a key without naming where it goes is
+   * refused at startup (see checkedEnvSchema).
    */
-  AI_BASE_URL: z.string().min(1).default("https://api.deepseek.com"),
+  AI_BASE_URL: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.string().url("AI_BASE_URL must be a URL, e.g. https://api.openai.com").optional(),
+  ),
   AI_API_KEY: z.string().optional(),
   AI_MODEL: z.string().min(1).default("deepseek-chat"),
   AI_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(1500),
@@ -300,6 +306,16 @@ const checkedEnvSchema = envSchema.superRefine((v, ctx) => {
   // `next build` evaluates modules with NODE_ENV=production but serves
   // nothing; the deployment's .env may not exist on the build host.
   const building = process.env.NEXT_PHASE === "phase-production-build";
+  if (v.AI_API_KEY && !v.AI_BASE_URL) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["AI_BASE_URL"],
+      message:
+        "AI_API_KEY is set but AI_BASE_URL is not. Name the provider explicitly (e.g. https://api.openai.com, " +
+        "https://api.deepseek.com or http://localhost:11434 for Ollama): the assistant sends device output, " +
+        "logs and terminal recordings there. Unset AI_API_KEY to turn the assistant off.",
+    });
+  }
   if (v.NODE_ENV === "production" && v.AUTH_TRUST_HOST && !v.AUTH_URL && !building) {
     ctx.addIssue({
       code: "custom",
@@ -329,7 +345,13 @@ export const env: Env = loadEnv();
 export const isProduction = env.NODE_ENV === "production";
 
 /** The AI console is only offered when a provider is actually configured. */
-export const isAiConfigured = Boolean(env.AI_API_KEY);
+export const isAiConfigured = Boolean(env.AI_API_KEY && env.AI_BASE_URL);
+
+/**
+ * Host (and port) of the AI endpoint, shown wherever team data is about to
+ * be sent to it. Null when the assistant is off.
+ */
+export const aiEndpointHost: string | null = isAiConfigured ? new URL(env.AI_BASE_URL!).host : null;
 export const isDevelopment = env.NODE_ENV === "development";
 
 /** SSO is offered only when the provider is fully configured. */

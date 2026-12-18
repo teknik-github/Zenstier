@@ -117,7 +117,7 @@ export async function prepareAgentTurn(raw: AgentTurnInput): Promise<PreparedTur
   if (!actor.permissions.has("ai:use")) throw new AiError("Your role does not allow using the assistant", "forbidden");
   if (!isAiConfigured) {
     throw new AiError(
-      "No AI provider is configured. Set AI_API_KEY (and optionally AI_BASE_URL / AI_MODEL) in .env",
+      "No AI provider is configured. Set AI_BASE_URL and AI_API_KEY (and optionally AI_MODEL) in .env",
       "not_configured",
     );
   }

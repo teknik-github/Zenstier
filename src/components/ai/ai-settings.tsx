@@ -21,6 +21,7 @@ function SaveButton() {
 export function AiSettingsCard({
   settings,
   defaultModel,
+  endpointHost,
   allowedModels,
   usedThisMonth,
   canManage,
@@ -32,6 +33,8 @@ export function AiSettingsCard({
     logAccess: boolean;
   };
   defaultModel: string;
+  /** Host of AI_BASE_URL: where team data the assistant reads is sent. */
+  endpointHost: string;
   allowedModels: string[];
   usedThisMonth: number;
   canManage: boolean;
@@ -57,6 +60,15 @@ export function AiSettingsCard({
               See usage
             </Link>
             .
+          </p>
+          <p className="rounded-md border px-3 py-2 text-sm">
+            Provider endpoint: <code className="font-mono">{endpointHost}</code>
+            <span className="block text-xs text-muted-foreground">
+              Set by the server operator (AI_BASE_URL). Everything the assistant
+              reads for this team is sent there: command output, inventory,
+              audit entries, terminal recordings and, if log access is on,
+              device logs.
+            </span>
           </p>
 
           <div className="space-y-1.5">

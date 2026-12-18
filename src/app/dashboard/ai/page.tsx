@@ -1,6 +1,6 @@
 import { requirePermissionPage } from "@/server/modules/teams/context";
 import { prisma } from "@/server/infrastructure/db/prisma";
-import { isAiConfigured } from "@/server/config/env";
+import { aiEndpointHost, isAiConfigured } from "@/server/config/env";
 import { AiConsole } from "@/components/ai/ai-console";
 import { listGroups } from "@/server/modules/devices/group.service";
 import { effectiveModel, getAiSettings } from "@/server/modules/ai/settings.service";
@@ -53,6 +53,7 @@ export default async function AiPage({ searchParams }: PageProps<"/dashboard/ai"
         }))}
         canExecute={ctx.can("command:execute")}
         configured={isAiConfigured}
+        endpointHost={aiEndpointHost}
         model={effectiveModel(settings)}
         initialSessionId={initialSessionId}
       />
