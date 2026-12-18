@@ -416,6 +416,9 @@ it.
 
 | Control | Where |
 |---|---|
+| Agents run only commands signed by the dashboard's command-signing key (certified by the offline release key); replays, retained and expired messages refused | `agent/internal/cmdsig`, `publisher.ts` |
+| Local allow list on the host (exec, terminal, file transfer, update, logs), out of the server's reach | agent `config.yaml` `allow:` |
+| Enrollment refuses plain http and unpinned https unless told; installer verifies the release signature | `zenstier enroll`, `install.sh` |
 | Per-device broker credentials, `%u`-scoped ACLs | Mosquitto dynamic security |
 | Revocation kills the live TCP session | `deleteClient` + kicklist |
 | Device credentials bound to source addresses (optional) | `zenstier-ip-policy` broker plugin |
@@ -440,6 +443,7 @@ Three tools assert these rather than assuming them:
 pnpm dynsec:verify      # 15 broker isolation + live-revocation assertions
 pnpm rbac:verify        # 14 privilege-escalation and tenancy assertions
 pnpm ssrf:verify        # 25 outbound-URL assertions on the webhook guard
+pnpm signing:verify     # forged/unsigned/replayed commands vs a real agent
 pnpm dynsec:reconcile   # drift between the broker and the database
 ```
 
@@ -550,8 +554,9 @@ The wire format is defined twice — `src/lib/protocol.ts` and
   offline transitions for ~2 minutes after detecting a broker restart.
 - The default `zenstier.service` is intentionally not systemd-sandboxed:
   sandboxing is inherited by spawned commands and would break `apt`, `mount`,
-  `sudo` and reboots. Use `zenstier-restricted.service` for monitoring-only
-  deployments.
+  `sudo` and reboots. For monitoring-only deployments install with
+  `--restricted`: the hardened unit plus a local allow list that refuses shell
+  commands, terminals and file transfers whatever the dashboard sends.
 
 ## Ports
 
