@@ -16,7 +16,7 @@ pnpm infra:up / infra:down   # docker compose
 pnpm dev                     # next dev on :3020 + worker (tsx watch), via concurrently
 pnpm dev:web                 # dashboard only (no live updates without the worker)
 pnpm worker:dev              # worker only
-pnpm build && pnpm start:all # production: next start + worker
+pnpm build && pnpm start:all # production: scripts/start-web.mjs (next start on ZENSTIER_WEB_HOST, default 127.0.0.1) + worker; needs AUTH_URL
 pnpm lint                    # eslint (flat config, next core-web-vitals + typescript)
 pnpm exec tsc --noEmit       # typecheck (no script defined)
 
@@ -125,7 +125,7 @@ The MQTT contract is defined twice: `src/lib/protocol.ts` (zod) and `agent/inter
 
 ### Server layout
 
-- `src/server/config/env.ts` validates env with zod. Add new env vars here and to `.env.example`.
+- `src/server/config/env.ts` validates env with zod. Add new env vars here and to `.env.example`. Cross-field rules live in `checkedEnvSchema` (production refuses `AUTH_TRUST_HOST` without `AUTH_URL`).
 - `src/server/infrastructure/`: Prisma singleton (Prisma 7 with the `@prisma/adapter-pg` driver adapter; import the client from `@/generated/prisma/...`), MQTT publisher and dynsec admin client, Redis bus, rate limiter, logger, `net/safe-fetch.ts`.
 - `src/server/modules/<domain>/` holds services, schemas and repositories for auth, devices, commands, teams, tokens, schedules, alerts and ai.
 

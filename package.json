@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "concurrently -n web,worker -c cyan,magenta \"next dev -H 0.0.0.0 -p 3020\" \"pnpm worker:dev\"",
     "build": "next build",
-    "start": "next start -H 0.0.0.0 -p 3020",
+    "start": "node scripts/start-web.mjs",
     "lint": "eslint",
     "dynsec:seed": "tsx scripts/seed-dynsec.ts",
     "dynsec:verify": "tsx scripts/verify-acl.ts",
@@ -17,7 +17,7 @@
     "e2e:dispatch": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/e2e-dispatch.ts",
     "e2e:revoke": "tsx --conditions=react-server --tsconfig tsconfig.worker.json scripts/e2e-revoke.ts",
     "dev:web": "next dev -H 0.0.0.0 -p 3020",
-    "start:all": "concurrently -n web,worker -c cyan,magenta \"next start -H 0.0.0.0 -p 3020\" \"pnpm worker\"",
+    "start:all": "concurrently -n web,worker -c cyan,magenta \"node scripts/start-web.mjs\" \"pnpm worker\"",
     "db:migrate": "prisma migrate dev",
     "db:studio": "prisma studio",
     "db:generate": "prisma generate",

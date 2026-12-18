@@ -48,12 +48,20 @@ ZENSTIER_ADMIN_PASSWORD='a-strong-password' \
 Then run it:
 
 ```bash
-pnpm start:all      # dashboard on :3020 + MQTT ingest worker
-# or during development
+pnpm start:all      # dashboard on 127.0.0.1:3020 + MQTT ingest worker
+# or during development (listens on all interfaces)
 pnpm dev
 ```
 
-Open `http://<host>:3020` and register.
+`pnpm start` refuses to run without `AUTH_URL` in `.env`: set it to the URL
+people open (for example `https://zenstier.example.com` behind your reverse
+proxy). Otherwise Auth.js builds its URLs from the request's `Host` header,
+which the client controls. It listens on `127.0.0.1:3020` by default
+(`ZENSTIER_WEB_HOST`, `ZENSTIER_WEB_PORT` in `.env`): put a TLS reverse proxy in
+front (see "Production notes"), or set `ZENSTIER_WEB_HOST=0.0.0.0` (or a LAN or
+VPN address) on purpose to reach it directly.
+
+Open the dashboard and register.
 
 ### Reachability matters
 
@@ -140,7 +148,7 @@ Both should report `0 failed`. They are worth running after any change to
 
 | Service | Port | Exposure |
 |---|---|---|
-| Dashboard | 3020 | `0.0.0.0` |
+| Dashboard | 3020 | `127.0.0.1` with `pnpm start` (`ZENSTIER_WEB_HOST`); all interfaces with `pnpm dev` |
 | Mosquitto MQTTS | 8883 | `127.0.0.1` and `BROKER_BIND_IP` — agents connect here |
 | PostgreSQL | 5480 | loopback only |
 | Redis | 6385 | loopback only |
@@ -1020,11 +1028,12 @@ and an IP allowlist built on that would be worthless.
 | `1` | One reverse proxy that appends the client address to `X-Forwarded-For`. The right-most entry is the client. Use `2` for a CDN in front of nginx, and so on. |
 | `127.0.0.1, 10.0.0.0/8, …` | Every proxy hop by address. Entries inside these ranges are skipped from the right; the first one outside is the client. Prefer this when an inner proxy could be reached around the outer one. |
 
-Then make sure the proxy is the **only** way in. Next listens on
-`0.0.0.0:3020` (`pnpm start`), so firewall that port to the proxy host (for
-example `ufw deny 3020` with nginx on the same machine), or change `-H` to
-`127.0.0.1` in `package.json`. A client that reaches port 3020 directly can
-still forge the header.
+Then make sure the proxy is the **only** way in. `pnpm start` listens on
+`127.0.0.1:3020` by default, which is right for a proxy on the same machine.
+If you set `ZENSTIER_WEB_HOST` to another address for a proxy elsewhere,
+firewall port 3020 to that proxy: a client that reaches Next directly writes
+`X-Forwarded-For` itself, and with `TRUSTED_PROXIES=1` its value would be
+believed.
 
 Proxy settings that work with `TRUSTED_PROXIES=1`:
 
@@ -1169,6 +1178,12 @@ If the release changes `infra/mosquitto/` (the broker image or
 
 `dynsec:seed` is safe to re-run. It adds any ACL the running broker lacks and
 leaves the rest alone.
+
+**Upgrading: `pnpm start` now needs `AUTH_URL` and binds to loopback.** Add
+`AUTH_URL=<the URL users open>` to `.env`, and either keep the dashboard
+behind a reverse proxy on the same host or set `ZENSTIER_WEB_HOST` to the
+address it used to be reached on (it was `0.0.0.0`). Until `AUTH_URL` is set
+the dashboard stops at startup with a message saying so.
 
 **Upgrading from a release that stored TOTP secrets in clear.** Secrets are
 now sealed with a key derived from `AUTH_SECRET`. Old rows keep working and

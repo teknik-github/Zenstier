@@ -497,11 +497,13 @@ agent builds inside a container.
 
 ```bash
 ./scripts/bootstrap.sh    # secrets, certs, containers, migrations, broker roles
-pnpm start:all            # dashboard on :3020 + MQTT worker
+pnpm start:all            # dashboard on 127.0.0.1:3020 + MQTT worker
 ```
 
-The script is idempotent and generates `.env` with fresh random secrets. Then
-register at `http://<host>:3020/register`.
+The script is idempotent and generates `.env` with fresh random secrets. Set
+`AUTH_URL` in `.env` to the URL people open before `pnpm start` (it refuses to
+run without it), and put a reverse proxy in front or set `ZENSTIER_WEB_HOST`
+to listen beyond loopback. Then register at `<AUTH_URL>/register`.
 
 **[INSTALL.md](INSTALL.md)** covers agent installation, production hardening
 and troubleshooting in full.
@@ -577,7 +579,7 @@ The wire format is defined twice — `src/lib/protocol.ts` and
 
 | Service | Port |
 |---|---|
-| Dashboard | 3020 |
+| Dashboard | 3020 (`127.0.0.1` with `pnpm start`; `ZENSTIER_WEB_HOST`) |
 | PostgreSQL | 5480 (loopback) |
 | Redis | 6385 (loopback) |
 | Mosquitto MQTTS | 8883 (loopback + `BROKER_BIND_IP`) |

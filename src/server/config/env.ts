@@ -17,7 +17,18 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
 
   AUTH_SECRET: z.string().min(16, "AUTH_SECRET must be at least 16 chars"),
+  /**
+   * The dashboard's public URL. With AUTH_TRUST_HOST on, Auth.js otherwise
+   * builds its URLs from the request's Host header, which a client or a
+   * misconfigured proxy controls; production therefore requires it (see the
+   * check below). Development may leave it unset so localhost and a LAN
+   * address both work.
+   */
   AUTH_URL: z.string().url().optional(),
+  AUTH_TRUST_HOST: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true"),
 
   MQTT_URL: z.string().min(1).default("mqtt://localhost:1883"),
   MQTT_BACKEND_USERNAME: z.string().min(1),
@@ -284,10 +295,26 @@ const envSchema = z.object({
     .optional(),
 });
 
+/** Cross-field rules, kept apart so `Env` stays the plain object type. */
+const checkedEnvSchema = envSchema.superRefine((v, ctx) => {
+  // `next build` evaluates modules with NODE_ENV=production but serves
+  // nothing; the deployment's .env may not exist on the build host.
+  const building = process.env.NEXT_PHASE === "phase-production-build";
+  if (v.NODE_ENV === "production" && v.AUTH_TRUST_HOST && !v.AUTH_URL && !building) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["AUTH_URL"],
+      message:
+        "AUTH_URL is required in production while AUTH_TRUST_HOST is on: set it to the URL users open " +
+        "(e.g. https://zenstier.example.com), or Auth.js builds its URLs from the client's Host header",
+    });
+  }
+});
+
 export type Env = z.infer<typeof envSchema>;
 
 function loadEnv(): Env {
-  const parsed = envSchema.safeParse(process.env);
+  const parsed = checkedEnvSchema.safeParse(process.env);
   if (!parsed.success) {
     const issues = parsed.error.issues
       .map((i) => `  - ${i.path.join(".") || "(root)"}: ${i.message}`)

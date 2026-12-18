@@ -79,7 +79,9 @@ const config: NextAuthConfig = {
   adapter,
   // The Credentials provider is incompatible with database sessions.
   session: { strategy: "jwt", maxAge: 60 * 60 * 24 * 7 },
-  trustHost: true,
+  // AUTH_URL, required in production (env.ts), fixes the origin; trusting
+  // the Host header only fills in for it in development.
+  trustHost: env.AUTH_TRUST_HOST,
   pages: {
     signIn: "/login",
     // Refusals and provider errors land back on the sign-in form with
