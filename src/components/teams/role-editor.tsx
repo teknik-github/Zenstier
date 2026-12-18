@@ -15,7 +15,8 @@ import {
   updateRolePermissionsAction,
   type ActionState,
 } from "@/app/_actions/teams";
-import { ShieldAlertIcon } from "lucide-react";
+import { ShieldAlertIcon, TriangleAlertIcon } from "lucide-react";
+import { allowlistEscapeWarnings, parsePatternList } from "@/server/modules/approvals/policy";
 
 export interface RoleRow {
   id: string;
@@ -198,6 +199,9 @@ function AllowlistEditor({
       }
     });
 
+  // Recomputed as the text changes; the save returns the same list.
+  const warnings = allowlistEscapeWarnings(parsePatternList(text));
+
   // Read-only roles with no allowlist have nothing worth showing.
   if (!editable && role.commandAllowlist.length === 0) return null;
 
@@ -235,6 +239,29 @@ function AllowlistEditor({
         placeholder={"uptime\nsystemctl status *\njournalctl -u * -n *"}
         className="w-full rounded-lg border border-input bg-transparent px-2.5 py-1.5 font-mono text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 read-only:opacity-70 dark:bg-input/30"
       />
+      {warnings.length > 0 && (
+        <div className="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
+          <p className="flex items-center gap-1.5 font-medium">
+            <TriangleAlertIcon className="size-4 text-amber-600" />
+            {warnings.length === 1 ? "This entry lets" : "These entries let"} the
+            role escape the allowlist
+          </p>
+          <ul className="space-y-1">
+            {warnings.map((w) => (
+              <li key={w.pattern}>
+                <code className="font-mono">{w.pattern}</code>
+                <span className="text-muted-foreground">: {w.reason}.</span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-muted-foreground">
+            The allowlist matches command text only, and commands run as root.
+            List exact commands (<code>find /var/log -name syslog</code>), not
+            wildcards after a tool that can run other programs. You can still
+            save it.
+          </p>
+        </div>
+      )}
       <p className="text-xs text-muted-foreground">
         One pattern per line. When the list is not empty, members with this
         role can only run commands that match a pattern in full, from the

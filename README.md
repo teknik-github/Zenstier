@@ -490,7 +490,12 @@ CSS is a far weaker vector than inline JS, which is nonce-gated.
 
 - Agents run as root and are deliberately **not** systemd-sandboxed; see the
   note in `agent/packaging/zenstier.service`.
-- There is no per-command approval workflow or command allowlist yet.
+- **Role command allowlists match text, not behaviour.** A pattern like
+  `find *`, `tar *`, `apt-get *`, `vim *`, `awk *`, `env *` or `python*` lets a
+  restricted role run anything as root (see GTFOBins). The role editor warns
+  about such entries and the audit row lists them, but saving is allowed. List
+  exact commands, and use the approval policy where a second pair of eyes is
+  the real control.
 
 - `mysql2` / `deepmerge-ts` are pinned forward in `pnpm-workspace.yaml`; they
   arrive via the Prisma CLI and are not on any runtime path here.

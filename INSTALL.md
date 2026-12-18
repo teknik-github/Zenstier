@@ -1254,6 +1254,15 @@ The default setup is a **development** one. Before exposing it:
   product.
 - **Leave `ALLOW_PUBLIC_REGISTRATION=false`.** Create the first account with
   `pnpm user:create`; everyone after that arrives by invite.
+- **Treat role command allowlists as a convenience, not a sandbox.** They
+  match command text. Any wildcard argument to a tool that can start another
+  program or write a file (`find *`, `tar *`, `apt-get *`, `vim *`, `less *`,
+  `awk *`, `env *`, `cp *`, `curl *`, an interpreter, or a wildcard in the
+  command name such as `bash*`) gives that role a root shell; see GTFOBins.
+  **Team → Roles** warns about such entries as you type and lists the ones
+  you saved anyway in the audit row. Prefer exact commands
+  (`systemctl status nginx`, `find /var/log -name syslog`), and hold anything
+  broader for approval.
 - **Turn on 2FA** for every account that can run commands. After the broker
   ACLs and RBAC, a password is the weakest remaining link.
 - **File transfers** are staged in `FILE_STORAGE_DIR` (default

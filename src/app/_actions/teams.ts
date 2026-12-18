@@ -22,7 +22,11 @@ import {
   leaveTeam,
 } from "@/server/modules/teams/team.service";
 import { PERMISSIONS } from "@/server/modules/teams/permissions";
-import { parsePatternList } from "@/server/modules/approvals/policy";
+import {
+  allowlistEscapeWarnings,
+  parsePatternList,
+  type AllowlistWarning,
+} from "@/server/modules/approvals/policy";
 import { isStepUpRequired, requireStepUp } from "@/server/modules/auth/step-up";
 
 export interface ActionState {
@@ -33,6 +37,8 @@ export interface ActionState {
   inviteEmail?: string;
   /** A fresh authenticator code is needed first. */
   stepUp?: boolean;
+  /** Saved allowlist entries a restricted role can escape through (warned, not refused). */
+  warnings?: AllowlistWarning[];
 }
 
 function fail(err: unknown): ActionState {
@@ -186,11 +192,10 @@ export async function updateRoleAllowlistAction(
   }
   try {
     await requireStepUp(ctx.user.id);
-    await updateRole(ctx.user.id, ctx.role.rank, ctx.team.id, roleId, {
-      commandAllowlist: parsePatternList(raw),
-    });
+    const commandAllowlist = parsePatternList(raw);
+    await updateRole(ctx.user.id, ctx.role.rank, ctx.team.id, roleId, { commandAllowlist });
     revalidatePath("/dashboard/team/roles");
-    return { ok: true };
+    return { ok: true, warnings: allowlistEscapeWarnings(commandAllowlist) };
   } catch (err) {
     return fail(err);
   }

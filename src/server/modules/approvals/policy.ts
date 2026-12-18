@@ -145,6 +145,84 @@ export function validatePatternList(patterns: string[]): string | null {
   return null;
 }
 
+// ── Allowlist escape warnings ──────────────────────────────────────────────
+
+/**
+ * Commands that, given free arguments, run other programs or write any file
+ * as root (the GTFOBins catalogue): `find * -exec sh`, `tar * --to-command`,
+ * `awk 'BEGIN{system(...)}'`, `vim -c ':!sh'`, `env sh`, `cp x /etc/sudoers`,
+ * `apt-get * -o APT::Update::Pre-Invoke::=sh`. The allowlist matches text,
+ * so a wildcard after one of these lets a restricted role do anything.
+ * Commands that only escape through an interactive pager (systemctl,
+ * journalctl) are left out: the agent runs commands without a terminal.
+ */
+export const SHELL_ESCAPE_COMMANDS: ReadonlySet<string> = new Set([
+  // Shells and command runners
+  "sh", "bash", "dash", "zsh", "ksh", "mksh", "fish", "csh", "tcsh", "busybox",
+  "env", "xargs", "nohup", "nice", "ionice", "timeout", "time", "stdbuf", "setsid",
+  "taskset", "flock", "watch", "script", "chroot", "unshare", "nsenter", "sudo", "su",
+  "doas", "runuser", "systemd-run", "strace", "ltrace", "gdb", "expect", "tmux", "screen",
+  // Interpreters
+  "python", "perl", "ruby", "php", "node", "nodejs", "lua", "tclsh", "wish", "awk", "gawk",
+  "mawk", "nawk", "sed", "jq", "bc", "dc",
+  // Editors and pagers that run commands from their arguments
+  "vi", "vim", "nvim", "view", "rvim", "ex", "ed", "emacs", "nano", "pico", "less", "more",
+  "man",
+  // File tools that execute or write anywhere
+  "find", "tar", "zip", "unzip", "cpio", "rsync", "scp", "sftp", "ssh", "cp", "mv", "tee",
+  "dd", "install", "ln", "chmod", "chown", "truncate", "curl", "wget", "openssl", "socat",
+  "nc", "ncat", "netcat", "git", "make", "crontab", "at",
+  // Package managers (hooks, scripts, local packages)
+  "apt", "apt-get", "aptitude", "dpkg", "yum", "dnf", "rpm", "zypper", "apk", "pacman", "snap",
+  "pip", "npm", "npx", "gem", "cargo", "go",
+  // Containers and orchestration
+  "docker", "podman", "ctr", "nerdctl", "kubectl", "lxc",
+]);
+
+export interface AllowlistWarning {
+  pattern: string;
+  reason: string;
+}
+
+/** The pattern's command word, lower-cased, path and version suffix removed. */
+function commandWord(pattern: string): string {
+  const first = pattern.trim().split(/\s+/)[0] ?? "";
+  const base = first.slice(first.lastIndexOf("/") + 1).toLowerCase();
+  // python3, python3.11, pip3, php8.2 → python, pip, php
+  return base.replace(/[\d.]+$/, "");
+}
+
+function hasWildcard(text: string): boolean {
+  return tokenize(text).some((t) => t.kind !== "char");
+}
+
+/**
+ * Allowlist entries that let a restricted role escape the list: a wildcard
+ * in the command name itself (`bash*`, `py*`, `*`), or a wildcard argument
+ * to a command in SHELL_ESCAPE_COMMANDS. A warning, not a refusal: an
+ * operator may accept it knowingly (e.g. on hosts without the tool), and a
+ * list free of warnings is still only text matching.
+ */
+export function allowlistEscapeWarnings(patterns: string[]): AllowlistWarning[] {
+  const out: AllowlistWarning[] = [];
+  for (const raw of patterns) {
+    const pattern = raw.trim();
+    const first = pattern.split(/\s+/)[0] ?? "";
+    if (hasWildcard(first)) {
+      out.push({ pattern, reason: "the command name itself is a wildcard, so it matches other programs (a shell, an interpreter)" });
+      continue;
+    }
+    const word = commandWord(pattern);
+    if (SHELL_ESCAPE_COMMANDS.has(word) && hasWildcard(pattern.slice(first.length))) {
+      out.push({
+        pattern,
+        reason: `${word} with free arguments can start a shell, run code or write any file as root`,
+      });
+    }
+  }
+  return out;
+}
+
 // ── Approval policy ─────────────────────────────────────────────────────────
 
 export type ApprovalModeValue = "OFF" | "CONDITIONAL" | "ALL";
