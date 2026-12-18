@@ -100,7 +100,10 @@ export function TelegramLinkSettings({
               send it to{" "}
               <span className="font-mono">@{botUsername}</span> in a private chat.
               The code works once, for 10 minutes. &ldquo;Sign out
-              everywhere&rdquo; also unlinks Telegram.
+              everywhere&rdquo; also unlinks Telegram. Running a command or
+              approving a request from Telegram needs two-factor
+              authentication: the bot asks for a code from your authenticator
+              app each time.
             </p>
             {code ? (
               <div className="space-y-2 rounded-md border px-3 py-3">

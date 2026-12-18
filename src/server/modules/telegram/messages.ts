@@ -115,7 +115,9 @@ export async function sendProposalCard(gw: ActiveGateway, link: LinkedMember, pr
   if (!canExecute) lines.push("<i>Your role cannot run commands.</i>");
 
   const runnable = shown && devices.length > 0 && canExecute;
-  if (runnable) lines.push("<i>Run sends it as you, through the team's approval policy.</i>");
+  if (runnable) {
+    lines.push("<i>Run sends it as you, through the team's approval policy, after you confirm with a code from your authenticator app.</i>");
+  }
   const buttons = await mintButtons(
     {
       teamId: gw.teamId,
@@ -184,6 +186,7 @@ export async function sendApprovalCard(gw: ActiveGateway, link: LinkedMember, re
   if (request.reasons.length) lines.push(`Held because: ${escapeHtml(request.reasons.join("; "))}`);
   if (request.reason) lines.push(`Requester's reason: ${escapeHtml(request.reason)}`);
   lines.push(`Expires in ${minutes} min.`);
+  if (shown) lines.push("<i>Approve asks for a code from your authenticator app.</i>");
 
   const buttons = await mintButtons(
     {
