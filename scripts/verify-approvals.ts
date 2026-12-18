@@ -30,7 +30,7 @@ import {
 import { consumeTerminalGrant } from "../src/server/modules/approvals/approval.gate";
 import type { ApprovalPolicy } from "../src/server/modules/approvals/policy";
 import { openTerminal } from "../src/server/modules/terminal/terminal.service";
-import { startPull, startPush } from "../src/server/modules/transfers/transfer.service";
+import { openDownload, startPull, startPush } from "../src/server/modules/transfers/transfer.service";
 import { storagePath } from "../src/server/modules/transfers/storage";
 import {
   availableUpdate,
@@ -493,6 +493,9 @@ async function main() {
   await mustRejectWith("a restricted role cannot pull a file", "allowlist", () =>
     startPull(operatorActor, { deviceId: dev1, remotePath: "/etc/shadow" }),
   );
+  await mustRejectWith("a restricted role cannot download a file someone else pulled", "allowlist", () =>
+    openDownload(operatorActor, "00000000-0000-4000-8000-000000000000"),
+  );
   try {
     await requestAgentUpdate(operatorActor, dev1);
     ok("a restricted role may request an agent update (nothing to send here)");
@@ -505,6 +508,9 @@ async function main() {
     );
   }
   await updateRole(owner.id, 100, team.id, roleBy("Operator").id, { commandAllowlist: [] });
+  await mustRejectWith("without the allowlist the download gets past the role check", "not found", () =>
+    openDownload(operatorActor, "00000000-0000-4000-8000-000000000000"),
+  );
 
   console.log("\nTerminal under CONDITIONAL (terminals held):");
   await updateApprovalPolicy(
