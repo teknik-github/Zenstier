@@ -63,6 +63,32 @@ type ExecConfig struct {
 	QueueDepth     int      `yaml:"queue_depth"`
 	MaxOutputBytes int      `yaml:"max_output_bytes"`
 	WorkDir        string   `yaml:"work_dir"`
+	// AllowedShells lists the absolute paths a command may name as its
+	// shell. Empty: the usual POSIX shells (sh, bash, dash, ash, zsh, ksh,
+	// mksh, yash) where /etc/shells lists them. Shell is always allowed.
+	AllowedShells []string `yaml:"allowed_shells,omitempty"`
+	// AllowedEnv adds variable names a command may set, beside the built-in
+	// allow list (see internal/executor/policy.go). An entry is a name or a
+	// prefix ending in "*". The hard deny list (loader, shell start-up,
+	// interpreter and resolver variables) wins over it.
+	AllowedEnv []string `yaml:"allowed_env,omitempty"`
+}
+
+// PtyConfig bounds interactive terminals whatever pty_open asks for.
+type PtyConfig struct {
+	MaxSessions int `yaml:"max_sessions"`
+	// MaxIdle and MaxDuration cap the session's idle and total time; the
+	// server's values apply when shorter.
+	MaxIdle     Duration `yaml:"max_idle"`
+	MaxDuration Duration `yaml:"max_duration"`
+}
+
+// TransferConfig bounds file_get and file_put whatever the command says.
+type TransferConfig struct {
+	// MaxBytes is the largest file moved in either direction. A command's own
+	// size or limit applies when smaller; zero or absent there means this.
+	MaxBytes    int64    `yaml:"max_bytes"`
+	MaxDuration Duration `yaml:"max_duration"`
 }
 
 type AgentConfig struct {
@@ -80,14 +106,16 @@ type SpoolConfig struct {
 }
 
 type Config struct {
-	Version   int         `yaml:"version"`
-	DeviceID  string      `yaml:"device_id"`
-	ServerURL string      `yaml:"server_url"`
-	MQTT      MQTTConfig  `yaml:"mqtt"`
-	Exec      ExecConfig  `yaml:"exec"`
-	Agent     AgentConfig `yaml:"agent"`
-	Spool     SpoolConfig `yaml:"spool"`
-	Groups    []string    `yaml:"groups,omitempty"`
+	Version   int            `yaml:"version"`
+	DeviceID  string         `yaml:"device_id"`
+	ServerURL string         `yaml:"server_url"`
+	MQTT      MQTTConfig     `yaml:"mqtt"`
+	Exec      ExecConfig     `yaml:"exec"`
+	Agent     AgentConfig    `yaml:"agent"`
+	Spool     SpoolConfig    `yaml:"spool"`
+	Pty       PtyConfig      `yaml:"pty"`
+	Transfer  TransferConfig `yaml:"transfer"`
+	Groups    []string       `yaml:"groups,omitempty"`
 	// TLSPins restricts which keys the broker and the dashboard may present.
 	// Written by enrollment and update_pins; see internal/pins.
 	TLSPins TLSPins `yaml:"tls_pins,omitempty"`
@@ -115,23 +143,33 @@ type AllowConfig struct {
 	FileTransfer *bool `yaml:"file_transfer,omitempty"`
 	Update       *bool `yaml:"update,omitempty"`
 	Logs         *bool `yaml:"logs,omitempty"`
+	// RunAs, when set, lists the only accounts a command may run as
+	// (run_as). Unset: any existing account. An account with uid 0 under any
+	// name is then accepted only if that name is listed.
+	RunAs []string `yaml:"run_as,omitempty"`
 }
 
 // Allow is the effective allow list.
 type Allow struct {
 	Exec, Pty, FileTransfer, Update, Logs bool
+	// RunAs is nil when any account is allowed.
+	RunAs []string
 }
 
 func on(b *bool) bool { return b == nil || *b }
 
 // Effective resolves unset entries to allowed.
 func (a AllowConfig) Effective() Allow {
-	return Allow{Exec: on(a.Exec), Pty: on(a.Pty), FileTransfer: on(a.FileTransfer), Update: on(a.Update), Logs: on(a.Logs)}
+	var runAs []string
+	if len(a.RunAs) > 0 {
+		runAs = append([]string(nil), a.RunAs...)
+	}
+	return Allow{Exec: on(a.Exec), Pty: on(a.Pty), FileTransfer: on(a.FileTransfer), Update: on(a.Update), Logs: on(a.Logs), RunAs: runAs}
 }
 
 // IsDefault reports whether everything is allowed.
 func (a Allow) IsDefault() bool {
-	return a.Exec && a.Pty && a.FileTransfer && a.Update && a.Logs
+	return a.Exec && a.Pty && a.FileTransfer && a.Update && a.Logs && len(a.RunAs) == 0
 }
 
 // RestrictedAllow is the monitoring-only profile (`enroll --restricted`):
@@ -187,8 +225,22 @@ func Defaults() Config {
 			MaxBytes:   64 << 20,
 			MaxAge:     Duration{24 * time.Hour},
 		},
+		Pty: PtyConfig{
+			MaxSessions: 4,
+			MaxIdle:     Duration{2 * time.Hour},
+			MaxDuration: Duration{12 * time.Hour},
+		},
+		Transfer: TransferConfig{
+			MaxBytes:    1 << 30,
+			MaxDuration: Duration{time.Hour},
+		},
 	}
 }
+
+// Hard ceilings a config value cannot exceed.
+const (
+	MaxPtySessions = 32
+)
 
 // Load reads the config and refuses to continue if the file holding the broker
 // password is readable by anyone but its owner.
@@ -255,6 +307,29 @@ func Parse(raw []byte) (*Config, error) {
 	}
 	if cfg.Spool.MaxAge.D <= 0 {
 		cfg.Spool.MaxAge = d.Spool.MaxAge
+	}
+	if cfg.Pty.MaxSessions <= 0 {
+		cfg.Pty.MaxSessions = d.Pty.MaxSessions
+	}
+	if cfg.Pty.MaxSessions > MaxPtySessions {
+		cfg.Pty.MaxSessions = MaxPtySessions
+	}
+	if cfg.Pty.MaxIdle.D <= 0 {
+		cfg.Pty.MaxIdle = d.Pty.MaxIdle
+	}
+	if cfg.Pty.MaxDuration.D <= 0 {
+		cfg.Pty.MaxDuration = d.Pty.MaxDuration
+	}
+	if cfg.Transfer.MaxBytes <= 0 {
+		cfg.Transfer.MaxBytes = d.Transfer.MaxBytes
+	}
+	if cfg.Transfer.MaxDuration.D <= 0 {
+		cfg.Transfer.MaxDuration = d.Transfer.MaxDuration
+	}
+	for _, sh := range cfg.Exec.AllowedShells {
+		if !filepath.IsAbs(sh) {
+			return nil, fmt.Errorf("exec.allowed_shells: %q is not an absolute path", sh)
+		}
 	}
 
 	if cfg.DeviceID == "" {

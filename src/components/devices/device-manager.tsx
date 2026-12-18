@@ -88,7 +88,10 @@ function EnrollmentInstructions({
       ? serverPins.map((p) => ` --server-pin ${p}`).join("")
       : " --insecure-no-pin"
     : " --insecure-http";
-  const command = `sudo zenstier enroll --token ${token} --server ${serverUrl}${transportFlags}`;
+  // The token goes in on stdin, not argv, where every local user could read
+  // it (ps) and sudo would log it. The leading space keeps the line out of
+  // shell history where HISTCONTROL ignores space-prefixed commands.
+  const command = ` printf '%s\n' '${token}' | sudo zenstier enroll --token - --server ${serverUrl}${transportFlags}`;
   const transportWarning = !https
     ? "This dashboard is on plain http, so the enrollment answer (broker, CA and command-signing key) is not authenticated: anyone on the network path could take over the host. Serve the dashboard over https and set AGENT_TLS_SERVER_CERT_FILE before enrolling production hosts."
     : serverPins.length === 0
@@ -109,6 +112,11 @@ function EnrollmentInstructions({
       {transportWarning && (
         <p className="text-xs text-amber-700 dark:text-amber-400">{transportWarning}</p>
       )}
+      <p className="text-xs text-muted-foreground">
+        The token is passed on stdin so it never appears in <code>ps</code> or sudo&apos;s log.
+        To install with <code>install.sh</code>, save it to a root-only file and pass{" "}
+        <code>--token-file</code>.
+      </p>
       <p className="text-xs text-muted-foreground">
         Add <code>--restricted</code> for a monitoring-only host: the agent then refuses shell
         commands, terminals and file transfers whatever the dashboard asks.

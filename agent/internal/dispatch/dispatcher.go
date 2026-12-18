@@ -68,6 +68,7 @@ type Dispatcher struct {
 	// so the dependency has to be closed afterwards.
 	onUpdateGroups GroupUpdater
 	transfers      *transfer.Client
+	transferMax    time.Duration
 	serverURL      string
 	updateClient   *http.Client
 	onRestart      func()
@@ -98,7 +99,10 @@ func (d *Dispatcher) SetAuthentication(keys *cmdsig.Keyring, replay *cmdsig.Repl
 }
 
 // SetAllow sets the local allow list. The default (from New) allows all.
-func (d *Dispatcher) SetAllow(a config.Allow) { d.allow = a }
+func (d *Dispatcher) SetAllow(a config.Allow) {
+	d.allow = a
+	d.exec.SetRunAsAllow(a.RunAs)
+}
 
 // CommandKeyIDPrefix starts the id of every update_command_key the server
 // sends (src/lib/command-signing.ts COMMAND_KEY_ID_PREFIX).
@@ -136,7 +140,10 @@ func (d *Dispatcher) SetUpdater(serverURL string, client *http.Client, restart f
 }
 
 // SetTransferClient enables file_get / file_put against the enrolled server.
-func (d *Dispatcher) SetTransferClient(c *transfer.Client) { d.transfers = c }
+// maxDuration caps a transfer whatever its command's timeout says.
+func (d *Dispatcher) SetTransferClient(c *transfer.Client, maxDuration time.Duration) {
+	d.transfers, d.transferMax = c, maxDuration
+}
 
 // SetGroupUpdater wires the resubscribe hook used by update_groups commands.
 func (d *Dispatcher) SetGroupUpdater(fn GroupUpdater) { d.onUpdateGroups = fn }
@@ -268,6 +275,15 @@ func (d *Dispatcher) HandleMessage(_ mqtt.Client, msg mqtt.Message) {
 		d.reject(cmd.Type, cmd.ID, protocol.ErrNotAllowed,
 			fmt.Sprintf("%s is switched off on this host (allow list in the agent config)", cmd.Type))
 		return
+	}
+	// The shell, environment and account a command asks for pass the local
+	// policy before it is queued, so a refusal is immediate.
+	if cmd.Type == protocol.TypeExec {
+		if err := d.exec.Check(cmd); err != nil {
+			d.log.Warn("command refused by the local exec policy", "command_id", cmd.ID, "err", err)
+			d.reject(cmd.Type, cmd.ID, policyCode(err), err.Error())
+			return
+		}
 	}
 
 	// Each signed command runs at most once within its lifetime. A repeat is
@@ -585,7 +601,7 @@ func (d *Dispatcher) run(parent context.Context, j job) {
 		d.finish(j.cmd.Type, &protocol.Result{
 			V: protocol.Version, ID: j.cmd.ID, DeviceID: d.deviceID,
 			Kind: protocol.KindResult, Status: protocol.StatusRejected,
-			ErrorCode: protocol.ErrSpawnFailed, Error: err.Error(),
+			ErrorCode: policyCode(err), Error: err.Error(),
 			AgentVersion: buildinfo.Version,
 		})
 		return
@@ -616,6 +632,19 @@ func (d *Dispatcher) run(parent context.Context, j job) {
 		StartedAt: &startedAt, FinishedAt: &finishedAt, DurationMS: &duration,
 		AgentVersion: buildinfo.Version, ErrorCode: errCode,
 	})
+}
+
+// policyCode maps an executor error to its result code.
+func policyCode(err error) string {
+	var pe *executor.PolicyError
+	var re *executor.RunAsError
+	switch {
+	case errors.As(err, &pe):
+		return protocol.ErrNotAllowed
+	case errors.As(err, &re):
+		return protocol.ErrRunAsFailed
+	}
+	return protocol.ErrSpawnFailed
 }
 
 func (d *Dispatcher) cancel(targetID string) {
@@ -692,17 +721,18 @@ func (d *Dispatcher) publish(r *protocol.Result) {
 }
 
 // runTransfer moves one file. The command's timeout bounds the whole HTTP
-// exchange, defaulting to ten minutes.
+// exchange, defaulting to ten minutes and never above transfer.max_duration.
 func (d *Dispatcher) runTransfer(parent context.Context, cmd protocol.Command) {
 	d.publish(&protocol.Result{
 		V: protocol.Version, ID: cmd.ID, DeviceID: d.deviceID,
 		Kind: protocol.KindAccepted, Status: protocol.StatusRunning,
 	})
 
-	timeout := 10 * time.Minute
-	if cmd.TimeoutSec > 0 {
-		timeout = time.Duration(cmd.TimeoutSec) * time.Second
+	maxDuration := d.transferMax
+	if maxDuration <= 0 {
+		maxDuration = config.Defaults().Transfer.MaxDuration.D
 	}
+	timeout := executor.ClampSeconds(cmd.TimeoutSec, min(10*time.Minute, maxDuration), maxDuration)
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
