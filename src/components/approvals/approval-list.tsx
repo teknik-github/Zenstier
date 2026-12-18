@@ -21,7 +21,8 @@ export type ApprovalKindView =
   | "FILE_PUSH"
   | "FILE_PULL"
   | "AGENT_UPDATE"
-  | "POLICY_CHANGE";
+  | "POLICY_CHANGE"
+  | "SCHEDULE";
 
 export interface ApprovalRow {
   id: string;
@@ -72,6 +73,7 @@ const APPROVE_LABEL: Record<ApprovalKindView, string> = {
   FILE_PULL: "Approve and fetch",
   AGENT_UPDATE: "Approve and update",
   POLICY_CHANGE: "Approve policy change",
+  SCHEDULE: "Approve schedule",
 };
 
 function GrantLink({ row }: { row: ApprovalRow }) {

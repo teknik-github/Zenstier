@@ -140,6 +140,7 @@ const KIND_LABELS: Record<ApprovalKind, string> = {
   FILE_PULL: "File pull",
   AGENT_UPDATE: "Agent update",
   POLICY_CHANGE: "Approval policy change",
+  SCHEDULE: "Schedule",
 };
 
 /** Whether this member may decide this kind of request (the service re-checks). */

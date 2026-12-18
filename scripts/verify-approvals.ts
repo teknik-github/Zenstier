@@ -36,7 +36,11 @@ import {
   availableUpdate,
   requestAgentUpdate,
 } from "../src/server/modules/devices/agent-update.service";
-import { createSchedule } from "../src/server/modules/schedules/schedule.service";
+import {
+  createSchedule,
+  runDueSchedules,
+  setScheduleStatus,
+} from "../src/server/modules/schedules/schedule.service";
 
 /** A full policy: CONDITIONAL also holds terminals and pushes unless told otherwise. */
 function P(p: Partial<ApprovalPolicy> & Pick<ApprovalPolicy, "mode">): ApprovalPolicy {
@@ -276,12 +280,160 @@ async function main() {
   await expireApprovalRequests();
   ok("expiry sweep runs");
 
-  console.log("\nSchedules:");
-  await mustReject("a non-approver cannot schedule a held command", () =>
-    assertSchedulable(operator.id, team.id, false, "rm -rf /c", { deviceIds: deviceIds.slice(0, 1) }),
-  );
-  await assertSchedulable(operator.id, team.id, false, "uptime", { deviceIds: deviceIds.slice(0, 1) });
-  ok("a non-approver can schedule a command that would not be held");
+  console.log("\nSchedules go through four-eyes approval:");
+  {
+    const FAR = "0 0 1 1 *"; // never due on its own; runs are forced below
+    const admin2 = await mkUser("sched-approver");
+    await prisma.teamMember.create({ data: { teamId: team.id, userId: admin2.id, roleId: roleBy("Admin").id } });
+    const one = { cron: FAR, deviceIds: deviceIds.slice(0, 1) };
+    const row = (id: string) => prisma.schedule.findUniqueOrThrow({ where: { id } });
+    const requestOf = (id: string) => prisma.commandApprovalRequest.findUniqueOrThrow({ where: { id } });
+    const runNow = async (id: string) => {
+      await prisma.schedule.update({ where: { id }, data: { nextRunAt: new Date(Date.now() - 1000) } });
+      await runDueSchedules();
+      return row(id);
+    };
+
+    await mustRejectWith("a schedule the role allowlist forbids is refused up front", "not allowed", async () => {
+      await prisma.role.update({ where: { id: roleBy("Operator").id }, data: { commandAllowlist: ["uptime"] } });
+      try {
+        await assertSchedulable(operator.id, team.id, "rm -rf /c", {});
+      } finally {
+        await prisma.role.update({ where: { id: roleBy("Operator").id }, data: { commandAllowlist: [] } });
+      }
+    });
+
+    const harmless = await createSchedule(operator.id, team.id, { ...one, name: "harmless", command: "uptime" });
+    expect("a schedule the policy would not hold starts at once", harmless.status === "ACTIVE" && !harmless.approval);
+
+    // The hole: an approver scheduling a held command used to skip the gate.
+    const byApprover = await createSchedule(owner.id, team.id, { ...one, name: "risky by approver", command: "rm -rf /c" });
+    expect(
+      "an approver's own held command is NOT exempt: it waits for approval, paused",
+      !!byApprover.approval && byApprover.status === "PAUSED" && byApprover.pendingApprovalId === byApprover.approval.requestId,
+    );
+    expect("the request is a SCHEDULE request", (await requestOf(byApprover.approval!.requestId)).kind === "SCHEDULE");
+    await mustRejectWith("the creator cannot approve their own schedule", "your own", () =>
+      approveRequest(owner.id, team.id, byApprover.approval!.requestId),
+    );
+    await mustRejectWith("a member without command:approve cannot approve it", "cannot decide", () =>
+      approveRequest(operator.id, team.id, byApprover.approval!.requestId),
+    );
+    await approveRequest(admin2.id, team.id, byApprover.approval!.requestId);
+    const approvedRow = await row(byApprover.id);
+    expect(
+      "another approver's decision activates it, recording who approved and for how many devices",
+      approvedRow.status === "ACTIVE" && approvedRow.approvedById === admin2.id && approvedRow.approvedTargetCount === 1 && !!approvedRow.nextRunAt,
+    );
+
+    // Someone else resumes a schedule: it still runs as its creator, so the
+    // creator may not approve the resume either.
+    await setScheduleStatus(owner.id, team.id, byApprover.id, "PAUSED");
+    const resumed = await setScheduleStatus(operator.id, team.id, byApprover.id, "ACTIVE");
+    expect("resuming a held schedule asks for approval again", !!resumed.approval && (await row(byApprover.id)).status === "PAUSED");
+    await mustRejectWith("the creator cannot approve someone else's resume of their schedule", "your own schedule", () =>
+      approveRequest(owner.id, team.id, resumed.approval!.requestId),
+    );
+    await rejectRequest(admin2.id, team.id, resumed.approval!.requestId, "not now");
+    const rejectedRow = await row(byApprover.id);
+    expect(
+      "a rejected request leaves it paused, with the reason, and no longer waiting",
+      rejectedRow.status === "PAUSED" && rejectedRow.pendingApprovalId === null && /rejected/.test(rejectedRow.pausedReason ?? ""),
+    );
+
+    // Pausing while it waits abandons the wait: approving later does nothing.
+    const again = await setScheduleStatus(operator.id, team.id, byApprover.id, "ACTIVE");
+    await setScheduleStatus(operator.id, team.id, byApprover.id, "PAUSED");
+    expect(
+      "pausing it withdraws the request from the approvers' queue",
+      (await requestOf(again.approval!.requestId)).status === "CANCELLED",
+    );
+    await mustReject("so it can no longer be approved", () =>
+      approveRequest(admin2.id, team.id, again.approval!.requestId),
+    );
+    expect("and the schedule stays paused", (await row(byApprover.id)).status === "PAUSED");
+
+    // Device threshold (2): a group schedule recomputes its count every run.
+    const group = await prisma.deviceGroup.create({ data: { teamId: team.id, userId: owner.id, name: `sched-group-${suffix}` } });
+    await prisma.device.updateMany({ where: { deviceId: { in: deviceIds.slice(0, 2) } }, data: { groupId: group.id } });
+    const grp = await createSchedule(operator.id, team.id, { name: "group risky", command: "rm -rf /g", cron: FAR, groupId: group.id });
+    await approveRequest(admin2.id, team.id, grp.approval!.requestId);
+    expect("a group schedule is approved for the 2 devices it has", (await row(grp.id)).approvedTargetCount === 2);
+    const groupHarmless = await createSchedule(operator.id, team.id, { name: "group uptime", command: "uptime", cron: FAR, groupId: group.id });
+    expect("uptime on 2 devices (threshold 2) is not held", groupHarmless.status === "ACTIVE");
+    await prisma.device.updateMany({ where: { deviceId: deviceIds[2]! }, data: { groupId: group.id } });
+    const grown = await runNow(grp.id);
+    expect(
+      `when the group grows past what was approved the run pauses instead (${grown.pausedReason})`,
+      grown.status === "PAUSED" && /more than the 2/.test(grown.pausedReason ?? "") && grown.runCount === 0,
+    );
+    const nowHeld = await runNow(groupHarmless.id);
+    expect(
+      "a schedule that grew past the device threshold without any approval pauses too",
+      nowHeld.status === "PAUSED" && /need approval/.test(nowHeld.pausedReason ?? ""),
+    );
+    expect(
+      "each pause is audited as SCHEDULE_PAUSED",
+      (await prisma.auditLog.count({ where: { teamId: team.id, action: "SCHEDULE_PAUSED", targetId: { in: [grp.id, groupHarmless.id] } } })) === 2,
+    );
+    const reask = await setScheduleStatus(operator.id, team.id, grp.id, "ACTIVE");
+    const extra = await prisma.device.create({
+      data: { userId: owner.id, teamId: team.id, deviceId: `approvals-${suffix}-x`, name: "approvals-dev-x", status: "OFFLINE", groupId: group.id },
+    });
+    await mustRejectWith("a device joining between request and approval fails the approval", "joined its targets", () =>
+      approveRequest(admin2.id, team.id, reask.approval!.requestId),
+    );
+    await prisma.device.delete({ where: { id: extra.id } });
+    await prisma.device.updateMany({ where: { deviceId: { in: deviceIds } }, data: { groupId: null } });
+
+    // The creator is re-checked at every run.
+    const runner = await mkUser("sched-runner");
+    const runnerRole = await prisma.role.create({
+      data: { teamId: team.id, name: `Runner ${suffix}`, rank: 40, permissions: ["device:read", "command:execute"] },
+    });
+    await prisma.teamMember.create({ data: { teamId: team.id, userId: runner.id, roleId: runnerRole.id } });
+    const mine = await createSchedule(runner.id, team.id, { ...one, name: "runner uptime", command: "uptime" });
+    expect("the runner's harmless schedule is active", mine.status === "ACTIVE");
+    const firstRun = await runNow(mine.id);
+    expect("while the creator qualifies the run happens (fails: devices offline)", firstRun.status === "ACTIVE" && /failed/.test(firstRun.lastStatus ?? ""));
+    await prisma.role.update({ where: { id: runnerRole.id }, data: { commandAllowlist: ["df -h"] } });
+    const blocked = await runNow(mine.id);
+    expect(
+      `a role allowlist that no longer permits the command pauses it (${blocked.pausedReason})`,
+      blocked.status === "PAUSED" && /allowlist/.test(blocked.pausedReason ?? ""),
+    );
+    await prisma.role.update({ where: { id: runnerRole.id }, data: { commandAllowlist: [] } });
+    await setScheduleStatus(runner.id, team.id, mine.id, "ACTIVE");
+    await prisma.teamMember.updateMany({ where: { teamId: team.id, userId: runner.id }, data: { roleId: roleBy("Viewer").id } });
+    const demoted = await runNow(mine.id);
+    expect(
+      `a demoted creator's schedule pauses instead of running as them (${demoted.pausedReason})`,
+      demoted.status === "PAUSED" && /can no longer run commands/.test(demoted.pausedReason ?? ""),
+    );
+    await mustRejectWith("and cannot be resumed while the creator lacks the permission", "cannot run", () =>
+      setScheduleStatus(owner.id, team.id, mine.id, "ACTIVE"),
+    );
+    await prisma.teamMember.updateMany({ where: { teamId: team.id, userId: runner.id }, data: { roleId: runnerRole.id } });
+    await setScheduleStatus(runner.id, team.id, mine.id, "ACTIVE");
+    await prisma.teamMember.deleteMany({ where: { teamId: team.id, userId: runner.id } });
+    const left = await runNow(mine.id);
+    expect(
+      "a creator who left the team: paused",
+      left.status === "PAUSED" && /no longer a member/.test(left.pausedReason ?? ""),
+    );
+
+    // Patch schedules build their command at run time, so any policy holds them.
+    const patch = await createSchedule(operator.id, team.id, { ...one, name: "patch", command: "Security updates", patchScope: "security" });
+    expect("a patch schedule under any policy waits for approval", !!patch.approval && patch.status === "PAUSED");
+    await cancelRequest(operator.id, team.id, patch.approval!.requestId);
+    expect("cancelling it leaves it paused and not waiting", (await row(patch.id)).pendingApprovalId === null);
+
+    await prisma.schedule.deleteMany({ where: { teamId: team.id } });
+    await prisma.deviceGroup.delete({ where: { id: group.id } });
+    await prisma.teamMember.deleteMany({ where: { teamId: team.id, userId: admin2.id } });
+    await prisma.role.delete({ where: { id: runnerRole.id } });
+    await prisma.user.deleteMany({ where: { id: { in: [admin2.id, runner.id] } } });
+  }
 
   console.log("\nPolicy ALL:");
   await updateApprovalPolicy(owner.id, team.id, P({ mode: "ALL" }));
@@ -646,8 +798,8 @@ async function main() {
     P({ mode: "CONDITIONAL", patterns: ["rm -rf *"] }),
   );
   expect(
-    "turning the policy on pauses 2 schedules",
-    on.status === "applied" && on.pausedSchedules === 2,
+    "turning the policy on pauses the 3 unapproved schedules it would hold",
+    on.status === "applied" && on.pausedSchedules === 3,
     JSON.stringify(on),
   );
   const statusOf = async (id: string) =>
@@ -655,24 +807,25 @@ async function main() {
   expect("a non-approver's held command is paused", (await statusOf(risky1.id)) === "PAUSED");
   expect("a non-approver's patch schedule is paused", (await statusOf(patchSched.id)) === "PAUSED");
   expect("a command the policy would not hold keeps running", (await statusOf(harmless.id)) === "ACTIVE");
-  expect("an approver's schedule keeps running", (await statusOf(ownerRisky.id)) === "ACTIVE");
+  expect("an approver's own unapproved schedule is paused too", (await statusOf(ownerRisky.id)) === "PAUSED");
   expect(
     "each pause is audited",
     (await prisma.auditLog.count({
       where: { teamId: team.id, action: "SCHEDULE_PAUSED_BY_POLICY" },
-    })) === 2,
+    })) === 3,
   );
-  await mustReject("resuming it as a non-approver is refused", () =>
-    assertSchedulable(operator.id, team.id, false, "rm -rf /tmp/sched", { deviceIds: [dev1] }),
+  const resumeRisky = await setScheduleStatus(operator.id, team.id, risky1.id, "ACTIVE");
+  expect("resuming it becomes an approval request", !!resumeRisky.approval && (await statusOf(risky1.id)) === "PAUSED");
+  const resumeOwn = await setScheduleStatus(owner.id, team.id, ownerRisky.id, "ACTIVE");
+  expect("even for an approver resuming their own", !!resumeOwn.approval && (await statusOf(ownerRisky.id)) === "PAUSED");
+  await prisma.teamMember.create({ data: { teamId: team.id, userId: approverUser.id, roleId: approverRole.id } });
+  await approveRequest(approverUser.id, team.id, resumeOwn.approval!.requestId);
+  expect("which another approver can approve", (await statusOf(ownerRisky.id)) === "ACTIVE");
+  const tighter = await updateApprovalPolicy(owner.id, team.id, P({ mode: "CONDITIONAL", patterns: ["rm -rf *", "reboot"] }));
+  expect(
+    "a later tightening leaves an approved schedule running",
+    tighter.status === "applied" && (await statusOf(ownerRisky.id)) === "ACTIVE",
   );
-  await mustReject("resuming a patch schedule as a non-approver is refused", () =>
-    assertSchedulable(operator.id, team.id, false, "Security updates", {
-      deviceIds: [dev1],
-      patchScope: "security",
-    }),
-  );
-  await assertSchedulable(owner.id, team.id, true, "rm -rf /tmp/sched", { deviceIds: [dev1] });
-  ok("an approver may resume it");
 
   console.log("\nAudit trail:");
   const APPROVAL_ACTIONS = [
@@ -683,6 +836,7 @@ async function main() {
     "COMMAND_APPROVAL_CANCELLED",
     "APPROVAL_POLICY_UNREVIEWED",
     "SCHEDULE_PAUSED_BY_POLICY",
+    "SCHEDULE_PAUSED",
   ] as const;
   const actions = await prisma.auditLog.findMany({
     where: { teamId: team.id, action: { in: [...APPROVAL_ACTIONS] } },

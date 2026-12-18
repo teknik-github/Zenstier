@@ -30,7 +30,8 @@ function fail(err: unknown): RolloutActionState {
  * Rollouts send updates without the per-command approval gate, as schedules
  * do, so the gate applies when one is created or resumed: while the team's
  * approval policy is on, only a member who can approve commands may start or
- * resume a rollout. Mirrors assertPatchSchedulable.
+ * resume a rollout. (Schedules went further: activating one the policy would
+ * hold is an approval request; rollouts only ever install signed releases.)
  */
 async function assertRolloutAllowed(teamId: string, canApprove: boolean) {
   if (canApprove) return;

@@ -36,6 +36,9 @@ export default async function SchedulesPage() {
     runCount: s.runCount,
     owner: s.user.name ?? s.user.email,
     maintenanceOnly: s.maintenanceOnly,
+    pausedReason: s.pausedReason,
+    waitingApprovalId: s.pendingApprovalId,
+    approvedBy: s.approvedBy ? (s.approvedBy.name ?? s.approvedBy.email) : null,
   }));
 
   return (

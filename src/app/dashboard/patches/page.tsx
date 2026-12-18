@@ -75,6 +75,8 @@ export default async function PatchesPage() {
     lastRunAt: s.lastRunAt?.toISOString() ?? null,
     lastStatus: s.lastStatus,
     maintenanceOnly: s.maintenanceOnly,
+    pausedReason: s.pausedReason,
+    waitingApprovalId: s.pendingApprovalId,
   }));
 
   const runRows: PatchRunRow[] = runs.map((c) => ({

@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
  * GET /api/v1/approvals/{requestId}
  *
  * Status of a request held for approval. `kind` is COMMAND, TERMINAL,
- * FILE_PUSH, FILE_PULL, AGENT_UPDATE or POLICY_CHANGE; `summary` says what it
+ * FILE_PUSH, FILE_PULL, AGENT_UPDATE, POLICY_CHANGE or SCHEDULE; `summary` says what it
  * does in words and `action` carries the kind-specific fields. For a command,
  * once `status` is APPROVED, `batchId` points at /api/v1/batches/{batchId}. There is deliberately no
  * endpoint to approve: a decision needs a person in the dashboard, so a

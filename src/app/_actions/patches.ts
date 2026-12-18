@@ -68,6 +68,8 @@ export interface PatchScheduleState {
   ok?: boolean;
   error?: string;
   preview?: string;
+  /** Set when the policy holds patch runs: the schedule waits for approval. */
+  approval?: { requestId: string; expiresAt: string; reasons: string[] };
 }
 
 function fail(err: unknown): PatchScheduleState {
@@ -83,23 +85,6 @@ function fail(err: unknown): PatchScheduleState {
   throw err;
 }
 
-/**
- * Scheduled runs skip the approval gate, so it applies when a patch schedule
- * is created or resumed. The install command is only built at run time, so
- * while any approval policy is on, only an approver may schedule patching.
- */
-async function assertPatchSchedulable(teamId: string, canApprove: boolean) {
-  if (canApprove) return;
-  const { ApprovalError, getApprovalPolicy } = await import(
-    "@/server/modules/approvals/approval.service"
-  );
-  const policy = await getApprovalPolicy(teamId);
-  if (policy.mode !== "OFF") {
-    throw new ApprovalError(
-      "The team's approval policy is on, so only a member who can approve commands may schedule patch runs",
-    );
-  }
-}
 
 const scheduleSchema = z
   .object({
@@ -135,11 +120,12 @@ export async function createPatchScheduleAction(
 
   const { createPatchSchedule } = await import("@/server/modules/patches/patch.service");
   try {
-    await assertPatchSchedulable(ctx.team.id, ctx.can("command:approve"));
-    await createPatchSchedule(ctx.user.id, ctx.team.id, parsed.data);
+    // With any approval policy on, the schedule waits for another member's
+    // approval before it turns on (patch commands are built at run time).
+    const created = await createPatchSchedule(ctx.user.id, ctx.team.id, parsed.data);
     revalidatePath("/dashboard/patches");
     revalidatePath("/dashboard/schedules");
-    return { ok: true };
+    return { ok: true, ...(created.approval ? { approval: created.approval } : {}) };
   } catch (err) {
     return fail(err);
   }
@@ -157,15 +143,14 @@ export async function togglePatchScheduleAction(
   const { setScheduleStatus } = await import("@/server/modules/schedules/schedule.service");
   try {
     await findPatchSchedule(ctx.team.id, id.data);
-    if (active) await assertPatchSchedulable(ctx.team.id, ctx.can("command:approve"));
-    await setScheduleStatus(
+    const { approval } = await setScheduleStatus(
       ctx.user.id,
       ctx.team.id,
       id.data,
       active ? ScheduleStatus.ACTIVE : ScheduleStatus.PAUSED,
     );
     revalidatePath("/dashboard/patches");
-    return { ok: true };
+    return { ok: true, ...(approval ? { approval } : {}) };
   } catch (err) {
     return fail(err);
   }

@@ -402,8 +402,9 @@ export function runPatchSchedule(
   if (!isPatchScope(schedule.patchScope)) {
     throw new PatchError(`Unknown patch scope: ${schedule.patchScope}`);
   }
-  // Like any schedule, it was vetted when created, so it bypasses the
-  // approval gate (see assertSchedulable in the approvals module).
+  // Like any schedule, its activation went through approval when the policy
+  // holds patch runs, and the runner re-checked the creator and that
+  // approval just now (scheduleRunProblem), so the run is not held again.
   return dispatchPatch(
     schedule.userId,
     schedule.teamId,

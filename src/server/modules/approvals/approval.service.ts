@@ -21,10 +21,12 @@ import {
   loadApprovalPolicy,
   publishApprovalEvent,
   recordRequest,
+  type HeldForApproval,
 } from "./approval.gate";
 import {
   evaluatePolicy,
   isActionAllowedForRole,
+  isAllowedByAllowlist,
   policyWeakenings,
   samePolicy,
   validatePatternList,
@@ -38,9 +40,11 @@ import {
   filePullPayloadSchema,
   filePushPayloadSchema,
   policyChangePayloadSchema,
+  schedulePayloadSchema,
   terminalPayloadSchema,
   TERMINAL_GRANT_MINUTES,
 } from "./request-payload";
+import { nextRun } from "@/server/modules/schedules/schedule.service";
 
 /**
  * Four-eyes approval.
@@ -63,12 +67,17 @@ import {
  * held again. Everything the original request checked is checked again first,
  * because time has passed.
  *
- * Scheduled runs bypass the gate: a schedule is created by a member who could
- * run the command, and holding every cron tick for a human would make
- * schedules useless. Instead, members without `command:approve` cannot create
- * or resume a schedule whose command the policy would hold
- * (`assertSchedulable`), and tightening the policy pauses such schedules
- * (`pauseSchedulesHeldByPolicy`).
+ * Scheduled runs are not held one by one (holding every cron tick for a
+ * human would make schedules useless), so the schedule is: activating
+ * (creating or resuming) a schedule whose runs the policy would hold is a
+ * SCHEDULE request, decided by a member other than its requester and its
+ * creator, exactly like any other request (`requestScheduleActivation`).
+ * Holding command:approve does not exempt the creator. Every run then
+ * re-checks the creator (membership, permission, allowlist) and the approval
+ * against the current policy and target count (`scheduleRunProblem`), and
+ * pauses the schedule instead of running when either no longer holds, e.g.
+ * when a group outgrew what was approved. Tightening the policy pauses
+ * unapproved schedules it would hold (`pauseSchedulesHeldByPolicy`).
  */
 
 const log = logger.child({ module: "approvals" });
@@ -269,31 +278,129 @@ interface SchedulableTarget {
   patchScope: string | null;
 }
 
+/** How many devices a schedule reaches right now. */
+function scheduleTargetCount(teamId: string, schedule: Pick<SchedulableTarget, "groupId" | "deviceIds">) {
+  return schedule.groupId
+    ? prisma.device.count({ where: { teamId, groupId: schedule.groupId } })
+    : prisma.device.count({ where: { teamId, deviceId: { in: schedule.deviceIds } } });
+}
+
 /**
- * Why `policy` would hold a schedule's runs if they were not exempt, or an
- * empty list. The one evaluation behind `assertSchedulable` and the pause on
- * tightening, so the two can never disagree.
+ * Why `policy` would hold a schedule's runs if they were not exempt (empty
+ * when it would not), with the target count it was judged on. The one
+ * evaluation behind activation, every run, and the pause on tightening, so
+ * they can never disagree. The count is recomputed every time: a group can
+ * grow past the device threshold after the schedule was approved.
  */
 async function scheduleHoldReasons(
   teamId: string,
   policy: ApprovalPolicy,
   schedule: SchedulableTarget,
-): Promise<string[]> {
-  if (policy.mode === "OFF") return [];
+): Promise<{ reasons: string[]; targetCount: number }> {
+  const targetCount = await scheduleTargetCount(teamId, schedule);
+  if (policy.mode === "OFF") return { reasons: [], targetCount };
   if (schedule.patchScope) {
-    return ["patch runs build their command at run time, so any approval policy covers them"];
+    return {
+      reasons: ["patch runs build their command at run time, so any approval policy covers them"],
+      targetCount,
+    };
   }
-  const targetCount = schedule.groupId
-    ? await prisma.device.count({ where: { teamId, groupId: schedule.groupId } })
-    : schedule.deviceIds.length;
-  return evaluatePolicy(policy, schedule.command, targetCount).reasons;
+  return { reasons: evaluatePolicy(policy, schedule.command, targetCount).reasons, targetCount };
+}
+
+interface ScheduleRecord extends SchedulableTarget {
+  id: string;
+  teamId: string;
+  userId: string;
+  name: string;
+  approvedAt: Date | null;
+  approvedTargetCount: number | null;
 }
 
 /**
- * Pauses active schedules whose runs `policy` would hold and whose creator
- * cannot approve: they would otherwise keep running past a gate their
- * creator could no longer schedule them through. One audit entry each.
- * Resuming goes through `assertSchedulable` again.
+ * Why `policy` leaves a schedule's runs uncovered, or null: it would hold
+ * them and the schedule has no approval, or the targets grew past the count
+ * that was approved.
+ */
+async function approvalGap(
+  policy: ApprovalPolicy,
+  s: ScheduleRecord,
+): Promise<{ reason: string; reasons: string[] } | null> {
+  const { reasons, targetCount } = await scheduleHoldReasons(s.teamId, policy, s);
+  if (reasons.length === 0) return null;
+  if (!s.approvedAt || s.approvedTargetCount === null) {
+    return {
+      reason: `its runs need approval under the team's policy (${reasons.join("; ")}); resume it to request approval`,
+      reasons,
+    };
+  }
+  if (targetCount > s.approvedTargetCount) {
+    return {
+      reason: `it now reaches ${targetCount} devices, more than the ${s.approvedTargetCount} that were approved; resume it to request approval again`,
+      reasons,
+    };
+  }
+  return null;
+}
+
+/**
+ * Why the creator can no longer run this schedule, or null. Runs execute as
+ * the creator, so they must still be a member holding the permission the run
+ * needs, with a role allowlist that permits it.
+ */
+async function creatorProblem(s: Pick<ScheduleRecord, "teamId" | "userId" | "command" | "patchScope">): Promise<string | null> {
+  const membership = await prisma.teamMember.findFirst({
+    where: { teamId: s.teamId, userId: s.userId },
+    select: { role: { select: { permissions: true, commandAllowlist: true } } },
+  });
+  if (!membership) return "its creator is no longer a member of this team";
+  const needed = s.patchScope ? "device:patch" : "command:execute";
+  if (!membership.role.permissions.includes(needed)) {
+    return s.patchScope ? "its creator can no longer patch devices" : "its creator can no longer run commands";
+  }
+  const allowlist = membership.role.commandAllowlist;
+  if (s.patchScope ? allowlist.length > 0 : !isAllowedByAllowlist(s.command, allowlist)) {
+    return s.patchScope
+      ? "its creator's role now has a command allowlist, which rules out patch runs"
+      : "its creator's role allowlist no longer permits this command";
+  }
+  return null;
+}
+
+/**
+ * Checked by the worker before every run: why this run must not happen, or
+ * null. The schedule is then paused (see schedule.service.ts).
+ */
+export async function scheduleRunProblem(s: ScheduleRecord): Promise<string | null> {
+  const creator = await creatorProblem(s);
+  if (creator) return creator;
+  const gap = await approvalGap(await getApprovalPolicy(s.teamId), s);
+  return gap?.reason ?? null;
+}
+
+const SCHEDULE_SELECT = {
+  id: true,
+  teamId: true,
+  userId: true,
+  name: true,
+  command: true,
+  cron: true,
+  groupId: true,
+  deviceIds: true,
+  patchScope: true,
+  timeoutMs: true,
+  maintenanceOnly: true,
+  status: true,
+  pendingApprovalId: true,
+  approvedAt: true,
+  approvedTargetCount: true,
+} as const;
+
+/**
+ * Pauses active schedules whose runs `policy` would hold and that no approval
+ * covers. Holding command:approve no longer exempts the creator: an approver
+ * could otherwise schedule past the gate. One audit entry each. Resuming goes
+ * through `requestScheduleActivation` again.
  */
 export async function pauseSchedulesHeldByPolicy(
   actorId: string,
@@ -304,40 +411,20 @@ export async function pauseSchedulesHeldByPolicy(
   if (policy.mode === "OFF") return 0;
   const schedules = await prisma.schedule.findMany({
     where: { teamId, status: ScheduleStatus.ACTIVE },
-    select: {
-      id: true,
-      name: true,
-      command: true,
-      groupId: true,
-      deviceIds: true,
-      patchScope: true,
-      userId: true,
-    },
+    select: SCHEDULE_SELECT,
   });
-  if (schedules.length === 0) return 0;
-
-  // A creator who has left the team counts as unable to approve.
-  const approvers = new Set(
-    (
-      await prisma.teamMember.findMany({
-        where: {
-          teamId,
-          userId: { in: [...new Set(schedules.map((s) => s.userId))] },
-          role: { permissions: { has: "command:approve" } },
-        },
-        select: { userId: true },
-      })
-    ).map((m) => m.userId),
-  );
 
   let paused = 0;
   for (const s of schedules) {
-    if (approvers.has(s.userId)) continue;
-    const reasons = await scheduleHoldReasons(teamId, policy, s);
-    if (reasons.length === 0) continue;
+    const gap = await approvalGap(policy, s);
+    if (!gap) continue;
     const { count } = await prisma.schedule.updateMany({
       where: { id: s.id, status: ScheduleStatus.ACTIVE },
-      data: { status: ScheduleStatus.PAUSED, nextRunAt: null },
+      data: {
+        status: ScheduleStatus.PAUSED,
+        nextRunAt: null,
+        pausedReason: `Paused when the approval policy changed: ${gap.reason}`.slice(0, 300),
+      },
     });
     if (count !== 1) continue;
     await prisma.auditLog.create({
@@ -350,7 +437,7 @@ export async function pauseSchedulesHeldByPolicy(
         metadata: {
           name: s.name,
           command: s.command,
-          reasons,
+          reasons: gap.reasons,
           createdBy: s.userId,
           ...(approvalRequestId ? { approvalRequestId } : {}),
         },
@@ -363,41 +450,131 @@ export async function pauseSchedulesHeldByPolicy(
 }
 
 /**
- * Stops a schedule from becoming a way around the gate: scheduled runs are
- * not held, so a member who cannot approve may not schedule (or resume) a
- * command the policy would hold. Also applies the role allowlist up front.
+ * Applies the requester's role allowlist to a schedule up front, so a
+ * schedule that could never run is refused when it is made. Approval is
+ * decided separately, at activation.
  */
 export async function assertSchedulable(
   userId: string,
   teamId: string,
-  canApprove: boolean,
   command: string,
-  target: { groupId?: string | null; deviceIds: string[]; patchScope?: string | null },
+  target: { patchScope?: string | null },
 ): Promise<void> {
   // A patch schedule's command is a label; its real commands meet the
   // allowlist at run time, inside dispatchCommand.
-  if (!target.patchScope) {
-    try {
-      await assertCommandAllowed(userId, teamId, command);
-    } catch (err) {
-      throw new ApprovalError(err instanceof Error ? err.message : "Not allowed");
-    }
+  if (target.patchScope) return;
+  try {
+    await assertCommandAllowed(userId, teamId, command);
+  } catch (err) {
+    throw new ApprovalError(err instanceof Error ? err.message : "Not allowed");
   }
-  if (canApprove) return;
+}
+
+export type ScheduleActivation =
+  | { status: "active" }
+  | { status: "pending"; approval: HeldForApproval };
+
+/**
+ * Turns a schedule on (after creating it, or to resume it). When the policy
+ * would hold its runs it stays PAUSED and a SCHEDULE request is recorded for
+ * another member to decide; approving it activates the schedule. A request
+ * already waiting for this schedule is returned rather than duplicated.
+ *
+ * An activation that needs no approval clears any earlier one, so an
+ * approval only ever covers the activation it was given for.
+ */
+export async function requestScheduleActivation(
+  actorId: string,
+  teamId: string,
+  scheduleId: string,
+  action: "create" | "resume",
+): Promise<ScheduleActivation> {
+  const s = await prisma.schedule.findFirst({ where: { id: scheduleId, teamId }, select: SCHEDULE_SELECT });
+  if (!s) throw new ApprovalError("Schedule not found");
+  if (s.status === ScheduleStatus.ACTIVE) return { status: "active" };
+
+  const creator = await creatorProblem(s);
+  if (creator) throw new ApprovalError(`This schedule cannot run: ${creator}`);
 
   const policy = await getApprovalPolicy(teamId);
-  const reasons = await scheduleHoldReasons(teamId, policy, {
-    command,
-    groupId: target.groupId ?? null,
-    deviceIds: target.deviceIds,
-    patchScope: target.patchScope ?? null,
+  const { reasons, targetCount } = await scheduleHoldReasons(teamId, policy, s);
+  if (reasons.length === 0) {
+    await prisma.schedule.update({
+      where: { id: s.id },
+      data: {
+        status: ScheduleStatus.ACTIVE,
+        // Resuming from a pause must not fire immediately for every missed slot.
+        nextRunAt: nextRun(s.cron),
+        pausedReason: null,
+        pendingApprovalId: null,
+        approvedRequestId: null,
+        approvedById: null,
+        approvedAt: null,
+        approvedTargetCount: null,
+      },
+    });
+    return { status: "active" };
+  }
+
+  if (s.pendingApprovalId) {
+    const waiting = await prisma.commandApprovalRequest.findFirst({
+      where: { id: s.pendingApprovalId, teamId, status: ApprovalStatus.PENDING, expiresAt: { gt: new Date() } },
+      select: { id: true, expiresAt: true, reasons: true },
+    });
+    if (waiting) {
+      return {
+        status: "pending",
+        approval: { requestId: waiting.id, expiresAt: waiting.expiresAt.toISOString(), reasons: waiting.reasons },
+      };
+    }
+  }
+
+  const targetDeviceIds = (
+    await prisma.device.findMany({
+      where: { teamId, ...(s.groupId ? { groupId: s.groupId } : { deviceId: { in: s.deviceIds } }) },
+      select: { deviceId: true },
+      take: 500,
+    })
+  ).map((d) => d.deviceId);
+  const summary = `[schedule] ${s.name} (${s.cron}): ${s.command}`.slice(0, 1000);
+  const payload = {
+    scheduleId: s.id,
+    action,
+    name: s.name,
+    command: s.command,
+    cron: s.cron,
+    groupId: s.groupId,
+    deviceIds: s.deviceIds,
+    patchScope: s.patchScope,
+    timeoutMs: s.timeoutMs,
+    maintenanceOnly: s.maintenanceOnly,
+    creatorId: s.userId,
+    targetCount,
+  };
+  let held: HeldForApproval;
+  try {
+    held = await recordRequest(actorId, teamId, policy.ttlMinutes, {
+      data: {
+        kind: ApprovalKind.SCHEDULE,
+        command: summary,
+        deviceIds: s.deviceIds,
+        groupId: s.groupId,
+        timeoutMs: s.timeoutMs,
+        targetDeviceIds,
+        reasons,
+        payload,
+      },
+      audit: { kind: ApprovalKind.SCHEDULE, command: summary, scheduleId: s.id, action, reasons, devices: targetCount },
+    });
+  } catch (err) {
+    if (err instanceof CommandNotAllowedError) throw new ApprovalError(err.message);
+    throw err;
+  }
+  await prisma.schedule.update({
+    where: { id: s.id },
+    data: { pendingApprovalId: held.requestId, pausedReason: "Waiting for another member to approve it" },
   });
-  if (reasons.length === 0) return;
-  throw new ApprovalError(
-    target.patchScope
-      ? "The team's approval policy is on, so only a member who can approve commands may schedule patch runs"
-      : `This command needs approval (${reasons.join("; ")}), so only a member who can approve commands may schedule it`,
-  );
+  return { status: "pending", approval: held };
 }
 
 // ── Requests ────────────────────────────────────────────────────────────────
@@ -532,6 +709,8 @@ const REQUIRED_PERMISSION: Record<ApprovalKind, Permission> = {
   FILE_PULL: "file:transfer",
   AGENT_UPDATE: "device:update_agent",
   POLICY_CHANGE: "team:manage_settings",
+  // A patch schedule needs device:patch instead; see precheck.
+  SCHEDULE: "command:execute",
 };
 
 /**
@@ -623,8 +802,13 @@ export async function approveRequest(
   if (request.requesterId === approverId) {
     throw new ApprovalError("You cannot approve your own request");
   }
+  const principals = await principalsOf(request);
+  if (principals.includes(approverId)) {
+    // A schedule runs as its creator, whoever asked to resume it.
+    throw new ApprovalError("You cannot approve your own schedule");
+  }
   await assertDecider(approverId, teamId, request.kind);
-  const dependent = await independenceProblem(approverId, teamId, await principalsOf(request));
+  const dependent = await independenceProblem(approverId, teamId, principals);
   if (dependent) throw new ApprovalError(dependent);
   const decisionNote = note?.trim().slice(0, 500) || null;
 
@@ -660,7 +844,7 @@ export async function approveRequest(
       where: { id: request.id },
       data: { status: ApprovalStatus.FAILED, error },
     });
-    await releaseResources(request);
+    await releaseResources(request, ApprovalStatus.FAILED);
     await publishApprovalEvent(teamId, request.id, ApprovalStatus.FAILED, { error });
     log.warn("approved request failed", { requestId, kind: request.kind, error });
     throw new ApprovalError(`Approved, but not carried out: ${error}`);
@@ -684,17 +868,35 @@ export async function approveRequest(
   return outcome;
 }
 
-/** Whose request this is, for the independence rule: the requester. */
+/**
+ * Whose request this is, for the self-approval and independence rules: the
+ * requester, and for a schedule also its creator, as whom it will run.
+ */
 async function principalsOf(request: RequestRow): Promise<string[]> {
-  return [request.requesterId];
+  if (request.kind !== ApprovalKind.SCHEDULE) return [request.requesterId];
+  const p = schedulePayloadSchema.safeParse(request.payload);
+  const schedule = p.success
+    ? await prisma.schedule.findFirst({
+        where: { id: p.data.scheduleId, teamId: request.teamId },
+        select: { userId: true },
+      })
+    : null;
+  return [...new Set([request.requesterId, ...(p.success ? [p.data.creatorId] : []), ...(schedule ? [schedule.userId] : [])])];
 }
 
 /** Returns why the request can no longer be carried out, or null. */
 async function precheck(request: RequestRow): Promise<string | null> {
   const kind = request.kind;
   const action: GatedAction | undefined =
-    kind === ApprovalKind.COMMAND || kind === ApprovalKind.POLICY_CHANGE ? undefined : kind;
-  const requester = await revalidateRequester(request, REQUIRED_PERMISSION[kind], action);
+    kind === ApprovalKind.COMMAND || kind === ApprovalKind.POLICY_CHANGE || kind === ApprovalKind.SCHEDULE
+      ? undefined
+      : kind;
+  let permission = REQUIRED_PERMISSION[kind];
+  if (kind === ApprovalKind.SCHEDULE) {
+    const p = schedulePayloadSchema.safeParse(request.payload);
+    if (p.success && p.data.patchScope) permission = "device:patch";
+  }
+  const requester = await revalidateRequester(request, permission, action);
   if (requester) return requester;
 
   switch (kind) {
@@ -740,6 +942,36 @@ async function precheck(request: RequestRow): Promise<string | null> {
       return samePolicy(current, p.data.before)
         ? null
         : "the policy has changed since this request was made; submit the change again";
+    }
+    case ApprovalKind.SCHEDULE: {
+      const p = schedulePayloadSchema.safeParse(request.payload);
+      if (!p.success) return "the request is malformed";
+      const s = await prisma.schedule.findFirst({
+        where: { id: p.data.scheduleId, teamId: request.teamId },
+        select: SCHEDULE_SELECT,
+      });
+      if (!s) return "the schedule no longer exists";
+      if (s.pendingApprovalId !== request.id || s.status !== ScheduleStatus.PAUSED) {
+        return "the schedule is no longer waiting for this request";
+      }
+      // The approver approves what they were shown, never something edited since.
+      if (
+        s.command !== p.data.command ||
+        s.cron !== p.data.cron ||
+        s.groupId !== p.data.groupId ||
+        s.patchScope !== p.data.patchScope ||
+        s.userId !== p.data.creatorId ||
+        s.deviceIds.join(",") !== p.data.deviceIds.join(",")
+      ) {
+        return "the schedule changed since this request was made; request it again";
+      }
+      const creator = await creatorProblem(s);
+      if (creator) return creator;
+      const count = await scheduleTargetCount(request.teamId, s);
+      if (count > p.data.targetCount) {
+        return `${count - p.data.targetCount} device(s) joined its targets after the request was made; request it again`;
+      }
+      return null;
     }
   }
 }
@@ -854,6 +1086,54 @@ async function carryOut(request: RequestRow, approverId: string): Promise<Approv
       };
     }
 
+    case ApprovalKind.SCHEDULE: {
+      const p = schedulePayloadSchema.parse(request.payload);
+      const now = new Date();
+      const targetCount = await scheduleTargetCount(request.teamId, p);
+      const { count } = await prisma.schedule.updateMany({
+        where: {
+          id: p.scheduleId,
+          teamId: request.teamId,
+          status: ScheduleStatus.PAUSED,
+          pendingApprovalId: request.id,
+        },
+        data: {
+          status: ScheduleStatus.ACTIVE,
+          nextRunAt: nextRun(p.cron, now),
+          pausedReason: null,
+          pendingApprovalId: null,
+          approvedRequestId: request.id,
+          approvedById: approverId,
+          approvedAt: now,
+          approvedTargetCount: Math.min(targetCount, p.targetCount),
+        },
+      });
+      if (count !== 1) throw new Error("the schedule is no longer waiting for this request");
+      await prisma.auditLog.create({
+        data: {
+          userId: approverId,
+          teamId: request.teamId,
+          action: AuditAction.SCHEDULE_UPDATED,
+          targetType: "schedule",
+          targetId: p.scheduleId,
+          metadata: {
+            name: p.name,
+            status: ScheduleStatus.ACTIVE,
+            approvalRequestId: request.id,
+            approvedBy: approverId,
+            requesterId: request.requesterId,
+            devices: targetCount,
+          },
+        },
+      });
+      return {
+        kind,
+        message: `Approved. The schedule "${p.name}" is active and runs as its creator, on up to ${Math.min(targetCount, p.targetCount)} device(s); it pauses for a new approval if its targets grow.`,
+        batchId: null,
+        dispatched: [],
+      };
+    }
+
     case ApprovalKind.POLICY_CHANGE: {
       const p = policyChangePayloadSchema.parse(request.payload);
       const paused = await applyPolicy(request.requesterId, request.teamId, p.before, p.after, {
@@ -871,11 +1151,29 @@ async function carryOut(request: RequestRow, approverId: string): Promise<Approv
   }
 }
 
+const SCHEDULE_RELEASE_REASONS: Partial<Record<ApprovalStatus, string>> = {
+  REJECTED: "Approval was rejected; resume it to ask again",
+  EXPIRED: "The approval request expired; resume it to ask again",
+  CANCELLED: "The approval request was cancelled; resume it to ask again",
+  FAILED: "Approved, but it could no longer be activated; resume it to ask again",
+};
+
 /**
- * Frees what a request holds once it will never be carried out. Only a held
- * push holds anything: its staged upload, which no transfer row owns yet.
+ * Frees what a request holds once it will never be carried out: a held
+ * push's staged upload (which no transfer row owns yet), and a schedule's
+ * wait, so it shows as paused with the reason instead of waiting forever.
  */
-async function releaseResources(request: { kind: ApprovalKind; payload: unknown }) {
+async function releaseResources(
+  request: { id: string; kind: ApprovalKind; payload: unknown },
+  outcome: ApprovalStatus,
+) {
+  if (request.kind === ApprovalKind.SCHEDULE) {
+    await prisma.schedule.updateMany({
+      where: { pendingApprovalId: request.id },
+      data: { pendingApprovalId: null, pausedReason: SCHEDULE_RELEASE_REASONS[outcome] ?? null },
+    });
+    return;
+  }
   if (request.kind !== ApprovalKind.FILE_PUSH) return;
   const p = filePushPayloadSchema.safeParse(request.payload);
   if (!p.success) return;
@@ -957,7 +1255,7 @@ export async function rejectRequest(
   if (!(await claim(request.id, ApprovalStatus.REJECTED, deciderId, decisionNote))) {
     throw new ApprovalError("Request was already decided");
   }
-  await releaseResources(request);
+  await releaseResources(request, ApprovalStatus.REJECTED);
   await prisma.auditLog.create({
     data: {
       userId: deciderId,
@@ -977,6 +1275,36 @@ export async function rejectRequest(
   await publishApprovalEvent(teamId, request.id, ApprovalStatus.REJECTED);
 }
 
+/**
+ * Withdraws the SCHEDULE request a schedule is waiting on, when someone
+ * pauses or deletes the schedule meanwhile, so it leaves the approvers'
+ * queue instead of failing when someone approves it later. Recorded as a
+ * cancellation by `userId`.
+ */
+export async function withdrawScheduleRequest(
+  userId: string,
+  teamId: string,
+  requestId: string,
+): Promise<void> {
+  const request = await prisma.commandApprovalRequest.findFirst({
+    where: { id: requestId, teamId, kind: ApprovalKind.SCHEDULE, status: ApprovalStatus.PENDING },
+    select: { id: true, command: true },
+  });
+  if (!request) return;
+  if (!(await claim(request.id, ApprovalStatus.CANCELLED, userId, "the schedule was paused or deleted"))) return;
+  await prisma.auditLog.create({
+    data: {
+      userId,
+      teamId,
+      action: AuditAction.COMMAND_APPROVAL_CANCELLED,
+      targetType: "approval",
+      targetId: request.id,
+      metadata: { kind: ApprovalKind.SCHEDULE, command: request.command, withdrawn: true },
+    },
+  });
+  await publishApprovalEvent(teamId, request.id, ApprovalStatus.CANCELLED);
+}
+
 /** The requester withdraws their own pending request. */
 export async function cancelRequest(
   userId: string,
@@ -990,7 +1318,7 @@ export async function cancelRequest(
   if (!(await claim(request.id, ApprovalStatus.CANCELLED, userId, null))) {
     throw new ApprovalError("Request was already decided");
   }
-  await releaseResources(request);
+  await releaseResources(request, ApprovalStatus.CANCELLED);
   await prisma.auditLog.create({
     data: {
       userId,
@@ -1016,7 +1344,7 @@ async function expireOne(request: {
   payload: unknown;
 }): Promise<boolean> {
   if (!(await claim(request.id, ApprovalStatus.EXPIRED, null, null))) return false;
-  await releaseResources(request);
+  await releaseResources(request, ApprovalStatus.EXPIRED);
   await prisma.auditLog.create({
     data: {
       // Attributed to the requester: it was their request that lapsed.

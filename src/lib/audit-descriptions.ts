@@ -106,6 +106,7 @@ const ACTION_LABELS: Record<string, string> = {
   AGENT_ROLLOUT_FAILED: "Agent rollout halted",
   APPROVAL_POLICY_UNREVIEWED: "Approval policy weakened without a second approver",
   SCHEDULE_PAUSED_BY_POLICY: "Schedule paused by approval policy",
+  SCHEDULE_PAUSED: "Schedule paused before a run",
   ACCESS_DENIED_IP: "Access denied by IP restriction",
   TEAM_IP_POLICY_UPDATED: "IP restrictions changed",
   TEAM_IP_POLICY_RESET: "IP restrictions cleared from the command line",
@@ -210,6 +211,7 @@ const APPROVAL_KIND_NAMES: Record<string, string> = {
   FILE_PULL: "file pull",
   AGENT_UPDATE: "agent update",
   POLICY_CHANGE: "policy change",
+  SCHEDULE: "schedule",
 };
 
 /** "CONDITIONAL → ALL" for an approval policy change, or null. */
@@ -452,6 +454,9 @@ export function auditDetail(entry: AuditEntryLike): string {
 
     case "SCHEDULE_PAUSED_BY_POLICY":
       return str(m.name) ?? "a schedule";
+
+    case "SCHEDULE_PAUSED":
+      return [str(m.name) ?? "a schedule", str(m.reason)].filter(Boolean).join(" · ");
 
     case "ACCESS_DENIED_IP": {
       const reason = typeof m.reason === "string" ? IP_DENY_REASONS[m.reason] : undefined;

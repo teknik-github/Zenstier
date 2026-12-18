@@ -15,12 +15,13 @@ import {
   ApprovalError,
   assertSchedulable,
 } from "@/server/modules/approvals/approval.service";
-import { prisma } from "@/server/infrastructure/db/prisma";
 
 export interface ScheduleActionState {
   ok?: boolean;
   error?: string;
   preview?: string;
+  /** Set when the policy holds the schedule's runs: it waits for approval. */
+  approval?: { requestId: string; expiresAt: string; reasons: string[] };
 }
 
 function fail(err: unknown): ScheduleActionState {
@@ -70,17 +71,12 @@ export async function createScheduleAction(
   }
 
   try {
-    // Scheduled runs skip the approval gate, so the gate applies here instead.
-    await assertSchedulable(
-      ctx.user.id,
-      ctx.team.id,
-      ctx.can("command:approve"),
-      parsed.data.command,
-      parsed.data,
-    );
-    await createSchedule(ctx.user.id, ctx.team.id, parsed.data);
+    // The allowlist up front; approval, if the policy holds its runs, is a
+    // request another member decides before the schedule turns on.
+    await assertSchedulable(ctx.user.id, ctx.team.id, parsed.data.command, {});
+    const created = await createSchedule(ctx.user.id, ctx.team.id, parsed.data);
     revalidatePath("/dashboard/schedules");
-    return { ok: true };
+    return { ok: true, ...(created.approval ? { approval: created.approval } : {}) };
   } catch (err) {
     return fail(err);
   }
@@ -92,31 +88,16 @@ export async function toggleScheduleAction(
 ): Promise<ScheduleActionState> {
   const ctx = await requirePermission("command:execute");
   try {
-    if (active) {
-      // Resuming is scheduling again: a schedule paused before the policy
-      // tightened must not come back past it.
-      const schedule = await prisma.schedule.findFirst({
-        where: { id: scheduleId, teamId: ctx.team.id },
-        select: { command: true, groupId: true, deviceIds: true, patchScope: true },
-      });
-      if (schedule) {
-        await assertSchedulable(
-          ctx.user.id,
-          ctx.team.id,
-          ctx.can("command:approve"),
-          schedule.command,
-          schedule,
-        );
-      }
-    }
-    await setScheduleStatus(
+    // Resuming is activation: a schedule whose runs the policy would hold
+    // waits for another member's approval (see setScheduleStatus).
+    const { approval } = await setScheduleStatus(
       ctx.user.id,
       ctx.team.id,
       scheduleId,
       active ? ScheduleStatus.ACTIVE : ScheduleStatus.PAUSED,
     );
     revalidatePath("/dashboard/schedules");
-    return { ok: true };
+    return { ok: true, ...(approval ? { approval } : {}) };
   } catch (err) {
     return fail(err);
   }

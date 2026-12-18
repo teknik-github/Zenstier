@@ -204,6 +204,9 @@ enum AuditAction {
   HOST_ACCESS_SUDO_REVOKED
   HOST_ACCESS_USER_ADDED
   HOST_ACCESS_USER_REMOVED
+  /// A run found the schedule no longer allowed (creator's permissions,
+  /// allowlist, missing approval, targets grown) and paused it.
+  SCHEDULE_PAUSED
 }
 
 /// Where a device's broker credential rotation stands. See
@@ -280,6 +283,9 @@ enum ApprovalKind {
   AGENT_UPDATE
   /// A change that weakens the approval policy itself.
   POLICY_CHANGE
+  /// Activating (creating or resuming) a schedule whose runs the policy
+  /// would hold. Scheduled runs are not held one by one, so the schedule is.
+  SCHEDULE
 }
 
 enum TransferDirection {
@@ -1166,6 +1172,19 @@ model Schedule {
   lastStatus String?   @map("last_status")
   nextRunAt  DateTime? @map("next_run_at")
   runCount   Int       @default(0) @map("run_count")
+
+  /// Why it is paused, when the server paused it (a run found it no longer
+  /// allowed, the policy tightened, or it is waiting for approval).
+  pausedReason      String?   @map("paused_reason")
+  /// The SCHEDULE approval request it is waiting on, while PAUSED.
+  pendingApprovalId String?   @map("pending_approval_id")
+  /// The approval its current activation rests on, when the policy holds its
+  /// runs. Cleared on any activation that needed none. A run whose targets
+  /// outgrew `approvedTargetCount` pauses for re-approval instead.
+  approvedRequestId   String?   @map("approved_request_id")
+  approvedById        String?   @map("approved_by_id")
+  approvedAt          DateTime? @map("approved_at")
+  approvedTargetCount Int?      @map("approved_target_count")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
