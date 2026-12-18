@@ -3,13 +3,27 @@
 #
 #   curl -fsSL https://example.com/install.sh | sudo sh -s -- \
 #       --token zst_ent_xxx --server https://zenstier.example.com \
-#       [--server-pin <base64 SPKI pin>]...
+#       --server-pin <base64 SPKI pin> [--restricted]
 #
 # --server-pin (repeatable) pins the dashboard's TLS key for the download and
 # the enrollment request: print it with `pnpm tls:pin <cert>` on the server.
+# Without one, pass --insecure-no-pin; plain http:// needs --insecure-http.
+#
+# The binary is checked against SHA256SUMS, and SHA256SUMS against a detached
+# ed25519 signature made with the release key embedded below (written by
+# `pnpm agent:release sign`). Anything missing or wrong stops the install;
+# --insecure-skip-signature skips the signature check (labs only). The check
+# is only as good as the copy of this script you run: fetch it pinned, or
+# compare it with the one from your release.
+#
+# --restricted installs the monitoring-only profile: zenstier-restricted.service
+# and an allow list with shell commands, terminals and file transfers off.
 #
 # Wrapped in main() so a truncated download cannot execute a partial script.
 set -eu
+
+# The release public key (ed25519, PEM). Replaced by `pnpm agent:release sign`.
+RELEASE_PUBKEY_PEM='@@RELEASE_PUBKEY_PEM@@'
 
 BIN_DIR=/usr/local/bin
 CONF_DIR=/etc/zenstier
@@ -18,8 +32,29 @@ UNIT=/etc/systemd/system/zenstier.service
 
 die() { echo "error: $*" >&2; exit 1; }
 
+# verify_signature FILE SIGFILE: ed25519 over FILE with the embedded key.
+# Needs OpenSSL 3 (pkeyutl -rawin); 1.1 cannot verify ed25519 this way.
+verify_signature() {
+  case "$RELEASE_PUBKEY_PEM" in
+    *"BEGIN PUBLIC KEY"*) ;;
+    *) die "this install.sh has no release key embedded; use the one \`pnpm agent:release sign\` wrote (or --insecure-skip-signature)" ;;
+  esac
+  command -v openssl >/dev/null 2>&1 || die "openssl is required to verify the release signature"
+  OSSL_VER="$(openssl version 2>/dev/null | awk '{print $2}')"
+  case "$OSSL_VER" in
+    3.*|[4-9].*) ;;
+    *) die "OpenSSL >= 3.0 is required to verify the release signature (found ${OSSL_VER:-none}); install it, or verify by hand and pass --insecure-skip-signature" ;;
+  esac
+  printf '%s\n' "$RELEASE_PUBKEY_PEM" > "$TMP/release.pub"
+  openssl base64 -d -A -in "$2" -out "$TMP/sig.bin" 2>/dev/null || die "malformed signature file"
+  openssl pkeyutl -verify -pubin -inkey "$TMP/release.pub" -rawin \
+      -in "$1" -sigfile "$TMP/sig.bin" >/dev/null 2>&1 \
+    || die "SHA256SUMS signature does not verify against the release key: refusing to install"
+}
+
 main() {
   TOKEN=""; SERVER=""; SOURCE=""; VERSION="latest"; PINS=""
+  RESTRICTED=0; SKIP_SIG=0; ENROLL_FLAGS=""
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -28,6 +63,10 @@ main() {
       --source)  SOURCE="$2"; shift 2 ;;
       --version) VERSION="$2"; shift 2 ;;
       --server-pin) PINS="$PINS $2"; shift 2 ;;
+      --restricted) RESTRICTED=1; ENROLL_FLAGS="$ENROLL_FLAGS --restricted"; shift ;;
+      --insecure-http) ENROLL_FLAGS="$ENROLL_FLAGS --insecure-http"; shift ;;
+      --insecure-no-pin) ENROLL_FLAGS="$ENROLL_FLAGS --insecure-no-pin"; shift ;;
+      --insecure-skip-signature) SKIP_SIG=1; shift ;;
       *) die "unknown argument: $1" ;;
     esac
   done
@@ -60,29 +99,42 @@ main() {
 
   echo "==> Installing zenstier ($ARCH)"
   if [ -n "$SOURCE" ]; then
-    # Local file or directory, for air-gapped installs.
+    # Local file or directory, for air-gapped installs. A directory holding
+    # SHA256SUMS and SHA256SUMS.sig is verified like a download.
     if [ -d "$SOURCE" ]; then
-      cp "$SOURCE/zenstier-linux-$ARCH" "$TMP/zenstier"
+      cp "$SOURCE/zenstier-linux-$ARCH" "$TMP/zenstier-linux-$ARCH"
+      [ -f "$SOURCE/SHA256SUMS" ] && cp "$SOURCE/SHA256SUMS" "$TMP/SHA256SUMS"
+      [ -f "$SOURCE/SHA256SUMS.sig" ] && cp "$SOURCE/SHA256SUMS.sig" "$TMP/SHA256SUMS.sig"
     else
-      cp "$SOURCE" "$TMP/zenstier"
+      cp "$SOURCE" "$TMP/zenstier-linux-$ARCH"
     fi
   else
     URL="$SERVER/downloads/$VERSION/zenstier-linux-$ARCH"
     echo "    downloading $URL"
     # shellcheck disable=SC2086 # CURL_PIN is two words or empty
-    curl -fsSL $CURL_PIN "$URL" -o "$TMP/zenstier" || die "download failed"
-    # Verify the checksum when the server publishes one. An RMM installer is a
-    # high-value supply-chain target; never skip this silently in production.
+    curl -fsSL --proto '=https,http' $CURL_PIN "$URL" -o "$TMP/zenstier-linux-$ARCH" || die "download failed"
     # shellcheck disable=SC2086
-    if curl -fsSL $CURL_PIN "$SERVER/downloads/$VERSION/SHA256SUMS" -o "$TMP/SHA256SUMS" 2>/dev/null; then
-      ( cd "$TMP" && grep "zenstier-linux-$ARCH" SHA256SUMS \
-          | sed "s|zenstier-linux-$ARCH|zenstier|" | sha256sum -c - ) \
-        || die "checksum verification failed"
-      echo "    checksum verified"
-    else
-      echo "    WARNING: no SHA256SUMS published; skipping verification" >&2
-    fi
+    curl -fsSL $CURL_PIN "$SERVER/downloads/$VERSION/SHA256SUMS" -o "$TMP/SHA256SUMS" 2>/dev/null || true
+    # shellcheck disable=SC2086
+    curl -fsSL $CURL_PIN "$SERVER/downloads/$VERSION/SHA256SUMS.sig" -o "$TMP/SHA256SUMS.sig" 2>/dev/null || true
   fi
+
+  # An RMM installer is a high-value supply-chain target: SHA256SUMS comes
+  # from the same place as the binary, so only its signature proves anything.
+  if [ "$SKIP_SIG" = "1" ]; then
+    echo "    WARNING: --insecure-skip-signature: the binary is NOT verified against the release key" >&2
+  else
+    [ -s "$TMP/SHA256SUMS" ] || die "no SHA256SUMS published for $VERSION; refusing to install an unverified binary"
+    [ -s "$TMP/SHA256SUMS.sig" ] || die "no SHA256SUMS.sig published for $VERSION; refusing to install an unverified binary"
+    verify_signature "$TMP/SHA256SUMS" "$TMP/SHA256SUMS.sig"
+    echo "    release signature verified"
+  fi
+  if [ -s "$TMP/SHA256SUMS" ]; then
+    ( cd "$TMP" && grep "  zenstier-linux-$ARCH\$" SHA256SUMS | sha256sum -c - >/dev/null ) \
+      || die "checksum verification failed"
+    echo "    checksum verified"
+  fi
+  mv "$TMP/zenstier-linux-$ARCH" "$TMP/zenstier"
 
   install -m 0755 -o root -g root "$TMP/zenstier" "$BIN_DIR/zenstier"
   install -d -m 0700 -o root -g root "$CONF_DIR"
@@ -91,11 +143,77 @@ main() {
   # Enroll BEFORE enabling the service: a failed enrollment then leaves no
   # crash-looping daemon behind, only a binary.
   echo "==> Enrolling"
-  # shellcheck disable=SC2086 # ENROLL_PINS is a flag list or empty
-  "$BIN_DIR/zenstier" enroll --token "$TOKEN" --server "$SERVER" --force $ENROLL_PINS \
+  # shellcheck disable=SC2086 # ENROLL_PINS / ENROLL_FLAGS are flag lists or empty
+  "$BIN_DIR/zenstier" enroll --token "$TOKEN" --server "$SERVER" --force $ENROLL_PINS $ENROLL_FLAGS \
     || die "enrollment failed"
 
   echo "==> Installing systemd unit"
+  if [ "$RESTRICTED" = "1" ]; then
+    # agent/packaging/zenstier-restricted.service, under the usual unit name.
+    cat > "$UNIT" <<'UNITEOF'
+[Unit]
+Description=Zenstier agent (restricted / monitoring-only)
+Documentation=https://github.com/zenstier/zenstier
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# See zenstier.service for readiness and the watchdog.
+Type=notify
+NotifyAccess=main
+WatchdogSec=90s
+ExecStart=/usr/local/bin/zenstier run --config /etc/zenstier/config.yaml
+User=root
+Restart=always
+RestartSec=5s
+TimeoutStopSec=30s
+KillMode=mixed
+# Created before the sandbox is set up and kept writable under
+# ProtectSystem=strict.
+StateDirectory=zenstier
+StateDirectoryMode=0750
+
+LimitNOFILE=8192
+TasksMax=256
+MemoryMax=256M
+
+# Hardened profile. The agent still runs as root, so the sandbox below is not
+# what stops remote execution: that is the agent's own allow list in
+# /etc/zenstier/config.yaml, which `enroll --restricted` (install.sh
+# --restricted) writes with exec, pty and file_transfer off. The dashboard
+# cannot change it. Anything the allow list still lets through runs under
+# these restrictions, so package management, mounts, reboots, sudo and setuid
+# binaries WILL FAIL. Use this only where the agent is not expected to
+# perform administrative changes.
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+# /usr/local/bin stays read-only, so remote self-update is refused under
+# this profile (update by reinstalling). Adding /usr/local/bin here enables
+# it; the rollback guard is started with systemd-run as its own transient
+# unit, so it runs outside this sandbox.
+ReadWritePaths=/etc/zenstier
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=zenstier
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+  else
   cat > "$UNIT" <<'UNITEOF'
 [Unit]
 Description=Zenstier remote management agent
@@ -161,6 +279,7 @@ SyslogIdentifier=zenstier
 [Install]
 WantedBy=multi-user.target
 UNITEOF
+  fi
   # An older binary (--version) cannot notify systemd; Type=notify would
   # kill it at the start timeout.
   if ! "$BIN_DIR/zenstier" help 2>&1 | grep -q update-guard; then

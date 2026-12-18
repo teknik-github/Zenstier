@@ -24,9 +24,14 @@ LimitNOFILE=8192
 TasksMax=256
 MemoryMax=256M
 
-# Hardened profile. Commands run under these restrictions too, so package
-# management, mounts, reboots, sudo and setuid binaries WILL FAIL. Use this
-# only where the agent is not expected to perform administrative changes.
+# Hardened profile. The agent still runs as root, so the sandbox below is not
+# what stops remote execution: that is the agent's own allow list in
+# /etc/zenstier/config.yaml, which `enroll --restricted` (install.sh
+# --restricted) writes with exec, pty and file_transfer off. The dashboard
+# cannot change it. Anything the allow list still lets through runs under
+# these restrictions, so package management, mounts, reboots, sudo and setuid
+# binaries WILL FAIL. Use this only where the agent is not expected to
+# perform administrative changes.
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=true

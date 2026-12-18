@@ -7,7 +7,14 @@ set -eu
 
 if [ ! -f /etc/zenstier/config.yaml ]; then
   echo "==> enrolling with ${ZENSTIER_SERVER}"
-  zenstier enroll --token "$ZENSTIER_TOKEN" --server "$ZENSTIER_SERVER" --force
+  # The local dev dashboard is plain http; the agent refuses that unless told.
+  # ZENSTIER_ENROLL_FLAGS adds more (e.g. --restricted, --server-pin ...).
+  case "$ZENSTIER_SERVER" in
+    http://*) TRANSPORT="--insecure-http" ;;
+    *) TRANSPORT="" ;;
+  esac
+  # shellcheck disable=SC2086 # flag lists
+  zenstier enroll --token "$ZENSTIER_TOKEN" --server "$ZENSTIER_SERVER" --force $TRANSPORT ${ZENSTIER_ENROLL_FLAGS:-}
 fi
 
 exec zenstier run --config /etc/zenstier/config.yaml

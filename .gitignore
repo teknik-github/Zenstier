@@ -69,3 +69,6 @@ agent/build/
 
 # Agent release signing keys: only the public half belongs in the repo.
 *.key
+
+# Command-signing key and its certificate (COMMAND_SIGNING_*), per install.
+/infra/keys/
